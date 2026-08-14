@@ -7,6 +7,7 @@ from __future__ import annotations
 import copy
 
 import pytest
+from wled import WLEDConnectionError
 
 
 def make_json_blob(
@@ -68,6 +69,17 @@ def make_json_blob(
         "info": {"ip": ip, "name": f"wled-{ip}", "leds": {"count": n_seg * seg_len}},
         "effects": ["Solid", "Blink", "Breathe"],
         "palettes": ["Default", "Random Cycle", "Primary"],
+        # /json/fxdata -- one metadata string per entry in "effects", same
+        # order/length (parse_effects() requires this). See
+        # parse_effect_metadata.py for the "<params>;<colors>;<palette>;
+        # <flags>;<defaults>" format.
+        "fxdata": ["", "!,!;;;1", "!,!;!;!;1"],
+        # /presets.json -- WLED serves this with string-typed numeric keys
+        # even though ids are ints everywhere else in the API.
+        "presets": {
+            "1": {"n": "Warm White", "on": True, "bri": 200},
+            "2": {"n": "Party", "on": True, "bri": 255},
+        },
     }
 
 
@@ -84,8 +96,29 @@ class FakeWLEDClient:
 
     async def request(self, uri="", method="GET", data=None):
         blob = FakeWLEDClient._blobs[self.ip]
+
+        # Failure injection for exercising _fetch_concurrent's recovery path.
+        # blob["_fail_with"] = {uri: SomeException(...)} raises every time
+        # (permanent failure / non-WLEDConnectionError propagation tests).
+        # blob["_fail_once"] = {uri, ...} raises WLEDConnectionError exactly
+        # once per uri, then clears itself (simulates a controller that
+        # chokes on concurrent connections but succeeds on retry).
+        fail_with = blob.get("_fail_with", {})
+        if uri in fail_with:
+            raise fail_with[uri]
+        fail_once = blob.get("_fail_once", set())
+        if uri in fail_once:
+            fail_once.discard(uri)
+            raise WLEDConnectionError(f"simulated connection failure for {uri}")
+
         if uri == "/json" and method == "GET":
             return copy.deepcopy(blob)
+        if uri == "/json/eff" and method == "GET":
+            return copy.deepcopy(blob["effects"])
+        if uri == "/json/fxdata" and method == "GET":
+            return copy.deepcopy(blob["fxdata"])
+        if uri == "/presets.json" and method == "GET":
+            return copy.deepcopy(blob["presets"])
         if uri == "/json/state" and method == "POST":
             self._apply_state_patch(blob["state"], data or {})
             return copy.deepcopy(blob["state"])
@@ -143,6 +176,11 @@ class FakeWLEDClient:
 @pytest.fixture(autouse=True)
 def fake_wled(monkeypatch):
     FakeWLEDClient.reset()
+    # Device.create() now routes all its I/O through _fetch_concurrent()
+    # (in _async.py), which does its own `from wled import WLED` -- a
+    # separate name binding from the one in device.py. Both need patching,
+    # or _fetch_concurrent silently talks to the real network.
     monkeypatch.setattr("wled_control.device.WLED", FakeWLEDClient)
+    monkeypatch.setattr("wled_control._async.WLED", FakeWLEDClient)
     yield FakeWLEDClient
     FakeWLEDClient.reset()
