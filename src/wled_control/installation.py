@@ -71,6 +71,28 @@ class Installation:
         """
         return [c.update() for c in self.ctrl]
 
+    @gather_await
+    async def revert(self, steps: int = 1):
+        """Undo the last `steps` sync()'d update(s) on every controller, concurrently."""
+        return [c.revert(steps) for c in self.ctrl]
+
+    async def demo_sync(self, seconds: int = 10) -> None:
+        """Push whatever changes are currently queued (via seg/eff/etc.),
+        hold for `seconds`, then back them out.
+
+            await install.seg(seg_kwd="string", bri=200).demo_sync(15)
+
+        The push and the wait are wrapped in the same try/finally so an
+        interrupted demo -- an exception partway through sync(), a cancelled
+        task, Ctrl-C in a notebook cell -- still triggers the revert instead of
+        leaving the installation stuck showing the demo state indefinitely.
+        """
+        try:
+            await self.sync()
+            await asyncio.sleep(seconds)
+        finally:
+            await self.revert()
+
     def _ctrl_indexed_set(self, seg_names) -> dict[int, list[int]]:
         """Group named segments by which controller (index into ``self.ctrl``)
         they live on, resolving each to its local segment id."""
