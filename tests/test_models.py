@@ -118,3 +118,102 @@ def test_state_from_json_with_unknown_fields_still_parses_nested_segments():
     assert state.seg[0].id == 0
     assert state.seg[0].bri == 10
     assert state.seg[0]._unknown == {"future_seg_field": True}
+
+
+def test_presets_from_json_parses_state_presets():
+    # Roadmap item 1 follow-up (2026-08-14 unification-scope section):
+    # /presets.json entries are a flat merge of preset-only metadata (n, ql)
+    # with the same fields a live State has -- State.from_json() should work
+    # directly on each entry without a separate parsing path.
+    raw = {
+        "1": {
+            "n": "Warm White",
+            "ql": "WW",
+            "on": True,
+            "bri": 200,
+            "seg": [{"id": 0, "bri": 200}],
+        },
+        "2": {"n": "Party", "on": True, "bri": 255},
+    }
+    parsed = State.presets_from_json(raw)
+    assert set(parsed.keys()) == {1, 2}
+    assert parsed[1].n == "Warm White"
+    assert parsed[1].ql == "WW"
+    assert parsed[1].bri == 200
+    assert parsed[1].seg[0].bri == 200
+    assert parsed[1].is_playlist is False
+
+
+def test_presets_from_json_skips_reserved_and_empty_slots():
+    # WLED reserves preset id 0 and /presets.json can carry empty/placeholder
+    # entries for unused slots -- these aren't real presets and shouldn't be
+    # parsed into State objects.
+    raw = {"0": {}, "1": {"n": "Warm White", "on": True}}
+    parsed = State.presets_from_json(raw)
+    assert set(parsed.keys()) == {1}
+
+
+def test_presets_from_json_handles_playlist_shaped_entries():
+    # WLED can save a playlist under a preset id instead of a state snapshot
+    # -- playlist-shaped entries have a "playlist" key and no "seg". State
+    # already models "playlist", so parsing still succeeds; is_playlist lets
+    # calling code tell the two shapes apart.
+    raw = {
+        "5": {
+            "n": "Evening Cycle",
+            "playlist": {
+                "ps": [1, 2, 3],
+                "dur": [100, 100, 100],
+                "transition": [7, 7, 7],
+                "repeat": 0,
+                "end": 0,
+            },
+        },
+    }
+    parsed = State.presets_from_json(raw)
+    assert parsed[5].is_playlist is True
+    assert parsed[5].seg is None
+
+
+def test_state_ql_field_modeled_not_unknown():
+    # ql (quick-load label) only shows up in /presets.json entries -- now a
+    # real field instead of falling into ._unknown on every preset load.
+    state = State.from_json({"n": "Warm White", "ql": "WW", "on": True})
+    assert state.ql == "WW"
+    assert state._unknown == {}
+
+
+def test_segment_is_padding_identifies_wled_placeholder_slots():
+    # Confirmed by reading WLED's json.cpp: presets saved with segment
+    # bounds on pad "seg" out to the controller's max segment count with
+    # `seg0["stop"] = 0;` and nothing else set. That exact shape -- stop==0,
+    # every other field None -- is how a padding slot is told apart from a
+    # real (if degenerate) segment.
+    padding = Segment.from_json({"stop": 0})
+    assert padding.is_padding is True
+
+    real_but_stopped = Segment.from_json({"id": 3, "start": 10, "stop": 0})
+    assert real_but_stopped.is_padding is False
+
+
+def test_presets_from_json_strips_segment_bounds_padding():
+    # Real-world shape the user found: a preset saved with segment bounds on
+    # (the psave default) contains all 8 real segments PLUS padding entries
+    # out to MAX_NUM_SEGMENTS (32 on this fleet's ESP32 boards without
+    # PSRAM). Padding entries all carry id=None, so if they weren't
+    # stripped they'd collide in State._seg_map (last one wins, silently).
+    real_segs = [{"id": i, "start": i * 130, "stop": (i + 1) * 130} for i in range(8)]
+    padding_segs = [{"stop": 0} for _ in range(24)]
+    raw = {
+        "1": {
+            "n": "Warm White",
+            "on": True,
+            "bri": 200,
+            "seg": real_segs + padding_segs,
+        }
+    }
+    parsed = State.presets_from_json(raw)
+    assert len(parsed[1].seg) == 8
+    assert [s.id for s in parsed[1].seg] == list(range(8))
+    assert all(not s.is_padding for s in parsed[1].seg)
+    assert set(parsed[1]._seg_map.keys()) == set(range(8))

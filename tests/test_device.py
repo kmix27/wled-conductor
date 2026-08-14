@@ -165,3 +165,38 @@ async def test_create_survives_newer_firmware_fields(fake_wled):
     assert d.state._unknown == {"yet_another_future_field": "x"}
     assert d.state.seg[0].startY == 0
     assert d.state.seg[0].stopY == 5
+
+
+async def test_presets_parsed_builds_state_objects(fake_wled):
+    # Roadmap item 1 follow-up: Device.presets stays raw JSON (unchanged,
+    # see test_create_fetches_eff_fxdata_and_presets above), but
+    # presets_parsed exposes the same data run through
+    # State.presets_from_json() as typed objects.
+    d = await make_device(fake_wled)
+    assert set(d.presets_parsed.keys()) == {1, 2}
+    assert d.presets_parsed[1].n == "Warm White"
+    assert d.presets_parsed[1].bri == 200
+    assert d.presets_parsed[2].n == "Party"
+
+
+async def test_presets_parsed_skips_reserved_slot_and_handles_playlist(fake_wled):
+    ip = "10.0.0.70"
+    fake_wled._blobs[ip] = make_json_blob(ip)
+    fake_wled._blobs[ip]["presets"] = {
+        "0": {},
+        "1": {"n": "Warm White", "ql": "WW", "on": True, "bri": 200},
+        "5": {
+            "n": "Evening Cycle",
+            "playlist": {
+                "ps": [1, 2],
+                "dur": [100, 100],
+                "transition": [7, 7],
+                "repeat": 0,
+                "end": 0,
+            },
+        },
+    }
+    d = await Device.create(ip)
+    assert set(d.presets_parsed.keys()) == {1, 5}
+    assert d.presets_parsed[1].ql == "WW"
+    assert d.presets_parsed[5].is_playlist is True

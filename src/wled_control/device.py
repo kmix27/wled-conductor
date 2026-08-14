@@ -55,7 +55,8 @@ class Device:
         self.uniform_len_segs = False
         self.fxdata = kwargs['_fxdata']
         self._effects_metadata = parse_effects(self.effects, kwargs.get("_fxdata") or [])
-        self.presets = kwargs['_presets']
+        self._raw_presets = kwargs['_presets']
+        self.presets = State.presets_from_json(self._raw_presets)
 
 
     def __repr__(self) -> str:

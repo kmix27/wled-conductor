@@ -203,6 +203,25 @@ class Segment:
             return getattr(other, attr, None) is None
         return getattr(self, attr, None) == getattr(other, attr, None)
     
+    @property
+    def is_padding(self) -> bool:
+        """True if this is a WLED-emitted padding/placeholder slot rather
+        than a real segment.
+
+        Confirmed by reading WLED's json.cpp: when serializing a preset
+        with segment bounds enabled (``sb`` -- true by default for a plain
+        ``psave`` and always true for temp preset 255), the "seg" array is
+        padded out to ``WS2812FX::getMaxSegments()`` (``MAX_NUM_SEGMENTS`` --
+        32 on an ESP32 without PSRAM/ESP32-S2, 64 with PSRAM, 16 on
+        ESP8266) rather than stopping at the controller's actual configured
+        segment count. Each padding slot is emitted as exactly
+        ``seg0["stop"] = 0;`` with no other field set -- nothing else is
+        ever added to that object before the loop moves on -- so that exact
+        shape (``stop == 0`` and every other field ``None``) reliably
+        identifies a padding slot rather than a real (if degenerate)
+        segment."""
+        return self.todict() == {"stop": 0}
+    
 
 
 
@@ -284,6 +303,7 @@ class State:
     ib: Optional[bool] = field(default=None)  # save brightness w/ psave
     sc: Optional[bool] = field(default=None)  # save selected segments w/ psave
     n: Optional[str] = field(default=None) # preset name
+    ql: Optional[str] = field(default=None)  # preset quick-load label (presets.json only)
     pl: Optional[int] = field(default=None)
     pdel: Optional[int] = field(default=None)
     nl: Optional[dict] = field(default=None)
@@ -326,6 +346,40 @@ class State:
             obj._unknown = unknown
             _warn_unknown(cls, unknown)
         return obj
+    
+    @classmethod
+    def presets_from_json(cls, data: dict) -> dict[int, "State"]:
+        """Parse a raw ``/presets.json`` response into ``{preset_id: State}``.
+
+        Preset entries are a flat merge of preset-only metadata (``n``,
+        ``ql``, ...) with the same fields a live state has -- unlike a plain
+        ``/json`` response, they aren't nested under a ``"state"`` key, so
+        ``State.from_json()`` works directly on each entry. WLED reserves
+        preset id 0 (an empty/placeholder slot in the file) and entries can
+        be state snapshots (``seg`` present) or playlist entries
+        (``playlist`` present) -- both parse fine here since both fields are
+        modeled, but they mean different things for identity/comparison,
+        see ``State.is_playlist``.
+
+        Presets saved with segment bounds on (the default -- see
+        ``Segment.is_padding``) pad ``seg`` out to the controller's max
+        segment count with placeholder ``{"stop": 0}`` entries beyond the
+        real, configured segments. Those are stripped here before parsing
+        so ``State.seg`` only ever holds real segments -- without this, all
+        the padding entries would share ``id=None`` and collide in
+        ``State._seg_map``, silently discarding all but one of them.
+        """
+        out: dict[int, State] = {}
+        for pid, entry in data.items():
+            if not isinstance(entry, dict) or not entry:
+                continue  # reserved slot / empty placeholder, e.g. id 0
+            entry = dict(entry)
+            if isinstance(entry.get("seg"), list):
+                entry["seg"] = [
+                    s for s in entry["seg"] if s != {"stop": 0}
+                ]
+            out[int(pid)] = cls.from_json(entry)
+        return out
 
     def todict(self) -> dict:
         resolve_segments = [s.todict() for s in self.seg] if self.seg else []
@@ -367,3 +421,10 @@ class State:
             self._seg_map[s].update(fields)
         self._updated.add("seg")
         return self
+        
+    @property
+    def is_playlist(self) -> bool:
+        """True if this State represents a playlist preset (``playlist``
+        set) rather than a state-snapshot preset (``seg`` set). WLED can
+        save either shape under a preset id."""
+        return self.playlist is not None
