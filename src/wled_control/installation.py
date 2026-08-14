@@ -63,7 +63,10 @@ await my_installation.revert(steps=1)
 
 from __future__ import annotations
 import asyncio
+import warnings
 from collections import defaultdict
+
+from wled import WLEDConnectionError
 
 from wled_control._async import gather_await
 from wled_control.colors import Color
@@ -77,6 +80,7 @@ class Installation:
         self._ctrl: dict[str, Device] = kwargs["ctrl"]
         self.ctrl: list[Device] = []
         self.seg_idx: dict[str, dict] = {}
+        self.failed: dict[str, Exception] = {}
         for i, (k, v) in enumerate(self._ctrl.items()):
             self.ctrl.append(v)
             setattr(self, k, v)
@@ -84,23 +88,65 @@ class Installation:
                 self.seg_idx[name] = {"cidx": i, "sidx": sidx}
 
     @classmethod
-    async def create(cls, ctr_conf: dict) -> "Installation":
+    async def create(
+        cls, ctr_conf: dict, retries: int = 2, retry_delay: float = 2.0
+    ) -> "Installation":
         """Build an Installation from a config dict, e.g. ``{"h0": {"ip": ...,
         "named_segments": [...], "uniform_len_segs": bool}, "h1": {...}}``.
+
+        A controller that fails with ``wled.WLEDConnectionError`` (which
+        covers its ``WLEDConnectionTimeoutError`` subclass too -- an
+        unreachable/offline device, not a bug) is retried up to ``retries``
+        more times, waiting ``retry_delay`` seconds between attempts. Any
+        other exception type propagates immediately instead of being
+        retried or absorbed, so a real bug doesn't get silently mistaken
+        for a flaky device.
+
+        If a controller is still unreachable after all attempts, the
+        Installation is still built from whichever controllers *did* come
+        up. The missing controller just never gets its named attribute set
+        (``installation.h1`` raises a normal ``AttributeError`` if code
+        tries to use it), every failure is warned about once
+        (``RuntimeWarning``), and all of them are collected on
+        ``installation.failed`` (``{ctr_name: exception}``) so they're
+        queryable later too, not just visible in a warning that scrolled
+        past.
         """
         async def _create_one(ctr_name, conf):
             named_segments = conf.get("named_segments")
-            if named_segments is not None:
-                ns = named_segments.copy()
-                dev = await Device.create(conf["ip"], named_offsets=ns)
-                await dev.make_named_segs(ns)
-            else:
-                dev = await Device.create(conf["ip"])
-            dev.uniform_len_segs = conf.get("uniform_len_segs", False)
-            return ctr_name, dev
-    
-        ctrl = dict(await asyncio.gather(*(_create_one(n, c) for n, c in ctr_conf.items())))
-        return cls(ctrl=ctrl)
+            attempt = 0
+            while True:
+                try:
+                    if named_segments is not None:
+                        ns = named_segments.copy()
+                        dev = await Device.create(conf["ip"], named_offsets=ns)
+                        await dev.make_named_segs(ns)
+                    else:
+                        dev = await Device.create(conf["ip"])
+                    dev.uniform_len_segs = conf.get("uniform_len_segs", False)
+                    return ctr_name, dev
+                except WLEDConnectionError as e:
+                    if attempt >= retries:
+                        return ctr_name, e
+                    attempt += 1
+                    await asyncio.sleep(retry_delay)
+
+        results = await asyncio.gather(*(_create_one(n, c) for n, c in ctr_conf.items()))
+        ctrl = {n: v for n, v in results if isinstance(v, Device)}
+        failed = {n: v for n, v in results if not isinstance(v, Device)}
+        if failed:
+            warnings.warn(
+                f"Installation.create(): {len(failed)}/{len(ctr_conf)} "
+                f"controller(s) unreachable after {retries + 1} attempt(s) "
+                "each, continuing without them: "
+                + ", ".join(
+                    f"{n} ({type(e).__name__}: {e})" for n, e in failed.items()
+                ),
+                RuntimeWarning,
+            )
+        inst = cls(ctrl=ctrl)
+        inst.failed = failed
+        return inst
     
 
     @gather_await

@@ -1,9 +1,11 @@
 import asyncio
 
 import pytest
+from wled import WLEDConnectionError
 
 from wled_control.installation import Installation
 from wled_control.models import Segment
+from conftest import make_json_blob
 
 
 # Two controllers sharing one installation, with segment names that overlap
@@ -148,3 +150,82 @@ async def test_demo_sync_still_reverts_if_the_wait_is_interrupted(fake_wled, mon
 
     assert install.c0.state.bri == original_bri
     assert install.c1.state.bri == original_bri
+
+
+def _permanently_unreachable(ip: str) -> dict:
+    """A fake blob whose every /json/fxdata/presets request always raises
+    WLEDConnectionError -- simulates a controller that's actually offline,
+    as opposed to one that just chokes on simultaneous connections
+    (that case is _fetch_concurrent's own retry, covered in test_async.py)."""
+    blob = make_json_blob(ip)
+    blob["_fail_with"] = {
+        uri: WLEDConnectionError(f"simulated permanent failure for {uri}")
+        for uri in ("/json", "/json/fxdata", "/presets.json")
+    }
+    return blob
+
+
+async def test_create_retries_unreachable_controller_then_gives_up(fake_wled, monkeypatch):
+    slept = []
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
+
+    ip = "10.0.0.80"
+    fake_wled._blobs[ip] = _permanently_unreachable(ip)
+
+    with pytest.warns(RuntimeWarning, match="unreachable"):
+        inst = await Installation.create({"down": {"ip": ip}}, retries=2, retry_delay=5.0)
+
+    # 2 retries -> exactly 2 delays between the 3 total attempts.
+    assert slept == [5.0, 5.0]
+    assert inst.ctrl == []
+    assert set(inst.failed.keys()) == {"down"}
+    assert isinstance(inst.failed["down"], WLEDConnectionError)
+    assert not hasattr(inst, "down")
+
+
+async def test_create_builds_partial_installation_when_one_controller_unreachable(
+    fake_wled, monkeypatch
+):
+    async def fake_sleep(seconds):
+        return None
+
+    monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
+
+    up_ip = "10.0.0.81"
+    down_ip = "10.0.0.82"
+    fake_wled._blobs[up_ip] = make_json_blob(up_ip)
+    fake_wled._blobs[down_ip] = _permanently_unreachable(down_ip)
+
+    with pytest.warns(RuntimeWarning, match="unreachable"):
+        inst = await Installation.create(
+            {"up": {"ip": up_ip}, "down": {"ip": down_ip}}, retries=1, retry_delay=0.01
+        )
+
+    assert len(inst.ctrl) == 1
+    assert hasattr(inst, "up")
+    assert not hasattr(inst, "down")
+    assert set(inst.failed.keys()) == {"down"}
+
+
+async def test_create_does_not_retry_or_absorb_non_connection_errors(fake_wled, monkeypatch):
+    slept = []
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
+
+    ip = "10.0.0.83"
+    fake_wled._blobs[ip] = make_json_blob(ip)
+    fake_wled._blobs[ip]["_fail_with"] = {"/json": ValueError("not a connection problem")}
+
+    with pytest.raises(ValueError):
+        await Installation.create({"broken": {"ip": ip}}, retries=2, retry_delay=0.01)
+
+    # A non-WLEDConnectionError must propagate immediately, not get retried
+    # or silently absorbed into `failed`.
+    assert slept == []
