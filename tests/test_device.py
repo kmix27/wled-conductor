@@ -124,6 +124,29 @@ async def test_fetch_custom_palette_data_handles_no_custom_palettes(fake_wled):
     assert data == {}
 
 
+async def test_create_fetches_eff_fxdata_and_presets(fake_wled):
+    # Device.create() now fetches /json/eff, /json/fxdata, and /presets.json
+    # alongside /json, concurrently via _fetch_concurrent -- regression
+    # coverage for the 2026-08-14 change (previously only /json was fetched).
+    d = await make_device(fake_wled)
+    assert d.eff == ["Solid", "Blink", "Breathe"]
+    assert d.fxdata == ["", "!,!;;;1", "!,!;!;!;1"]
+    assert d.presets == {
+        "1": {"n": "Warm White", "on": True, "bri": 200},
+        "2": {"n": "Party", "on": True, "bri": 255},
+    }
+
+
+async def test_effects_metadata_parsed_from_effects_and_fxdata(fake_wled):
+    d = await make_device(fake_wled)
+    assert set(d._effects_metadata.keys()) == {0, 1, 2}
+    assert d._effects_metadata[0]["name"] == "Solid"
+    assert d._effects_metadata[0]["params"] == {}
+    blink = d._effects_metadata[1]
+    assert blink["name"] == "Blink"
+    assert "sx" in blink["params"] and "ix" in blink["params"]
+
+
 async def test_create_survives_newer_firmware_fields(fake_wled):
     # End-to-end regression test for the reported crash: connecting to a
     # controller running WLED 0.16.1 (which added a top-level "bs" field to
