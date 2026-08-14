@@ -129,7 +129,7 @@ async def test_create_fetches_eff_fxdata_and_presets(fake_wled):
     # alongside /json, concurrently via _fetch_concurrent -- regression
     # coverage for the 2026-08-14 change (previously only /json was fetched).
     d = await make_device(fake_wled)
-    assert d.eff == ["Solid", "Blink", "Breathe"]
+    assert d.effects == ["Solid", "Blink", "Breathe"]
     assert d.fxdata == ["", "!,!;;;1", "!,!;!;!;1"]
     assert d.presets == {
         "1": {"n": "Warm White", "on": True, "bri": 200},
