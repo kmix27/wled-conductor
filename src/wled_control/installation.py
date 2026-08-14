@@ -64,7 +64,11 @@ class Installation:
 
     @gather_await
     async def sync(self):
-        """Push every controller's pending diff to its device, concurrently."""
+        """
+        Push every controller's pending diff to its device, concurrently.
+        generally the final call in a chain of updates eg 
+        
+        """
         return [c.update() for c in self.ctrl]
 
     def _ctrl_indexed_set(self, seg_names) -> dict[int, list[int]]:
@@ -84,7 +88,7 @@ class Installation:
     async def sync_unsplit_segs(self):
         return [c.unsplit_segs() for c in self.ctrl]
 
-    def sync_bri(self, val: int) -> "Installation":
+    def bri(self, val: int) -> "Installation":
         [c.bri(val) for c in self.ctrl]
         return self
 
@@ -92,7 +96,7 @@ class Installation:
         seg_names = [k for k in self.seg_idx.keys() if seg_kwd in k]
         return self._ctrl_indexed_set(seg_names)
 
-    def sync_seg(self, seg_kwd=None, seg_id=None, **kwargs) -> "Installation":
+    def seg(self, seg_kwd=None, seg_id=None, **kwargs) -> "Installation":
         """Update segment fields across controllers.
 
         ``seg_kwd``: a substring matched against every named segment across
@@ -107,11 +111,11 @@ class Installation:
             [c.set_seg_kwargs(seg_id, **kwargs) for c in self.ctrl]
         return self
 
-    def sync_state(self, **kwargs) -> "Installation":
+    def state(self, **kwargs) -> "Installation":
         [c.set_state_kwargs(**kwargs) for c in self.ctrl]
         return self
 
-    def sync_eff(self, eff_id: int, seg_kwd=None, seg_id=None) -> "Installation":
+    def eff(self, eff_id: int, seg_kwd=None, seg_id=None) -> "Installation":
         if seg_kwd is not None:
             idx = self._resolve_by_kwd(seg_kwd)
             [c.set_effect(eff_id, seg_id=idx.get(i)) for i, c in enumerate(self.ctrl) if i in idx]
@@ -119,7 +123,7 @@ class Installation:
             [c.set_effect(eff_id, seg_id=seg_id) for c in self.ctrl]
         return self
 
-    def sync_pal(self, val: int, seg_kwd=None, seg_id=None) -> "Installation":
+    def pal(self, val: int, seg_kwd=None, seg_id=None) -> "Installation":
         if seg_kwd is not None:
             idx = self._resolve_by_kwd(seg_kwd)
             [c.set_pal(val, seg_id=idx.get(i)) for i, c in enumerate(self.ctrl) if i in idx]
@@ -127,7 +131,7 @@ class Installation:
             [c.set_pal(val, seg_id=seg_id) for c in self.ctrl]
         return self
 
-    def sync_speed(self, val: int, seg_kwd=None, seg_id=None) -> "Installation":
+    def speed(self, val: int, seg_kwd=None, seg_id=None) -> "Installation":
         if seg_kwd is not None:
             idx = self._resolve_by_kwd(seg_kwd)
             [c.set_speed(val, seg_id=idx.get(i)) for i, c in enumerate(self.ctrl) if i in idx]
@@ -135,22 +139,22 @@ class Installation:
             [c.set_speed(val, seg_id=seg_id) for c in self.ctrl]
         return self
 
-    def sync_reset_offsets(self) -> "Installation":
+    def reset_offsets(self) -> "Installation":
         [c.reset_offsets() for c in self.ctrl]
         return self
 
-    def _sync_indexed_color(self, color: Color, color_idx: int) -> "Installation":
+    def _indexed_color(self, color: Color, color_idx: int) -> "Installation":
         [c._set_indexed_color(color, color_idx) for c in self.ctrl]
         return self
 
-    def sync_primary(self, color: Color) -> "Installation":
-        return self._sync_indexed_color(color, 0)
+    def primary(self, color: Color) -> "Installation":
+        return self._indexed_color(color, 0)
 
-    def sync_secondary(self, color: Color) -> "Installation":
-        return self._sync_indexed_color(color, 1)
+    def secondary(self, color: Color) -> "Installation":
+        return self._indexed_color(color, 1)
 
-    def sync_tertiary(self, color: Color) -> "Installation":
-        return self._sync_indexed_color(color, 2)
+    def tertiary(self, color: Color) -> "Installation":
+        return self._indexed_color(color, 2)
 
     def randomize_offsets(self) -> "Installation":
         [c.randomize_offsets() for c in self.ctrl]
@@ -177,10 +181,10 @@ class Installation:
         return self
 
     async def save(self, preset_id: int):
-        await self.sync_state(psave=preset_id).sync()
+        await self.state(psave=preset_id).sync()
 
     async def on(self):
-        await self.sync_state(on=True).sync()
+        await self.state(on=True).sync()
 
     async def off(self):
-        await self.sync_state(on=False).sync()
+        await self.state(on=False).sync()
