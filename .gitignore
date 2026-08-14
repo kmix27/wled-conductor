@@ -3,4 +3,5 @@ __pycache__/
 .pytest_cache/
 *.pyc
 .vscode/
-.ipynb_checkpoints/notebooks/
+.ipynb_checkpoints
+/notebooks/

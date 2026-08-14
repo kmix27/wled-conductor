@@ -21,7 +21,7 @@ Bugs fixed from the notebook version:
 """
 
 from __future__ import annotations
-
+import asyncio
 from collections import defaultdict
 
 from wled_control._async import gather_await
