@@ -53,9 +53,9 @@ class Device:
         self.state_uri = "/json/state"
         self.named_seg_index: dict[str, int] = {}
         self.uniform_len_segs = False
-        self.eff = kwargs["_eff"]
         self.fxdata = kwargs['_fxdata']
         self._effects_metadata = parse_effects(self.effects, kwargs.get("_fxdata") or [])
+        self.presets = kwargs['_presets']
 
 
     def __repr__(self) -> str:
@@ -65,16 +65,16 @@ class Device:
 
     @classmethod
     async def create(cls, ip, **kwargs) -> "Device":
-        async_base, async_eff, async_fxdata = await _fetch_concurrent(
-            ip, ["/json", "/json/eff", "/json/fxdata"]
+        async_base,  async_fxdata, async_presets = await _fetch_concurrent(
+            ip, ["/json", "/json/fxdata", "/presets.json"]
         )
         named_offsets = kwargs.get("named_offsets", None)
         return cls(
             ip=ip,
             _base=async_base,
             named_offsets=named_offsets,
-            _eff=async_eff,
             _fxdata=async_fxdata,
+            _presets=async_presets,
         )
 
     def _update_state_history(self):

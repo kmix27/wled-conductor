@@ -47,7 +47,7 @@ CFG = {
 }
 
 # register the installation providing controll over the entire space at once
-my_installation = Installation.create(CFG)
+my_installation = await Installation.create(CFG)
 
 # chain together a command 
 # the final call to .sync() sends the command to both controllers concurrently

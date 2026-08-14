@@ -160,6 +160,7 @@ class Segment:
     fxdef: Optional[bool] = field(default=None)  # since WLED 0.14.0
     bm: Optional[int] = field(default=None)  # blend mode 
     lc: Optional[int] = field(default=None) # light capability
+    n: Optional[str] = field(default=None) # shows up in presets as name
 
     def __post_init__(self):
         self._updated: set[str] = set()
@@ -196,6 +197,13 @@ class Segment:
         # a partial update targets, so it always rides along with a diff.
         self._updated.add("id")
         return self
+    
+    def _attr_equality(self,attr:str, other: Segment) -> bool:
+        if getattr(self, attr, None) is None:
+            return getattr(other, attr, None) is None
+        return getattr(self, attr, None) == getattr(other, attr, None)
+    
+
 
 
 @dataclass
@@ -275,6 +283,7 @@ class State:
     sb: Optional[bool] = field(default=None)  # save segment bounds w/ psave
     ib: Optional[bool] = field(default=None)  # save brightness w/ psave
     sc: Optional[bool] = field(default=None)  # save selected segments w/ psave
+    n: Optional[str] = field(default=None) # preset name
     pl: Optional[int] = field(default=None)
     pdel: Optional[int] = field(default=None)
     nl: Optional[dict] = field(default=None)
