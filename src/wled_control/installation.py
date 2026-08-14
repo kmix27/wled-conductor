@@ -1,23 +1,64 @@
 """Multi-controller installation: the layer that solves "WLED is per-device."
 
-Ported from an earlier prototype notebook. An ``Installation`` owns two or more
+Provides an interface to send unified commands to multiple configured 
+WLED devices through the JSON API.  
+
+An ``Installation`` owns two or more
 ``Device`` instances and merges each of their named segments into one flat
 namespace (``self.seg_idx``), so a single call can target segments by name or
 substring across every controller in the installation instead of you having
 to loop over devices by hand.
 
-Bugs fixed from the notebook version:
+Takes a chained approach to building commands, most methods return an Installation object allowing you 
+to accumulate changes that can be sent once. 
 
-- ``sync_eff`` / ``sync_pal`` / ``sync_speed`` called ``Device.set_effect`` /
-  ``set_pal`` / ``set_speed``, which didn't exist -- every call raised
-  ``AttributeError``. Those methods now exist on ``Device`` (see device.py),
-  and these three now also accept an optional ``seg_id``/``seg_kwd`` so they
-  behave consistently with ``sync_seg``.
-- ``sync()`` built a ``commands`` dict it never used before firing the actual
-  updates; removed the dead computation.
-- ``sync_seg``'s dispatch checked ``hasattr(self, 'seg_idx')``, which is
-  always true (set unconditionally in ``__init__``) -- simplified to just
-  check whether a ``seg_kwd`` was actually passed.
+Sending a concurrent single command to all devices keeps motion effects better aligned than WLED's 
+own UDP send/receive as there's no introduced latency between nodes.
+
+Example:
+```
+# configure two WLED devices each driving 8 strings of 130 pixels
+  
+CFG = {
+    "device_1":{"ip":"<device_1_ip>",
+         "named_segments": [('string_00', Segment(id=0,start=0, stop=130,rev=False, mi=False)),
+                             ('string_01', Segment(id=1,start=130, stop=260,rev=False, mi=False)),
+                             ('string_02', Segment(id=2,start=260, stop=390,rev=False, mi=False)),
+                             ('string_03', Segment(id=3,start=390, stop=520,rev=False, mi=False)),
+                             ('string_04', Segment(id=4,start=520, stop=650,rev=False, mi=False)),
+                             ('string_05', Segment(id=5,start=650, stop=780,rev=False, mi=False)),
+                             ('string_06', Segment(id=6,start=780, stop=910,rev=False, mi=False)),
+                             ('string_07', Segment(id=7,start=910, stop=1040,rev=False, mi=False))],
+          "uniform_len_segs":True,
+          "physical_strings":8,
+         },
+    "device_2":{"ip":"<device_2_ip>",
+          "named_segments": [('string_10', Segment(id=0,start=0, stop=130,rev=False, mi=False)),
+                             ('string_11', Segment(id=1,start=130, stop=260,rev=False, mi=False)),
+                             ('string_12', Segment(id=2,start=260, stop=390,rev=False, mi=False)),
+                             ('string_13', Segment(id=3,start=390, stop=520,rev=False, mi=False)),
+                             ('string_14', Segment(id=4,start=520, stop=650,rev=False, mi=False)),
+                             ('string_15', Segment(id=5,start=650, stop=780,rev=False, mi=False)),
+                             ('string_16', Segment(id=6,start=780, stop=910,rev=False, mi=False)),
+                             ('string_17', Segment(id=7,start=910, stop=1040,rev=False, mi=False))],
+          "uniform_len_segs":True,
+          "physical_strings":8,
+         }
+}
+
+# register the installation providing controll over the entire space at once
+my_installation = Installation.create(CFG)
+
+# chain together a command 
+# the final call to .sync() sends the command to both controllers concurrently
+await my_installation.seg(fx=102, bri=255).pal(27).sync()
+
+# Tracks past present and desired future state of your devices
+# commands built and sent with .sync() are diff'd against the present state of all configured controllers
+# only the necessary changes are sent
+# .revert() allows you to easilly return to previous states   
+await my_installation.revert(steps=1) 
+```
 """
 
 from __future__ import annotations
