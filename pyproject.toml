@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wled_control"
+version = "0.1.2"
+description = "Multi-device control layer for addressable-LED installations built on WLED, spanning multiple physical controllers as one logical Installation."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "wled>=0.17.0",
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+    "pytest-asyncio>=0.21",
+]
+plot = [
+    "matplotlib>=3.7",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"

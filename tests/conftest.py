@@ -1,0 +1,148 @@
+"""Shared test fixtures: a fake WLED HTTP client so tests never touch the
+network or a real controller.
+"""
+
+from __future__ import annotations
+
+import copy
+
+import pytest
+
+
+def make_json_blob(
+    ip: str,
+    n_seg: int = 2,
+    seg_len: int = 130,
+    state_extra: dict | None = None,
+    seg_extra: dict | None = None,
+) -> dict:
+    """Build a minimal but realistic /json response shape for a fake device.
+
+    ``state_extra``/``seg_extra`` let a test simulate a firmware version that
+    sends fields this package doesn't (yet) model -- e.g. WLED 0.16's new
+    top-level ``bs`` (blending style) field -- without hand-rolling a whole
+    blob each time.
+    """
+    seg = []
+    for i in range(n_seg):
+        s = {
+            "id": i,
+            "start": i * seg_len,
+            "stop": (i + 1) * seg_len,
+            "len": seg_len,
+            "grp": 1,
+            "spc": 0,
+            "of": 0,
+            "on": True,
+            "frz": False,
+            "bri": 255,
+            "cct": 127,
+            "col": [[255, 255, 255], [0, 0, 0], [0, 0, 0]],
+            "fx": 0,
+            "sx": 128,
+            "ix": 128,
+            "pal": 0,
+            "sel": i == 0,
+            "rev": False,
+            "mi": False,
+        }
+        if seg_extra:
+            s.update(seg_extra)
+        seg.append(s)
+    state = {
+        "on": True,
+        "bri": 128,
+        "transition": 7,
+        "ps": -1,
+        "pl": -1,
+        "nl": {"on": False, "dur": 60, "mode": 0, "tbri": 0, "rem": -1},
+        "udpn": {"send": False, "recv": True},
+        "lor": 0,
+        "mainseg": 0,
+        "seg": seg,
+    }
+    if state_extra:
+        state.update(state_extra)
+    return {
+        "state": state,
+        "info": {"ip": ip, "name": f"wled-{ip}", "leds": {"count": n_seg * seg_len}},
+        "effects": ["Solid", "Blink", "Breathe"],
+        "palettes": ["Default", "Random Cycle", "Primary"],
+    }
+
+
+class FakeWLEDClient:
+    """Drop-in stand-in for wled.WLED that mutates an in-memory blob instead
+    of talking to a real controller over HTTP."""
+
+    _blobs: dict[str, dict] = {}
+
+    def __init__(self, ip):
+        self.ip = ip
+        if ip not in FakeWLEDClient._blobs:
+            FakeWLEDClient._blobs[ip] = make_json_blob(ip)
+
+    async def request(self, uri="", method="GET", data=None):
+        blob = FakeWLEDClient._blobs[self.ip]
+        if uri == "/json" and method == "GET":
+            return copy.deepcopy(blob)
+        if uri == "/json/state" and method == "POST":
+            self._apply_state_patch(blob["state"], data or {})
+            return copy.deepcopy(blob["state"])
+        if uri.startswith("/json/palx") and method == "GET":
+            return self._palx_page(blob, uri)
+        raise ValueError(f"FakeWLEDClient doesn't know how to handle {method} {uri}")
+
+    def _palx_page(self, blob: dict, uri: str) -> dict:
+        """Mimic WLED's paginated /json/palx?page=N -- returns
+        {"m": max_page, "p": {"<id>": <raw gradient stop data>, ...}}.
+        Seed a blob's custom/usermod palette data for a test via
+        blob["_palx_entries"] = {200: [...], 199: [...], ...} and,
+        optionally, blob["_palx_per_page"] to force multiple pages.
+        """
+        page = 0
+        if "?" in uri:
+            query = uri.split("?", 1)[1]
+            params = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
+            page = int(params.get("page", 0))
+        entries: dict[int, list] = blob.get("_palx_entries", {})
+        per_page = blob.get("_palx_per_page", 8)
+        ids = sorted(entries.keys(), reverse=True)
+        max_page = max(0, (len(ids) - 1) // per_page) if ids else 0
+        page = min(page, max_page)
+        start = page * per_page
+        page_ids = ids[start : start + per_page]
+        return {"m": max_page, "p": {str(i): entries[i] for i in page_ids}}
+
+    def _apply_state_patch(self, state: dict, data: dict):
+        seg_patch = data.get("seg")
+        for k, v in data.items():
+            if k == "seg":
+                continue
+            state[k] = v
+        if seg_patch is not None:
+            by_id = {s["id"]: s for s in state["seg"]}
+            for patch in seg_patch:
+                if "id" not in patch:
+                    continue
+                sid = patch["id"]
+                if sid in by_id:
+                    by_id[sid].update(patch)
+                else:
+                    state["seg"].append(patch)
+            state["seg"].sort(key=lambda s: s["id"])
+
+    async def close(self):
+        return None
+
+    @classmethod
+    def reset(cls):
+        cls._blobs = {}
+
+
+@pytest.fixture(autouse=True)
+def fake_wled(monkeypatch):
+    FakeWLEDClient.reset()
+    monkeypatch.setattr("wled_control.device.WLED", FakeWLEDClient)
+    yield FakeWLEDClient
+    FakeWLEDClient.reset()
