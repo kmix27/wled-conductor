@@ -87,6 +87,23 @@ def test_segment_from_json_tolerates_unmodeled_future_fields():
     assert seg._unknown == {"totally_new_seg_field": "x"}
 
 
+def test_segment_recognizes_bm_and_lc_fields():
+    # bm (blend mode) and lc (light capabilities bitmask) were added to
+    # Segment 2026-08-14 -- regression coverage so they don't regress back
+    # to unknown-field warnings.
+    seg = Segment.from_json({"id": 0, "bm": 2, "lc": 5})
+    assert seg.bm == 2
+    assert seg.lc == 5
+    assert seg._unknown == {}
+
+
+def test_state_recognizes_multirelay_field():
+    # MultiRelay usermod state block, added 2026-08-14.
+    state = State.from_json({"on": True, "MultiRelay": {"relay": 0, "on": True}})
+    assert state.MultiRelay == {"relay": 0, "on": True}
+    assert state._unknown == {}
+
+
 def test_state_from_json_with_unknown_fields_still_parses_nested_segments():
     # The unknown-field tolerance needs to survive nested segment parsing too.
     with warnings.catch_warnings():
