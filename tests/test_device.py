@@ -131,7 +131,7 @@ async def test_create_fetches_eff_fxdata_and_presets(fake_wled):
     d = await make_device(fake_wled)
     assert d.effects == ["Solid", "Blink", "Breathe"]
     assert d.fxdata == ["", "!,!;;;1", "!,!;!;!;1"]
-    assert d.presets == {
+    assert d._raw_presets == {
         "1": {"n": "Warm White", "on": True, "bri": 200},
         "2": {"n": "Party", "on": True, "bri": 255},
     }
@@ -167,19 +167,20 @@ async def test_create_survives_newer_firmware_fields(fake_wled):
     assert d.state.seg[0].stopY == 5
 
 
-async def test_presets_parsed_builds_state_objects(fake_wled):
-    # Roadmap item 1 follow-up: Device.presets stays raw JSON (unchanged,
-    # see test_create_fetches_eff_fxdata_and_presets above), but
-    # presets_parsed exposes the same data run through
-    # State.presets_from_json() as typed objects.
+async def test_presets_builds_state_objects(fake_wled):
+    # Roadmap item 1 follow-up: Device._raw_presets holds the raw JSON
+    # (see test_create_fetches_eff_fxdata_and_presets above); Device.presets
+    # is the same data run through State.presets_from_json() as typed
+    # objects -- the typed form is the primary attribute, matching how
+    # Device.state is already typed rather than raw.
     d = await make_device(fake_wled)
-    assert set(d.presets_parsed.keys()) == {1, 2}
-    assert d.presets_parsed[1].n == "Warm White"
-    assert d.presets_parsed[1].bri == 200
-    assert d.presets_parsed[2].n == "Party"
+    assert set(d.presets.keys()) == {1, 2}
+    assert d.presets[1].n == "Warm White"
+    assert d.presets[1].bri == 200
+    assert d.presets[2].n == "Party"
 
 
-async def test_presets_parsed_skips_reserved_slot_and_handles_playlist(fake_wled):
+async def test_presets_skips_reserved_slot_and_handles_playlist(fake_wled):
     ip = "10.0.0.70"
     fake_wled._blobs[ip] = make_json_blob(ip)
     fake_wled._blobs[ip]["presets"] = {
@@ -197,6 +198,6 @@ async def test_presets_parsed_skips_reserved_slot_and_handles_playlist(fake_wled
         },
     }
     d = await Device.create(ip)
-    assert set(d.presets_parsed.keys()) == {1, 5}
-    assert d.presets_parsed[1].ql == "WW"
-    assert d.presets_parsed[5].is_playlist is True
+    assert set(d.presets.keys()) == {1, 5}
+    assert d.presets[1].ql == "WW"
+    assert d.presets[5].is_playlist is True
