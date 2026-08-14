@@ -1,3 +1,7 @@
+import asyncio
+
+import pytest
+
 from wled_control.installation import Installation
 from wled_control.models import Segment
 
@@ -37,9 +41,9 @@ async def test_create_merges_named_segments_across_controllers(fake_wled):
     assert install.seg_idx["eave_south"] == {"cidx": 1, "sidx": 0}
 
 
-async def test_sync_seg_by_keyword_targets_only_matching_controllers(fake_wled):
+async def test_seg_by_keyword_targets_only_matching_controllers(fake_wled):
     install = await Installation.create(FAKE_INSTALL)
-    install.sync_seg(seg_kwd="eave", bri=77)
+    install.seg(seg_kwd="eave", bri=77)
 
     c0_cmd = install.c0.state.tocommand()
     c1_cmd = install.c1.state.tocommand()
@@ -58,11 +62,11 @@ async def test_sync_seg_by_keyword_targets_only_matching_controllers(fake_wled):
     assert install.c1.state._seg_map[1]._updated == set()  # ridge_top
 
 
-async def test_sync_eff_pal_speed_do_not_crash_and_reach_all_segments(fake_wled):
+async def test_eff_pal_speed_do_not_crash_and_reach_all_segments(fake_wled):
     # Regression test for the AttributeError bug: these used to blow up the
     # instant they were called because Device had no set_effect/set_pal/set_speed.
     install = await Installation.create(FAKE_INSTALL)
-    install.sync_eff(5).sync_pal(3).sync_speed(150)
+    install.eff(5).pal(3).speed(150)
 
     for dev in install.ctrl:
         for seg in dev.state.seg:
@@ -72,9 +76,9 @@ async def test_sync_eff_pal_speed_do_not_crash_and_reach_all_segments(fake_wled)
             assert cmd["sx"] == 150
 
 
-async def test_sync_eff_respects_seg_kwd(fake_wled):
+async def test_eff_respects_seg_kwd(fake_wled):
     install = await Installation.create(FAKE_INSTALL)
-    install.sync_eff(9, seg_kwd="eave")
+    install.eff(9, seg_kwd="eave")
 
     c0_touched = [s.tocommand() for s in install.c0.state.seg if s.tocommand()]
     c1_touched = [s.tocommand() for s in install.c1.state.seg if s.tocommand()]
@@ -85,8 +89,62 @@ async def test_sync_eff_respects_seg_kwd(fake_wled):
 
 async def test_sync_pushes_all_controllers_concurrently(fake_wled):
     install = await Installation.create(FAKE_INSTALL)
-    install.sync_bri(99)
+    install.bri(99)
     results = await install.sync()
     assert len(results) == 2
     assert install.c0.state.bri == 99
     assert install.c1.state.bri == 99
+
+
+async def test_revert_undoes_last_sync_on_every_controller(fake_wled):
+    install = await Installation.create(FAKE_INSTALL)
+    original_bri = install.c0.state.bri
+    assert install.c1.state.bri == original_bri
+
+    await install.bri(200).sync()
+    assert install.c0.state.bri == 200
+    assert install.c1.state.bri == 200
+
+    await install.revert()
+    assert install.c0.state.bri == original_bri
+    assert install.c1.state.bri == original_bri
+
+
+async def test_demo_sync_applies_then_backs_out_after_the_wait(fake_wled, monkeypatch):
+    install = await Installation.create(FAKE_INSTALL)
+    original_bri = install.c0.state.bri
+
+    slept = []
+
+    async def fake_sleep(seconds):
+        # Assert mid-demo state *during* the wait, before demo_sync reverts.
+        slept.append(seconds)
+        assert install.c0.state.bri == 222
+        assert install.c1.state.bri == 222
+
+    monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
+
+    await install.bri(222).demo_sync(15)
+
+    assert slept == [15]
+    assert install.c0.state.bri == original_bri
+    assert install.c1.state.bri == original_bri
+
+
+async def test_demo_sync_still_reverts_if_the_wait_is_interrupted(fake_wled, monkeypatch):
+    # Regression test for the try/finally: an exception during the wait
+    # (simulating a cancelled task / Ctrl-C) must still trigger the revert
+    # rather than leaving the installation stuck showing the demo state.
+    install = await Installation.create(FAKE_INSTALL)
+    original_bri = install.c0.state.bri
+
+    async def fake_sleep(seconds):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        await install.bri(222).demo_sync(15)
+
+    assert install.c0.state.bri == original_bri
+    assert install.c1.state.bri == original_bri
