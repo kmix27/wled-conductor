@@ -5,9 +5,17 @@ network or a real controller.
 from __future__ import annotations
 
 import copy
+import hashlib
 
 import pytest
 from wled import WLEDConnectionError
+
+
+def _fake_mac(ip: str) -> str:
+    """Deterministic 12-hex-char fake MAC derived from an IP -- test
+    fixtures only, mirrors WLED's real info.mac format (lowercase hex, no
+    colons)."""
+    return hashlib.md5(ip.encode()).hexdigest()[:12]
 
 
 def make_json_blob(
@@ -66,7 +74,12 @@ def make_json_blob(
         state.update(state_extra)
     return {
         "state": state,
-        "info": {"ip": ip, "name": f"wled-{ip}", "leds": {"count": n_seg * seg_len}},
+        "info": {
+            "ip": ip,
+            "name": f"wled-{ip}",
+            "mac": _fake_mac(ip),
+            "leds": {"count": n_seg * seg_len},
+        },
         "effects": ["Solid", "Blink", "Breathe"],
         "palettes": ["Default", "Random Cycle", "Primary"],
         # /json/fxdata -- one metadata string per entry in "effects", same

@@ -65,11 +65,14 @@ from __future__ import annotations
 import asyncio
 import warnings
 from collections import defaultdict
+from pathlib import Path
+from typing import Optional
 
 from wled import WLEDConnectionError
 
 from wled_control._async import gather_await
-from wled_control.colors import Color
+from wled_control.boundary_finder import BoundaryIndexStore, DeviceIdentity
+from wled_control.colors import Color, Colors
 from wled_control.device import Device
 
 
@@ -81,6 +84,7 @@ class Installation:
         self.ctrl: list[Device] = []
         self.seg_idx: dict[str, dict] = {}
         self.failed: dict[str, Exception] = {}
+        self.boundaries = BoundaryIndexStore(kwargs.get("boundary_store_path"))
         for i, (k, v) in enumerate(self._ctrl.items()):
             self.ctrl.append(v)
             setattr(self, k, v)
@@ -89,7 +93,11 @@ class Installation:
 
     @classmethod
     async def create(
-        cls, ctr_conf: dict, retries: int = 2, retry_delay: float = 2.0
+        cls,
+        ctr_conf: dict,
+        retries: int = 2,
+        retry_delay: float = 2.0,
+        boundary_store_path: Optional[Path] = None,
     ) -> "Installation":
         """Build an Installation from a config dict, e.g. ``{"h0": {"ip": ...,
         "named_segments": [...], "uniform_len_segs": bool}, "h1": {...}}``.
@@ -111,6 +119,13 @@ class Installation:
         ``installation.failed`` (``{ctr_name: exception}``) so they're
         queryable later too, not just visible in a warning that scrolled
         past.
+
+        ``boundary_store_path`` overrides where found segment-boundary
+        indices (see ``mark_boundary``/``ruler_sweep`` below) are persisted
+        -- defaults to ``~/.wled_control/boundary_indices.json`` if not
+        given. Records are keyed by controller hardware identity (MAC),
+        so they survive re-running ``create()`` regardless of this path
+        staying the same.
         """
         async def _create_one(ctr_name, conf):
             named_segments = conf.get("named_segments")
@@ -144,10 +159,72 @@ class Installation:
                 ),
                 RuntimeWarning,
             )
-        inst = cls(ctrl=ctrl)
+        inst = cls(ctrl=ctrl, boundary_store_path=boundary_store_path)
         inst.failed = failed
         return inst
-    
+
+    def _identity_for(self, ctr_name: str) -> DeviceIdentity:
+        """Build a DeviceIdentity for a configured controller, for use with
+        the boundary index store. Reads live off the connected Device
+        rather than trusting ``ctr_name`` alone, since that's just the
+        config-level label -- see boundary_finder.py for why."""
+        device = self._ctrl[ctr_name]
+        info = device.info or {}
+        return DeviceIdentity(
+            mac=info.get("mac"),
+            ip=device.ip,
+            name=ctr_name,
+            device_id=info.get("deviceId"),
+        )
+
+    def mark_boundary(self, ctr_name: str, label: str, index: int) -> None:
+        """Record a found segment-boundary index for a controller (see
+        roadmap item 3 / ruler_sweep below), persisted immediately so it
+        survives re-running Installation.create()."""
+        self.boundaries.mark(self._identity_for(ctr_name), label, index)
+
+    def get_boundaries(self, ctr_name: str) -> dict[str, int]:
+        """All {label: index} pairs previously recorded for a controller."""
+        return self.boundaries.get(self._identity_for(ctr_name))
+
+    async def ruler_sweep(
+        self,
+        ctr_name: str,
+        seg_id: int = 0,
+        *,
+        start: int = 0,
+        stop: Optional[int] = None,
+        step: int = 10,
+        color: Color = Colors.WHITE.value,
+        dwell: float = 1.0,
+        clear_first: bool = True,
+    ) -> None:
+        """Illuminate every `step`-th pixel index on one controller's
+        segment, pausing `dwell` seconds between each, so you can eyeball
+        landmark positions on a long/complex run before zooming in with a
+        bisection helper or the live slider (both still to come). Reuses
+        demo_sync's try/finally revert pattern so an interrupted sweep
+        still clears the string.
+
+        Doesn't record anything itself -- once you've spotted a landmark,
+        call installation.mark_boundary(ctr_name, label, idx) separately.
+
+            await install.ruler_sweep("t0", seg_id=0, step=15, dwell=1.5)
+            # ... note where the lit pixel crosses the branch fork by eye ...
+            install.mark_boundary("t0", "branch_fork", 47)
+        """
+        device = self._ctrl[ctr_name]
+        stop = stop if stop is not None else device.state.seg[seg_id].len
+        try:
+            if clear_first:
+                await device.set_all_black(seg_id=seg_id).update()
+            for idx in range(start, stop, step):
+                await device.illuminate_index(idx, color, seg_id=seg_id).update()
+                print(f"{ctr_name}[{seg_id}] idx={idx}")
+                await asyncio.sleep(dwell)
+        finally:
+            await device.set_all_black(seg_id=seg_id).update()
+
 
     @gather_await
     async def sync(self):

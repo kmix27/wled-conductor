@@ -3,6 +3,7 @@ import asyncio
 import pytest
 from wled import WLEDConnectionError
 
+from wled_control.boundary_finder import BoundaryIndexStore
 from wled_control.installation import Installation
 from wled_control.models import Segment
 from conftest import make_json_blob
@@ -229,3 +230,89 @@ async def test_create_does_not_retry_or_absorb_non_connection_errors(fake_wled, 
     # A non-WLEDConnectionError must propagate immediately, not get retried
     # or silently absorbed into `failed`.
     assert slept == []
+
+
+# --- roadmap item 3: segment-boundary index store integration ---
+
+
+async def test_mark_boundary_and_get_boundaries_round_trip(fake_wled, tmp_path):
+    install = await Installation.create(
+        FAKE_INSTALL, boundary_store_path=tmp_path / "boundaries.json"
+    )
+    install.mark_boundary("c0", "branch_fork", 47)
+    install.mark_boundary("c0", "trunk_base", 0)
+
+    assert install.get_boundaries("c0") == {"branch_fork": 47, "trunk_base": 0}
+    assert install.get_boundaries("c1") == {}
+
+
+async def test_mark_boundary_survives_installation_reinit(fake_wled, tmp_path):
+    path = tmp_path / "boundaries.json"
+    install1 = await Installation.create(FAKE_INSTALL, boundary_store_path=path)
+    install1.mark_boundary("c0", "branch_fork", 47)
+
+    # A brand new Installation, same config, same store path -- simulates a
+    # kernel restart / notebook re-run. The whole point of keying by
+    # hardware identity: this must not depend on any in-memory state from
+    # install1.
+    install2 = await Installation.create(FAKE_INSTALL, boundary_store_path=path)
+    assert install2.get_boundaries("c0") == {"branch_fork": 47}
+
+
+async def test_boundary_store_defaults_to_home_dir_when_no_path_given(fake_wled):
+    install = await Installation.create(FAKE_INSTALL)
+    assert install.boundaries.path == BoundaryIndexStore().path
+
+
+async def test_mark_boundary_warns_on_apparent_hardware_swap(fake_wled, tmp_path):
+    path = tmp_path / "boundaries.json"
+    install1 = await Installation.create(FAKE_INSTALL, boundary_store_path=path)
+    install1.mark_boundary("c0", "branch_fork", 47)
+
+    # Simulate physically replacing the controller at "c0": same name in
+    # config, same IP even, but a different board -> different mac.
+    c0_ip = FAKE_INSTALL["c0"]["ip"]
+    fake_wled._blobs[c0_ip]["info"]["mac"] = "swappedboard"
+
+    install2 = await Installation.create(FAKE_INSTALL, boundary_store_path=path)
+    with pytest.warns(RuntimeWarning, match="may have been swapped"):
+        install2.mark_boundary("c0", "branch_fork", 99)
+
+    # Old record preserved untouched, reachable for a manual rekey() --
+    # not silently merged or discarded.
+    matches = install2.boundaries.find_by_name("c0")
+    assert len(matches) == 2
+    assert install1.get_boundaries("c0") == {"branch_fork": 47}
+    assert install2.get_boundaries("c0") == {"branch_fork": 99}
+
+
+async def test_ruler_sweep_illuminates_then_clears_to_black(fake_wled, monkeypatch):
+    install = await Installation.create(FAKE_INSTALL)
+
+    slept = []
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
+
+    await install.ruler_sweep("c0", seg_id=0, start=0, stop=50, step=20, dwell=0.5)
+
+    # Indices 0, 20, 40 -> one dwell sleep per illuminated index.
+    assert slept == [0.5, 0.5, 0.5]
+    # Cleared to black both before starting and after finishing.
+    assert install.c0.state.seg[0].col == [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+
+
+async def test_ruler_sweep_clears_to_black_even_if_interrupted(fake_wled, monkeypatch):
+    install = await Installation.create(FAKE_INSTALL)
+
+    async def fake_sleep(seconds):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        await install.ruler_sweep("c0", seg_id=0, start=0, stop=50, step=20, dwell=0.5)
+
+    assert install.c0.state.seg[0].col == [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
