@@ -225,6 +225,79 @@ class Installation:
         finally:
             await device.set_all_black(seg_id=seg_id).update()
 
+    async def bisect_boundary(
+        self,
+        ctr_name: str,
+        label: Optional[str] = None,
+        seg_id: int = 0,
+        *,
+        start: int = 0,
+        stop: Optional[int] = None,
+        color: Color = Colors.WHITE.value,
+        clear_first: bool = True,
+        ask=input,
+    ) -> Optional[int]:
+        """Binary-search for a segment boundary: light the midpoint index,
+        ask whether it's at-or-after the landmark you're looking for, and
+        narrow the search range accordingly -- ~log2(n) steps instead of
+        manually stepping through every index. Converges to the smallest
+        index satisfying "at or after the boundary", i.e. the first pixel
+        on the far side of the split.
+
+        Answer 'y'/'yes' at the prompt if the lit pixel is AT or PAST the
+        landmark (further along the physical string, or exactly on it);
+        'n'/'no' if it's still before. 'q'/'quit' aborts and returns None
+        -- the segment still gets cleared to black either way (same
+        try/finally pattern as ruler_sweep/demo_sync).
+
+        If `label` is given, the converged index is recorded immediately
+        via mark_boundary() before returning -- leave it None to inspect
+        the result first (e.g. re-run to double check) before deciding to
+        persist it yourself.
+
+            idx = await install.bisect_boundary("t0", "branch_fork", seg_id=0)
+            # prompts interactively in the notebook cell, returns e.g. 47,
+            # and records it under "branch_fork" since a label was given
+
+        `ask` is the prompt function, defaulting to the builtin `input` --
+        overridable (mainly for tests) to supply answers programmatically.
+        """
+        device = self._ctrl[ctr_name]
+        stop = stop if stop is not None else device.state.seg[seg_id].len
+        if start >= stop:
+            raise ValueError(f"empty search range: start={start} >= stop={stop}")
+        low, high = start, stop
+        try:
+            if clear_first:
+                await device.set_all_black(seg_id=seg_id).update()
+            while low < high:
+                mid = (low + high) // 2
+                await device.illuminate_index(mid, color, seg_id=seg_id).update()
+                answer = None
+                while answer not in ("y", "n", "q"):
+                    raw = ask(
+                        f"{ctr_name}[{seg_id}] idx={mid} (range {low}-{high - 1}) "
+                        f"-- at or after the boundary? [y/n, q to abort]: "
+                    ).strip().lower()
+                    if raw in ("y", "yes"):
+                        answer = "y"
+                    elif raw in ("n", "no"):
+                        answer = "n"
+                    elif raw in ("q", "quit"):
+                        answer = "q"
+                if answer == "q":
+                    print(f"{ctr_name}[{seg_id}] bisect_boundary aborted")
+                    return None
+                elif answer == "y":
+                    high = mid
+                else:
+                    low = mid + 1
+            print(f"{ctr_name}[{seg_id}] converged: idx={low}")
+            if label is not None:
+                self.mark_boundary(ctr_name, label, low)
+            return low
+        finally:
+            await device.set_all_black(seg_id=seg_id).update()
 
     @gather_await
     async def sync(self):

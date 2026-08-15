@@ -1,4 +1,5 @@
 import asyncio
+import re
 
 import pytest
 from wled import WLEDConnectionError
@@ -316,3 +317,95 @@ async def test_ruler_sweep_clears_to_black_even_if_interrupted(fake_wled, monkey
         await install.ruler_sweep("c0", seg_id=0, start=0, stop=50, step=20, dwell=0.5)
 
     assert install.c0.state.seg[0].col == [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+
+
+# --- roadmap item 3: bisection helper ---
+
+
+def _oracle_ask(target: int):
+    """A fake `ask` that answers as if searching for `target` -- 'y' once
+    the lit index is at or past it, 'n' otherwise. Parses the index straight
+    out of the prompt text so it doesn't need to duplicate bisect_boundary's
+    own midpoint math."""
+
+    def ask(prompt: str) -> str:
+        mid = int(re.search(r"idx=(\d+)", prompt).group(1))
+        return "y" if mid >= target else "n"
+
+    return ask
+
+
+@pytest.mark.parametrize("target", [0, 1, 23, 49])
+async def test_bisect_boundary_converges_to_target_index(fake_wled, target):
+    install = await Installation.create(FAKE_INSTALL)
+    idx = await install.bisect_boundary(
+        "c0", seg_id=0, start=0, stop=50, ask=_oracle_ask(target)
+    )
+    assert idx == target
+
+
+async def test_bisect_boundary_records_when_label_given(fake_wled, tmp_path):
+    install = await Installation.create(
+        FAKE_INSTALL, boundary_store_path=tmp_path / "boundaries.json"
+    )
+    idx = await install.bisect_boundary(
+        "c0", "branch_fork", seg_id=0, start=0, stop=50, ask=_oracle_ask(23)
+    )
+    assert idx == 23
+    assert install.get_boundaries("c0") == {"branch_fork": 23}
+
+
+async def test_bisect_boundary_does_not_record_without_a_label(fake_wled):
+    install = await Installation.create(FAKE_INSTALL)
+    await install.bisect_boundary("c0", seg_id=0, start=0, stop=50, ask=_oracle_ask(23))
+    assert install.get_boundaries("c0") == {}
+
+
+async def test_bisect_boundary_quit_aborts_and_returns_none(fake_wled):
+    install = await Installation.create(FAKE_INSTALL)
+
+    idx = await install.bisect_boundary(
+        "c0", "branch_fork", seg_id=0, start=0, stop=50, ask=lambda prompt: "q"
+    )
+
+    assert idx is None
+    assert install.get_boundaries("c0") == {}
+
+
+async def test_bisect_boundary_clears_to_black_on_convergence(fake_wled):
+    install = await Installation.create(FAKE_INSTALL)
+    await install.bisect_boundary("c0", seg_id=0, start=0, stop=50, ask=_oracle_ask(23))
+    assert install.c0.state.seg[0].col == [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+
+
+async def test_bisect_boundary_clears_to_black_on_abort(fake_wled):
+    install = await Installation.create(FAKE_INSTALL)
+    await install.bisect_boundary(
+        "c0", seg_id=0, start=0, stop=50, ask=lambda prompt: "q"
+    )
+    assert install.c0.state.seg[0].col == [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+
+
+async def test_bisect_boundary_rejects_empty_search_range(fake_wled):
+    install = await Installation.create(FAKE_INSTALL)
+    with pytest.raises(ValueError):
+        await install.bisect_boundary("c0", seg_id=0, start=10, stop=10)
+
+
+async def test_bisect_boundary_reprompts_on_unrecognized_input(fake_wled):
+    install = await Installation.create(FAKE_INSTALL)
+    call_count = 0
+
+    def ask(prompt: str) -> str:
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            return "maybe?"  # invalid -- must be reprompted, not crash
+        return "y"  # answers "y" to everything thereafter -> converges to 0
+
+    idx = await install.bisect_boundary("c0", seg_id=0, start=0, stop=50, ask=ask)
+
+    assert idx == 0
+    # A clean run over a 50-wide range takes ~6 steps; this took at least
+    # one extra call to recover from the invalid answer.
+    assert call_count > 6
