@@ -299,6 +299,36 @@ class Installation:
         finally:
             await device.set_all_black(seg_id=seg_id).update()
 
+    def boundary_slider(
+        self,
+        ctr_name: str,
+        seg_id: int = 0,
+        *,
+        start: int = 0,
+        stop: Optional[int] = None,
+        color: Color = Colors.WHITE.value,
+        label: str = "",
+    ):
+        """Live ``ipywidgets.IntSlider`` bound to ``illuminate_index`` --
+        roadmap item 3's third approach, for free-form browsing of a
+        segment's pixel indices (vs. ``ruler_sweep``'s coarse scan or
+        ``bisect_boundary``'s structured search). Requires the optional
+        ``ipywidgets`` dependency (``pip install wled_control[widgets]``).
+
+            display(install.boundary_slider("t0", seg_id=0))
+
+        Returns a ``BoundarySlider`` -- drag its slider, type a label,
+        click "Mark boundary here" to record via ``mark_boundary()``, click
+        "Clear" (or call ``.clear()``) when done, since unlike
+        ``ruler_sweep``/``bisect_boundary`` this doesn't auto-revert (no
+        natural end point for a widget that just sits in a cell).
+        """
+        from .boundary_slider import BoundarySlider
+
+        return BoundarySlider(
+            self, ctr_name, seg_id, start=start, stop=stop, color=color, label=label
+        )
+
     @gather_await
     async def sync(self):
         """
