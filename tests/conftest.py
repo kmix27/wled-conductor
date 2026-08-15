@@ -24,6 +24,7 @@ def make_json_blob(
     seg_len: int = 130,
     state_extra: dict | None = None,
     seg_extra: dict | None = None,
+    buses: list[dict] | None = None,
 ) -> dict:
     """Build a minimal but realistic /json response shape for a fake device.
 
@@ -31,6 +32,15 @@ def make_json_blob(
     sends fields this package doesn't (yet) model -- e.g. WLED 0.16's new
     top-level ``bs`` (blending style) field -- without hand-rolling a whole
     blob each time.
+
+    ``buses`` seeds ``/json/cfg``'s ``hw.led.ins[]`` (physical bus/output
+    config -- see ``Bus`` in models.py and ``Device.fetch_buses()``).
+    Defaults to a single bus spanning the whole device on pin 2 -- matches
+    the common single-physical-string-per-device test fixture shape. Pass
+    a list of raw ``ins[]``-shaped dicts (e.g.
+    ``[{"pin": [2], "start": 0, "len": 130}, {"pin": [3], "start": 130,
+    "len": 130}]``) to simulate a controller driving multiple physical
+    strings.
     """
     seg = []
     for i in range(n_seg):
@@ -72,6 +82,18 @@ def make_json_blob(
     }
     if state_extra:
         state.update(state_extra)
+    if buses is None:
+        buses = [
+            {
+                "pin": [2],
+                "start": 0,
+                "len": n_seg * seg_len,
+                "order": 0,
+                "type": 22,
+                "rev": False,
+                "skip": 0,
+            }
+        ]
     return {
         "state": state,
         "info": {
@@ -93,6 +115,12 @@ def make_json_blob(
             "1": {"n": "Warm White", "on": True, "bri": 200},
             "2": {"n": "Party", "on": True, "bri": 255},
         },
+        # /json/cfg -- confirmed (2026-08-15, reading WLED firmware source)
+        # that the real endpoint serves the same serializeConfig() output
+        # written to cfg.json on disk; hw.led.ins[] is the per-bus/output
+        # config Device.fetch_buses() parses. See make_json_blob's
+        # docstring for how to seed multiple physical buses.
+        "cfg": {"hw": {"led": {"ins": buses, "total": n_seg * seg_len}}},
     }
 
 
@@ -137,6 +165,8 @@ class FakeWLEDClient:
             return copy.deepcopy(blob["state"])
         if uri.startswith("/json/palx") and method == "GET":
             return self._palx_page(blob, uri)
+        if uri == "/json/cfg" and method == "GET":
+            return copy.deepcopy(blob["cfg"])
         raise ValueError(f"FakeWLEDClient doesn't know how to handle {method} {uri}")
 
     def _palx_page(self, blob: dict, uri: str) -> dict:
@@ -184,6 +214,50 @@ class FakeWLEDClient:
     @classmethod
     def reset(cls):
         cls._blobs = {}
+
+
+def _spy_on_illuminate(device):
+    """Wrap ``device.illuminate_index`` with a spy recording ``(idx,
+    color_tuple)`` for every call, then delegating to the real
+    implementation. Used to verify the black-out-before-light pattern
+    ruler_sweep/bisect_boundary/BoundarySlider all follow."""
+    calls: list[tuple[int, tuple]] = []
+    original = device.illuminate_index
+
+    def spy(idx, color, seg_id=0):
+        calls.append((idx, tuple(color.list)))
+        return original(idx, color, seg_id=seg_id)
+
+    device.illuminate_index = spy
+    return calls
+
+
+def _seg_state_sans_i(segment) -> dict:
+    """A Segment's full state dict with the transient ``i`` (individual-LED
+    override) field stripped. Real WLED never echoes ``i`` back in state
+    responses (see ``Segment``'s docstring in ``models.py``), but
+    ``FakeWLEDClient``'s simplistic dict-merge patching persists whatever
+    was last sent under ``i`` between calls -- a fake-client-only
+    artifact, not real device behavior. Use this instead of raw
+    ``.todict()`` when asserting a ruler_sweep/bisect_boundary/
+    boundary_slider ``restore()``/``Device.restore()`` brought a segment
+    back to its pre-tool state; comparing raw ``.todict()`` would
+    spuriously fail on this artifact even though the restore is correct."""
+    return {k: v for k, v in segment.todict().items() if k != "i"}
+
+
+def _assert_black_between_each_light(calls):
+    """Verifies the light/black/light/black/... pattern: the first call
+    lights (not black), and every subsequent pair is (black the just-lit
+    pixel, light the next one)."""
+    BLACK = (0, 0, 0)
+    assert calls, "expected at least one illuminate_index call"
+    assert calls[0][1] != BLACK
+    lit_idx = calls[0][0]
+    for black_call, light_call in zip(calls[1::2], calls[2::2]):
+        assert black_call == (lit_idx, BLACK)
+        assert light_call[1] != BLACK
+        lit_idx = light_call[0]
 
 
 @pytest.fixture(autouse=True)

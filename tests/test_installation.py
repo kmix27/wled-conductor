@@ -7,7 +7,12 @@ from wled import WLEDConnectionError
 from wled_control.boundary_finder import BoundaryIndexStore
 from wled_control.installation import Installation
 from wled_control.models import Segment
-from conftest import make_json_blob
+from conftest import (
+    _assert_black_between_each_light,
+    _seg_state_sans_i,
+    _spy_on_illuminate,
+    make_json_blob,
+)
 
 
 # Two controllers sharing one installation, with segment names that overlap
@@ -240,24 +245,27 @@ async def test_mark_boundary_and_get_boundaries_round_trip(fake_wled, tmp_path):
     install = await Installation.create(
         FAKE_INSTALL, boundary_store_path=tmp_path / "boundaries.json"
     )
-    install.mark_boundary("c0", "branch_fork", 47)
-    install.mark_boundary("c0", "trunk_base", 0)
+    await install.mark_boundary("c0", "branch_fork", 47)
+    await install.mark_boundary("c0", "trunk_base", 0)
 
-    assert install.get_boundaries("c0") == {"branch_fork": 47, "trunk_base": 0}
-    assert install.get_boundaries("c1") == {}
+    assert await install.get_boundaries("c0") == {
+        "branch_fork": {"local": 47, "global": 47},
+        "trunk_base": {"local": 0, "global": 0},
+    }
+    assert await install.get_boundaries("c1") == {}
 
 
 async def test_mark_boundary_survives_installation_reinit(fake_wled, tmp_path):
     path = tmp_path / "boundaries.json"
     install1 = await Installation.create(FAKE_INSTALL, boundary_store_path=path)
-    install1.mark_boundary("c0", "branch_fork", 47)
+    await install1.mark_boundary("c0", "branch_fork", 47)
 
     # A brand new Installation, same config, same store path -- simulates a
     # kernel restart / notebook re-run. The whole point of keying by
     # hardware identity: this must not depend on any in-memory state from
     # install1.
     install2 = await Installation.create(FAKE_INSTALL, boundary_store_path=path)
-    assert install2.get_boundaries("c0") == {"branch_fork": 47}
+    assert await install2.get_boundaries("c0") == {"branch_fork": {"local": 47, "global": 47}}
 
 
 async def test_boundary_store_defaults_to_home_dir_when_no_path_given(fake_wled):
@@ -268,7 +276,7 @@ async def test_boundary_store_defaults_to_home_dir_when_no_path_given(fake_wled)
 async def test_mark_boundary_warns_on_apparent_hardware_swap(fake_wled, tmp_path):
     path = tmp_path / "boundaries.json"
     install1 = await Installation.create(FAKE_INSTALL, boundary_store_path=path)
-    install1.mark_boundary("c0", "branch_fork", 47)
+    await install1.mark_boundary("c0", "branch_fork", 47)
 
     # Simulate physically replacing the controller at "c0": same name in
     # config, same IP even, but a different board -> different mac.
@@ -277,17 +285,56 @@ async def test_mark_boundary_warns_on_apparent_hardware_swap(fake_wled, tmp_path
 
     install2 = await Installation.create(FAKE_INSTALL, boundary_store_path=path)
     with pytest.warns(RuntimeWarning, match="may have been swapped"):
-        install2.mark_boundary("c0", "branch_fork", 99)
+        await install2.mark_boundary("c0", "branch_fork", 99)
 
     # Old record preserved untouched, reachable for a manual rekey() --
     # not silently merged or discarded.
     matches = install2.boundaries.find_by_name("c0")
     assert len(matches) == 2
-    assert install1.get_boundaries("c0") == {"branch_fork": 47}
-    assert install2.get_boundaries("c0") == {"branch_fork": 99}
+    assert await install1.get_boundaries("c0") == {"branch_fork": {"local": 47, "global": 47}}
+    assert await install2.get_boundaries("c0") == {"branch_fork": {"local": 99, "global": 99}}
 
 
-async def test_ruler_sweep_illuminates_then_clears_to_black(fake_wled, monkeypatch):
+async def test_mark_boundary_scopes_same_label_by_physical_bus_not_segment(fake_wled, tmp_path):
+    # Regression test for the reported bug: BoundaryIndexStore used to
+    # record a label with no notion of which physical string/bus it was
+    # found on, so the same label recorded via two different segments on
+    # the same controller silently clobbered -- even when those segments
+    # actually live on two different physical strings. Set up one
+    # controller with two physical buses and mark the same label through
+    # each one's segment.
+    ip = "10.0.0.90"
+    fake_wled._blobs[ip] = make_json_blob(
+        ip,
+        n_seg=2,
+        seg_len=130,
+        buses=[
+            {"pin": [16], "start": 0, "len": 130},
+            {"pin": [17], "start": 130, "len": 130},
+        ],
+    )
+    install = await Installation.create(
+        {"t0": {"ip": ip}}, boundary_store_path=tmp_path / "boundaries.json"
+    )
+
+    # seg 0 (global 0-129) lives on bus pin:16; seg 1 (global 130-259)
+    # lives on bus pin:17 -- same label marked through each.
+    await install.mark_boundary("t0", "trunk_end", 41, seg_id=0)
+    await install.mark_boundary("t0", "trunk_end", 12, seg_id=1)
+
+    assert await install.get_boundaries("t0", seg_id=0) == {
+        "trunk_end": {"local": 41, "global": 41}
+    }
+    assert await install.get_boundaries("t0", seg_id=1) == {
+        "trunk_end": {"local": 12, "global": 142}
+    }
+    assert install.get_boundaries_all("t0") == {
+        "pin:16": {"trunk_end": {"local": 41, "global": 41}},
+        "pin:17": {"trunk_end": {"local": 12, "global": 142}},
+    }
+
+
+async def test_ruler_sweep_illuminates_then_restores_original_state(fake_wled, monkeypatch):
     install = await Installation.create(FAKE_INSTALL)
 
     slept = []
@@ -297,15 +344,17 @@ async def test_ruler_sweep_illuminates_then_clears_to_black(fake_wled, monkeypat
 
     monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
 
+    original = _seg_state_sans_i(install.c0.state.seg[0])
     await install.ruler_sweep("c0", seg_id=0, start=0, stop=50, step=20, dwell=0.5)
 
     # Indices 0, 20, 40 -> one dwell sleep per illuminated index.
     assert slept == [0.5, 0.5, 0.5]
-    # Cleared to black both before starting and after finishing.
-    assert install.c0.state.seg[0].col == [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+    # Restored to whatever the segment actually looked like before the
+    # sweep started, not hard-coded black.
+    assert _seg_state_sans_i(install.c0.state.seg[0]) == original
 
 
-async def test_ruler_sweep_clears_to_black_even_if_interrupted(fake_wled, monkeypatch):
+async def test_ruler_sweep_restores_original_state_even_if_interrupted(fake_wled, monkeypatch):
     install = await Installation.create(FAKE_INSTALL)
 
     async def fake_sleep(seconds):
@@ -313,10 +362,68 @@ async def test_ruler_sweep_clears_to_black_even_if_interrupted(fake_wled, monkey
 
     monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
 
+    original = _seg_state_sans_i(install.c0.state.seg[0])
     with pytest.raises(asyncio.CancelledError):
         await install.ruler_sweep("c0", seg_id=0, start=0, stop=50, step=20, dwell=0.5)
 
-    assert install.c0.state.seg[0].col == [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+    assert _seg_state_sans_i(install.c0.state.seg[0]) == original
+
+
+async def test_ruler_sweep_restores_a_running_effect_not_just_black(fake_wled, monkeypatch):
+    install = await Installation.create(FAKE_INSTALL)
+    device = install.c0
+
+    async def fake_sleep(seconds):
+        pass
+
+    monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
+
+    # Give the segment something distinctive running before the sweep --
+    # not the fixture default, and not black -- so "restores original
+    # state" is actually being exercised, not just coincidentally matching
+    # an already-black/default segment.
+    await device.set_effect(7, seg_id=0).set_speed(200, seg_id=0).update()
+    original = _seg_state_sans_i(device.state.seg[0])
+
+    await install.ruler_sweep("c0", seg_id=0, start=0, stop=50, step=20, dwell=0)
+
+    assert _seg_state_sans_i(device.state.seg[0]) == original
+    assert device.state.seg[0].fx == 7
+    assert device.state.seg[0].sx == 200
+
+
+async def test_ruler_sweep_does_not_grow_device_state_history(fake_wled, monkeypatch):
+    install = await Installation.create(FAKE_INSTALL)
+    device = install.c0
+
+    async def fake_sleep(seconds):
+        pass
+
+    monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
+
+    history_before = len(device.state_history)
+    await install.ruler_sweep("c0", seg_id=0, start=0, stop=50, step=20, dwell=0)
+
+    # None of the sweep's own illuminate/black/restore calls should have
+    # landed on the undo stack -- Installation.revert()/Device.revert()
+    # should see straight through to whatever was current before the
+    # sweep, same as if it had never run.
+    assert len(device.state_history) == history_before
+
+
+async def test_ruler_sweep_blacks_out_previous_pixel_before_lighting_next(fake_wled, monkeypatch):
+    install = await Installation.create(FAKE_INSTALL)
+
+    async def fake_sleep(seconds):
+        pass
+
+    monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
+    calls = _spy_on_illuminate(install.c0)
+
+    await install.ruler_sweep("c0", seg_id=0, start=0, stop=50, step=20, dwell=0)
+
+    _assert_black_between_each_light(calls)
+    assert [c[0] for c in calls[0::2]] == [0, 20, 40]
 
 
 # --- roadmap item 3: bisection helper ---
@@ -352,13 +459,13 @@ async def test_bisect_boundary_records_when_label_given(fake_wled, tmp_path):
         "c0", "branch_fork", seg_id=0, start=0, stop=50, ask=_oracle_ask(23)
     )
     assert idx == 23
-    assert install.get_boundaries("c0") == {"branch_fork": 23}
+    assert await install.get_boundaries("c0") == {"branch_fork": {"local": 23, "global": 23}}
 
 
 async def test_bisect_boundary_does_not_record_without_a_label(fake_wled):
     install = await Installation.create(FAKE_INSTALL)
     await install.bisect_boundary("c0", seg_id=0, start=0, stop=50, ask=_oracle_ask(23))
-    assert install.get_boundaries("c0") == {}
+    assert await install.get_boundaries("c0") == {}
 
 
 async def test_bisect_boundary_quit_aborts_and_returns_none(fake_wled):
@@ -369,21 +476,46 @@ async def test_bisect_boundary_quit_aborts_and_returns_none(fake_wled):
     )
 
     assert idx is None
-    assert install.get_boundaries("c0") == {}
+    assert await install.get_boundaries("c0") == {}
 
 
-async def test_bisect_boundary_clears_to_black_on_convergence(fake_wled):
+async def test_bisect_boundary_restores_original_state_on_convergence(fake_wled):
     install = await Installation.create(FAKE_INSTALL)
+    original = _seg_state_sans_i(install.c0.state.seg[0])
     await install.bisect_boundary("c0", seg_id=0, start=0, stop=50, ask=_oracle_ask(23))
-    assert install.c0.state.seg[0].col == [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+    assert _seg_state_sans_i(install.c0.state.seg[0]) == original
 
 
-async def test_bisect_boundary_clears_to_black_on_abort(fake_wled):
+async def test_bisect_boundary_restores_original_state_on_abort(fake_wled):
     install = await Installation.create(FAKE_INSTALL)
+    original = _seg_state_sans_i(install.c0.state.seg[0])
     await install.bisect_boundary(
         "c0", seg_id=0, start=0, stop=50, ask=lambda prompt: "q"
     )
-    assert install.c0.state.seg[0].col == [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+    assert _seg_state_sans_i(install.c0.state.seg[0]) == original
+
+
+async def test_bisect_boundary_restores_a_running_effect_not_just_black(fake_wled):
+    install = await Installation.create(FAKE_INSTALL)
+    device = install.c0
+    await device.set_effect(9, seg_id=0).set_speed(150, seg_id=0).update()
+    original = _seg_state_sans_i(device.state.seg[0])
+
+    await install.bisect_boundary("c0", seg_id=0, start=0, stop=50, ask=_oracle_ask(23))
+
+    assert _seg_state_sans_i(device.state.seg[0]) == original
+    assert device.state.seg[0].fx == 9
+    assert device.state.seg[0].sx == 150
+
+
+async def test_bisect_boundary_does_not_grow_device_state_history(fake_wled):
+    install = await Installation.create(FAKE_INSTALL)
+    device = install.c0
+
+    history_before = len(device.state_history)
+    await install.bisect_boundary("c0", seg_id=0, start=0, stop=50, ask=_oracle_ask(23))
+
+    assert len(device.state_history) == history_before
 
 
 async def test_bisect_boundary_rejects_empty_search_range(fake_wled):
@@ -409,3 +541,12 @@ async def test_bisect_boundary_reprompts_on_unrecognized_input(fake_wled):
     # A clean run over a 50-wide range takes ~6 steps; this took at least
     # one extra call to recover from the invalid answer.
     assert call_count > 6
+
+
+async def test_bisect_boundary_blacks_out_previous_midpoint_before_lighting_next(fake_wled):
+    install = await Installation.create(FAKE_INSTALL)
+    calls = _spy_on_illuminate(install.c0)
+
+    await install.bisect_boundary("c0", seg_id=0, start=0, stop=50, ask=_oracle_ask(23))
+
+    _assert_black_between_each_light(calls)

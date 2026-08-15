@@ -31,7 +31,7 @@ import numpy as np
 from wled import WLED
 
 from wled_control.colors import Color
-from wled_control.models import State
+from wled_control.models import Bus, State
 from wled_control.parse_effect_metadata import parse_effects
 from wled_control._async import _fetch_concurrent
 
@@ -57,6 +57,7 @@ class Device:
         self._effects_metadata = parse_effects(self.effects, kwargs.get("_fxdata") or [])
         self._raw_presets = kwargs['_presets']
         self.presets = State.presets_from_json(self._raw_presets)
+        self.buses: Optional[list[Bus]] = None
 
 
     def __repr__(self) -> str:
@@ -136,6 +137,55 @@ class Device:
         await handler.close()
         return self.state.todict()
 
+    async def fetch_buses(self) -> list[Bus]:
+        """Fetch this controller's physical bus/output configuration from
+        ``GET /json/cfg`` and cache it on ``self.buses``.
+
+        Confirmed (2026-08-15, by reading WLED firmware source directly --
+        ``wled00/json.cpp`` + ``wled00/cfg.cpp``) that ``/json/cfg`` serves
+        the output of the exact same ``serializeConfig()`` function WLED
+        uses to write ``cfg.json`` to its own filesystem, so
+        ``hw.led.ins[]`` here is authoritative: one entry per physical
+        output, each pairing a GPIO pin with the global ``[start, start +
+        len)`` pixel range it drives -- the real GPIO -> global-pixel-space
+        mapping the WLED UI itself reads and displays, not something
+        inferred from segments. See ``Bus`` in models.py.
+
+        Fetched lazily rather than in ``create()`` -- most tools never need
+        bus resolution, so this avoids an extra HTTP round-trip on every
+        connect. ``Installation.mark_boundary()``/``get_boundaries()`` call
+        this automatically the first time they need it.
+        """
+        handler = WLED(self.ip)
+        try:
+            cfg = await handler.request(uri="/json/cfg", method="GET")
+        finally:
+            await handler.close()
+        ins = ((cfg.get("hw") or {}).get("led") or {}).get("ins") or []
+        self.buses = [Bus.from_json(b) for b in ins]
+        return self.buses
+
+    def bus_for_index(self, global_index: int) -> Bus:
+        """The physical bus/output that drives a given GLOBAL pixel index
+        (the same space ``Segment.start``/``stop`` uses -- not a
+        segment-local ``illuminate_index`` index; add the owning segment's
+        ``start`` first if that's what you have).
+
+        Raises if ``fetch_buses()`` hasn't been called yet (buses aren't
+        auto-fetched at ``create()`` time -- see ``fetch_buses()``), or if
+        no configured bus covers this index.
+        """
+        if self.buses is None:
+            raise RuntimeError(
+                f"{self!r}.buses hasn't been fetched yet -- call "
+                "`await device.fetch_buses()` first (Installation."
+                "mark_boundary()/get_boundaries() do this automatically)."
+            )
+        for bus in self.buses:
+            if bus.covers(global_index):
+                return bus
+        raise ValueError(f"{self!r}: no configured bus covers global index {global_index}")
+
     def _target_seg(self, arg):
         """Resolve a segment selector into a list of segment ids.
 
@@ -182,22 +232,52 @@ class Device:
         self.state.update(dict(**kwargs))
         return self
 
-    async def update(self):
-        self._update_state_history()
+    async def update(self, record_history: bool = True) -> "Device":
+        """Push the currently pending diff to the device.
+
+        ``record_history=False`` skips the ``state_history`` push -- for
+        callers that manage their own restore point instead (see
+        ``snapshot()``/``restore()`` below), so their intermediate calls
+        don't land on the undo stack ``revert()`` walks.
+        """
+        if record_history:
+            self._update_state_history()
         command = self.state.tocommand()
         await self.post_state(data=command)
         print(f"{self!r} ran command: {command}")
+        return self
+
+    def _diff_command(self, target_state: dict) -> dict:
+        """The WLED command needed to move from the current state to
+        ``target_state`` (a full-state dict, e.g. from ``state.todict()``/
+        ``snapshot()``/a ``state_history`` entry) -- only the fields that
+        actually differ. Shared by ``revert()`` and ``restore()``."""
+        cur_state = self.state.todict()
+        return {k: v for k, v in target_state.items() if v != cur_state.get(k)}
 
     async def revert(self, steps: int = 1):
         previous_state = self.state_history[steps]
-        cur_state = self.state.todict()
-        revert_command = {}
-        for k, v in previous_state.items():
-            if v != cur_state.get(k):
-                revert_command[k] = v
-        await self.post_state(data=revert_command)
+        await self.post_state(data=self._diff_command(previous_state))
         self._update_state_history()
         return self.state.todict()
+
+    def snapshot(self) -> dict:
+        """Capture the device's full current state as a plain dict,
+        independent of ``state_history`` -- pair with ``restore()`` so a
+        tool can return to an exact prior state (whatever was actually
+        running -- an effect, a different color, ...) without leaving
+        scratch work on the undo stack ``revert()`` walks. Used by
+        ``Installation.ruler_sweep()``/``bisect_boundary()``/
+        ``boundary_slider()``."""
+        return self.state.todict()
+
+    async def restore(self, snapshot: dict) -> "Device":
+        """Push whatever's needed to bring the device back to a
+        previously captured ``snapshot()``, WITHOUT touching
+        ``state_history`` -- unlike ``revert()``, a ``restore()`` call
+        never lands on the undo stack itself."""
+        await self.post_state(data=self._diff_command(snapshot))
+        return self
 
     def on(self) -> "Device":
         self.state.update({"on": True})

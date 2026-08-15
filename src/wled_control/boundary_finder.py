@@ -3,13 +3,21 @@
 Part of wled_control roadmap item 3 (segment-boundary location tooling).
 Three exploration approaches (ruler sweep, bisection, live slider) all feed
 into the same capture step: once you've spotted where a boundary lives on a
-physical string, you record it here as {label: index}, so it survives
-Installation re-inits (kernel restarts, reconnects) instead of living only
-in notebook memory. Feeds roadmap item 4 (the named-segment config
-generator), which consumes exactly this {label: index} shape.
+physical string, you record it here, so it survives Installation re-inits
+(kernel restarts, reconnects) instead of living only in notebook memory.
+Feeds roadmap item 4 (the named-segment config generator).
 
-See Installation._identity_for/mark_boundary/get_boundaries/ruler_sweep in
-installation.py for the integration point.
+Boundaries are scoped by BOTH hardware identity (which controller) and
+physical bus identity (which GPIO/output on that controller) -- see
+BusIdentity below for why this second dimension exists. Physical strings
+are the stable, durable fact; segments (named or split) are deliberately
+mutable (Device.split_segs()/unsplit_segs() exist specifically to rewrite
+them) and are NOT part of a boundary's identity, so the same label (e.g.
+"trunk_end") recorded on different physical strings never clobbers, no
+matter how the pixel space is currently sliced into segments.
+
+See Installation._identity_for/_bus_identity_for/mark_boundary/
+get_boundaries/ruler_sweep in installation.py for the integration point.
 """
 
 from __future__ import annotations
@@ -66,16 +74,73 @@ class DeviceIdentity:
         )
 
 
+@dataclass(frozen=True)
+class BusIdentity:
+    """Identity of one physical LED output/bus on a controller --
+    independent of how the global pixel space it drives is currently
+    sliced into segments.
+
+    Keyed on `pin` (the actual GPIO(s) wired to this string, from
+    `Bus.pin` / `hw.led.ins[].pin` -- see models.py's `Bus` docstring for
+    how that's confirmed authoritative) rather than:
+
+    - array position in `hw.led.ins[]` -- could silently shift identity if
+      buses are ever reordered in the WLED UI, with no hardware change at
+      all.
+    - anything segment-related (`seg_id`, `Device.named_offsets`) --
+      segment offsets are deliberately dynamic (`Device.split_segs()`/
+      `unsplit_segs()` exist specifically to rewrite them), and named
+      segments don't reliably correspond 1:1 with physical strings across
+      different installs (confirmed: true on the tree install only by
+      coincidence of routing constraints, not true on the house install,
+      which intentionally has more named segments than physical strings).
+
+    A physical data line into a GPIO is the actual fact "the trunk ends at
+    string 1's pixel 41" is anchored to, regardless of how the software
+    currently fragments string 1 (or any other string) into segments.
+    """
+
+    pin: tuple
+
+    @classmethod
+    def from_bus(cls, bus) -> "BusIdentity":
+        return cls(pin=tuple(bus.pin))
+
+    @property
+    def key(self) -> str:
+        if not self.pin:
+            raise ValueError(
+                "BusIdentity has no pin data; can't derive a durable "
+                "storage key. Check that Device.fetch_buses() was called "
+                "and the controller's cfg.json actually reports pins."
+            )
+        return "pin:" + ",".join(str(p) for p in self.pin)
+
+
 class BoundaryIndexStore:
     """Persists found segment-boundary indices to a local JSON file, keyed
-    by hardware identity (MAC, falling back to IP) rather than the
-    human-assigned controller name.
+    by hardware identity (MAC, falling back to IP) AND physical bus
+    identity (GPIO pin) rather than the human-assigned controller name or
+    anything segment-related.
 
-    Why not key on name: a config-level label can be retyped, reused across
-    installs, or reassigned to a replacement controller, and a boundary
-    index found on one physical LED string is actively wrong if silently
-    applied to a different one after a hardware swap -- defining segment
-    bounds isn't something you want to redo because of a silent mismatch.
+    Why not key on name: a config-level label can be retyped, reused
+    across installs, or reassigned to a replacement controller, and a
+    boundary index found on one physical LED string is actively wrong if
+    silently applied to a different one after a hardware swap -- defining
+    segment bounds isn't something you want to redo because of a silent
+    mismatch.
+
+    Why also key on physical bus (added 2026-08-15, see BusIdentity's
+    docstring): a controller can drive more than one physical string, and
+    the *same* label (e.g. "trunk_end") is a legitimately different
+    physical fact on each one. The original shape recorded boundaries as a
+    flat {label: index} per controller with no notion of which physical
+    string a label belonged to at all -- marking "trunk_end" on string 3
+    silently clobbered whatever had been marked "trunk_end" on string 1.
+    Bus-scoping fixes that without requiring segments to stay put, since
+    segments are deliberately re-splittable
+    (Device.split_segs()/unsplit_segs()) and were never a safe thing to
+    key a physical fact on.
 
     On-disk shape:
         {
@@ -83,19 +148,41 @@ class BoundaryIndexStore:
             "ip": "192.0.2.10",
             "name": "t0",
             "device_id": "...",
-            "boundaries": {"branch_fork": 47, ...}
+            "buses": {
+              "pin:16": {
+                "boundaries": {"trunk_end": {"local": 41, "global": 41}}
+              },
+              "pin:17": {
+                "boundaries": {"trunk_end": {"local": 12, "global": 141}}
+              }
+            }
           },
           ...
         }
 
-    Migration: if hardware is physically swapped (new board, new MAC) but
-    should inherit an existing name's recorded boundaries (e.g. the same
-    LED string re-wired into a replacement controller), call `rekey()`
-    explicitly. This never happens automatically -- silently merging records
-    on a name match alone is exactly the kind of misattribution this keying
-    scheme exists to prevent. `mark()` will warn (not silently diverge) if
-    it notices a name pointing at a different identity than before, so a
-    swap doesn't go unnoticed.
+    Each recorded boundary stores both the bus-LOCAL index (offset from
+    that bus's own start -- what illuminate_index/ruler_sweep/
+    bisect_boundary/boundary_slider all work in) and the derived GLOBAL
+    index (bus.start + local -- the same space Segment.start/stop uses),
+    so either is available without re-deriving it later.
+
+    Migration: a file written before bus-scoping existed has a flat
+    {label: index} "boundaries" key with no "buses" dimension at all --
+    exactly the shape that caused the clobbering bug, so those records
+    can't be safely attributed to a physical bus after the fact. They're
+    preserved untouched under "legacy_boundaries" (never silently
+    discarded) the first time that controller's entry is touched, with a
+    warning explaining they need to be re-marked.
+
+    Migration (hardware swap): if hardware is physically swapped (new
+    board, new MAC) but should inherit an existing name's recorded
+    boundaries (e.g. the same LED strings re-wired into a replacement
+    controller), call `rekey()` explicitly. This never happens
+    automatically -- silently merging records on a name match alone is
+    exactly the kind of misattribution this keying scheme exists to
+    prevent. `mark()` will warn (not silently diverge) if it notices a
+    name pointing at a different identity than before, so a swap doesn't
+    go unnoticed.
     """
 
     def __init__(self, path: Optional[Path] = None):
@@ -118,10 +205,11 @@ class BoundaryIndexStore:
                 "ip": identity.ip,
                 "name": identity.name,
                 "device_id": identity.device_id,
-                "boundaries": {},
+                "buses": {},
             }
             self._data[key] = entry
         if entry is not None:
+            self._migrate_legacy_shape(key, entry)
             # Keep last-seen ip/name/device_id metadata current -- normal
             # drift (DHCP renewal, a rename), not a hardware swap.
             if identity.ip:
@@ -131,6 +219,37 @@ class BoundaryIndexStore:
             if identity.device_id:
                 entry["device_id"] = identity.device_id
         return entry
+
+    def _migrate_legacy_shape(self, key: str, entry: dict) -> None:
+        """In-place migration for an entry written before bus-scoping
+        existed (a flat {label: index} "boundaries" key, no "buses" at
+        all). Preserves the old data under "legacy_boundaries" rather than
+        discarding it -- see class docstring."""
+        if "buses" in entry:
+            return
+        old = entry.pop("boundaries", None)
+        entry["buses"] = {}
+        if old:
+            entry["legacy_boundaries"] = old
+            warnings.warn(
+                f"BoundaryIndexStore: {key} has boundary record(s) from "
+                f"before physical-bus scoping was added ({sorted(old)}) -- "
+                "preserved under 'legacy_boundaries' but not usable via "
+                "mark()/get(), since which physical bus/string they "
+                "belong to isn't known. Re-mark them.",
+                RuntimeWarning,
+            )
+
+    def _bus_entry_for(
+        self, entry: dict, bus: BusIdentity, *, create: bool = False
+    ) -> Optional[dict]:
+        buses = entry.setdefault("buses", {})
+        bus_key = bus.key
+        bus_entry = buses.get(bus_key)
+        if bus_entry is None and create:
+            bus_entry = {"boundaries": {}}
+            buses[bus_key] = bus_entry
+        return bus_entry
 
     def _warn_if_name_points_elsewhere(self, identity: DeviceIdentity) -> None:
         """If this identity's key is new but some OTHER key on file shares
@@ -152,22 +271,52 @@ class BoundaryIndexStore:
                 RuntimeWarning,
             )
 
-    def mark(self, identity: DeviceIdentity, label: str, index: int) -> None:
-        """Record (or overwrite) a found boundary index. Saves immediately."""
+    def mark(
+        self,
+        identity: DeviceIdentity,
+        bus: BusIdentity,
+        label: str,
+        local_index: int,
+        global_index: int,
+    ) -> None:
+        """Record (or overwrite) a found boundary index for one physical
+        bus/string. Saves immediately."""
         self._warn_if_name_points_elsewhere(identity)
         entry = self._entry_for(identity, create=True)
-        entry["boundaries"][label] = index
+        bus_entry = self._bus_entry_for(entry, bus, create=True)
+        bus_entry["boundaries"][label] = {"local": local_index, "global": global_index}
         self.save()
 
-    def forget(self, identity: DeviceIdentity, label: str) -> None:
+    def forget(self, identity: DeviceIdentity, bus: BusIdentity, label: str) -> None:
         entry = self._entry_for(identity)
-        if entry:
-            entry["boundaries"].pop(label, None)
+        if not entry:
+            return
+        bus_entry = self._bus_entry_for(entry, bus)
+        if bus_entry:
+            bus_entry["boundaries"].pop(label, None)
             self.save()
 
-    def get(self, identity: DeviceIdentity) -> dict[str, int]:
+    def get(self, identity: DeviceIdentity, bus: BusIdentity) -> dict[str, dict]:
+        """{label: {"local": idx, "global": idx}} recorded for one
+        physical bus on this controller."""
         entry = self._entry_for(identity)
-        return dict(entry["boundaries"]) if entry else {}
+        if not entry:
+            return {}
+        bus_entry = self._bus_entry_for(entry, bus)
+        return {k: dict(v) for k, v in bus_entry["boundaries"].items()} if bus_entry else {}
+
+    def get_all_buses(self, identity: DeviceIdentity) -> dict[str, dict[str, dict]]:
+        """{bus_key: {label: {"local":, "global":}}} across every physical
+        bus recorded for this controller -- for inspecting everything
+        found on a controller without needing a specific BusIdentity up
+        front."""
+        entry = self._entry_for(identity)
+        if not entry:
+            return {}
+        return {
+            bus_key: dict(bus_entry.get("boundaries", {}))
+            for bus_key, bus_entry in entry.get("buses", {}).items()
+        }
 
     def find_by_name(self, name: str) -> dict[str, dict]:
         """All stored keys currently or previously associated with a given
@@ -178,18 +327,38 @@ class BoundaryIndexStore:
     def rekey(self, old_key: str, new_identity: DeviceIdentity, *, keep_old: bool = False) -> None:
         """Explicitly port an existing record to a new hardware identity --
         e.g. after physically replacing a controller but re-wiring the same
-        LED string into it. Never happens automatically. Existing
-        boundaries under the new identity (if any) take precedence on
-        label collisions."""
+        LED string(s) into it. Never happens automatically. Existing
+        per-bus boundaries under the new identity (if any) take precedence
+        on label collisions within the same bus."""
         if old_key not in self._data:
             raise KeyError(f"No boundary record found under {old_key!r}")
         old_entry = self._data[old_key]
+        self._migrate_legacy_shape(old_key, old_entry)
         new_key = new_identity.key
-        merged = self._data.get(new_key, {"boundaries": {}})
+        merged = self._data.get(new_key, {"buses": {}})
+        if new_key in self._data:
+            self._migrate_legacy_shape(new_key, merged)
         merged["ip"] = new_identity.ip or merged.get("ip")
         merged["name"] = new_identity.name or old_entry.get("name")
         merged["device_id"] = new_identity.device_id or merged.get("device_id")
-        merged["boundaries"] = {**old_entry.get("boundaries", {}), **merged.get("boundaries", {})}
+
+        merged_buses = {k: dict(v) for k, v in old_entry.get("buses", {}).items()}
+        for bus_key, bus_entry in merged.get("buses", {}).items():
+            if bus_key in merged_buses:
+                merged_buses[bus_key] = {
+                    "boundaries": {
+                        **merged_buses[bus_key].get("boundaries", {}),
+                        **bus_entry.get("boundaries", {}),
+                    }
+                }
+            else:
+                merged_buses[bus_key] = bus_entry
+        merged["buses"] = merged_buses
+
+        legacy = {**old_entry.get("legacy_boundaries", {}), **merged.get("legacy_boundaries", {})}
+        if legacy:
+            merged["legacy_boundaries"] = legacy
+
         self._data[new_key] = merged
         if not keep_old:
             del self._data[old_key]

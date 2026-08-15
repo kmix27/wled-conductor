@@ -71,7 +71,7 @@ from typing import Optional
 from wled import WLEDConnectionError
 
 from wled_control._async import gather_await
-from wled_control.boundary_finder import BoundaryIndexStore, DeviceIdentity
+from wled_control.boundary_finder import BoundaryIndexStore, BusIdentity, DeviceIdentity
 from wled_control.colors import Color, Colors
 from wled_control.device import Device
 
@@ -177,15 +177,60 @@ class Installation:
             device_id=info.get("deviceId"),
         )
 
-    def mark_boundary(self, ctr_name: str, label: str, index: int) -> None:
-        """Record a found segment-boundary index for a controller (see
-        roadmap item 3 / ruler_sweep below), persisted immediately so it
-        survives re-running Installation.create()."""
-        self.boundaries.mark(self._identity_for(ctr_name), label, index)
+    async def _bus_identity_for(self, device: Device, global_index: int) -> BusIdentity:
+        """Resolve which physical bus/output a global pixel index lives on,
+        fetching ``device.buses`` first if it hasn't been already (see
+        ``Device.fetch_buses()``). This is what lets boundary records stay
+        correctly scoped per physical string instead of clobbering across
+        segments/strings that happen to share a label."""
+        if device.buses is None:
+            await device.fetch_buses()
+        return BusIdentity.from_bus(device.bus_for_index(global_index))
 
-    def get_boundaries(self, ctr_name: str) -> dict[str, int]:
-        """All {label: index} pairs previously recorded for a controller."""
-        return self.boundaries.get(self._identity_for(ctr_name))
+    async def mark_boundary(
+        self, ctr_name: str, label: str, index: int, seg_id: int = 0
+    ) -> None:
+        """Record a found segment-boundary index for a controller (see
+        roadmap item 3 / ruler_sweep below), scoped to the PHYSICAL bus/
+        output it's actually on -- so the same label recorded on different
+        physical strings (e.g. "trunk_end" on string 1 and string 3) is
+        kept independent instead of clobbering, regardless of how the
+        pixel space is currently sliced into segments. Persisted
+        immediately so it survives re-running Installation.create().
+
+        ``index`` is the segment-LOCAL pixel index -- the same one
+        illuminate_index/ruler_sweep/bisect_boundary/boundary_slider all
+        work in (WLED's "i" field addresses within a segment, not the
+        whole device -- confirmed via kno.wled.ge's JSON API docs).
+        ``seg_id`` identifies which segment's current ``start`` offset to
+        resolve that local index against, in order to (a) find the
+        physical bus it lands on and (b) derive the global index -- both
+        get stored alongside the local one.
+        """
+        device = self._ctrl[ctr_name]
+        global_index = device.state.seg[seg_id].start + index
+        bus = await self._bus_identity_for(device, global_index)
+        self.boundaries.mark(self._identity_for(ctr_name), bus, label, index, global_index)
+
+    async def get_boundaries(self, ctr_name: str, seg_id: int = 0) -> dict[str, dict]:
+        """``{label: {"local": idx, "global": idx}}`` previously recorded
+        for the physical bus that segment ``seg_id`` currently lives on
+        (resolved via its current ``start`` offset -- works regardless of
+        how segments have been split/renamed since the boundary was
+        marked, since the physical bus itself is what's actually being
+        looked up). Use ``get_boundaries_all()`` to see every physical
+        bus's boundaries on a controller at once."""
+        device = self._ctrl[ctr_name]
+        global_index = device.state.seg[seg_id].start
+        bus = await self._bus_identity_for(device, global_index)
+        return self.boundaries.get(self._identity_for(ctr_name), bus)
+
+    def get_boundaries_all(self, ctr_name: str) -> dict[str, dict[str, dict]]:
+        """``{bus_key: {label: {"local":, "global":}}}`` across every
+        physical bus recorded for a controller -- doesn't need to resolve
+        a specific segment/bus, so (unlike ``get_boundaries()``) this
+        doesn't touch the network."""
+        return self.boundaries.get_all_buses(self._identity_for(ctr_name))
 
     async def ruler_sweep(
         self,
@@ -202,28 +247,51 @@ class Installation:
         """Illuminate every `step`-th pixel index on one controller's
         segment, pausing `dwell` seconds between each, so you can eyeball
         landmark positions on a long/complex run before zooming in with a
-        bisection helper or the live slider (both still to come). Reuses
-        demo_sync's try/finally revert pattern so an interrupted sweep
-        still clears the string.
+        bisection helper or the live slider.
+
+        Explicitly blacks out the previously-lit pixel before lighting the
+        next one. WLED's individual-LED override (the `i` field
+        illuminate_index uses) freezes the segment and stays lit until
+        something explicitly overwrites it -- confirmed against real
+        hardware 2026-08-15, it does NOT get cleared just by lighting a
+        different index next. Skipping this leaves a trail of stuck-on
+        pixels behind as the sweep progresses.
+
+        Captures the segment's exact state (whatever was actually running
+        -- an effect, a different color, off, ...) the instant this is
+        called, and restores exactly that when done, including if
+        interrupted -- confirmed against real hardware 2026-08-15 that
+        always reverting to black regardless of what was there before was
+        confusing to work with. None of this sweep's own illuminate/black
+        calls are recorded onto the device's undo history
+        (`state_history`), so `Installation.revert()`/`Device.revert()`
+        afterward see straight through to whatever was current before this
+        was called, same as if the sweep never happened.
 
         Doesn't record anything itself -- once you've spotted a landmark,
-        call installation.mark_boundary(ctr_name, label, idx) separately.
+        call await installation.mark_boundary(ctr_name, label, idx,
+        seg_id=seg_id) separately.
 
             await install.ruler_sweep("t0", seg_id=0, step=15, dwell=1.5)
             # ... note where the lit pixel crosses the branch fork by eye ...
-            install.mark_boundary("t0", "branch_fork", 47)
+            await install.mark_boundary("t0", "branch_fork", 47, seg_id=0)
         """
         device = self._ctrl[ctr_name]
         stop = stop if stop is not None else device.state.seg[seg_id].len
+        snapshot = device.snapshot()
+        prev_idx: Optional[int] = None
         try:
             if clear_first:
-                await device.set_all_black(seg_id=seg_id).update()
+                await device.set_all_black(seg_id=seg_id).update(record_history=False)
             for idx in range(start, stop, step):
-                await device.illuminate_index(idx, color, seg_id=seg_id).update()
+                if prev_idx is not None and prev_idx != idx:
+                    await device.illuminate_index(prev_idx, Colors.BLACK.value, seg_id=seg_id).update(record_history=False)
+                await device.illuminate_index(idx, color, seg_id=seg_id).update(record_history=False)
                 print(f"{ctr_name}[{seg_id}] idx={idx}")
+                prev_idx = idx
                 await asyncio.sleep(dwell)
         finally:
-            await device.set_all_black(seg_id=seg_id).update()
+            await device.restore(snapshot)
 
     async def bisect_boundary(
         self,
@@ -247,8 +315,17 @@ class Installation:
         Answer 'y'/'yes' at the prompt if the lit pixel is AT or PAST the
         landmark (further along the physical string, or exactly on it);
         'n'/'no' if it's still before. 'q'/'quit' aborts and returns None
-        -- the segment still gets cleared to black either way (same
-        try/finally pattern as ruler_sweep/demo_sync).
+        -- the segment still gets restored to its original state either
+        way (same try/finally pattern as ruler_sweep).
+
+        Like ruler_sweep, explicitly blacks out the previously-lit midpoint
+        before lighting the next one -- WLED's individual-LED override
+        doesn't clear on its own (confirmed against real hardware
+        2026-08-15; see ruler_sweep's docstring for detail) -- and, also
+        like ruler_sweep, captures the segment's exact state when called
+        and restores exactly that when done rather than hard-coding black,
+        without recording any of its own illuminate/black calls onto the
+        device's undo history (see ruler_sweep's docstring for detail).
 
         If `label` is given, the converged index is recorded immediately
         via mark_boundary() before returning -- leave it None to inspect
@@ -266,13 +343,18 @@ class Installation:
         stop = stop if stop is not None else device.state.seg[seg_id].len
         if start >= stop:
             raise ValueError(f"empty search range: start={start} >= stop={stop}")
+        snapshot = device.snapshot()
         low, high = start, stop
+        prev_idx: Optional[int] = None
         try:
             if clear_first:
-                await device.set_all_black(seg_id=seg_id).update()
+                await device.set_all_black(seg_id=seg_id).update(record_history=False)
             while low < high:
                 mid = (low + high) // 2
-                await device.illuminate_index(mid, color, seg_id=seg_id).update()
+                if prev_idx is not None and prev_idx != mid:
+                    await device.illuminate_index(prev_idx, Colors.BLACK.value, seg_id=seg_id).update(record_history=False)
+                await device.illuminate_index(mid, color, seg_id=seg_id).update(record_history=False)
+                prev_idx = mid
                 answer = None
                 while answer not in ("y", "n", "q"):
                     raw = ask(
@@ -294,10 +376,10 @@ class Installation:
                     low = mid + 1
             print(f"{ctr_name}[{seg_id}] converged: idx={low}")
             if label is not None:
-                self.mark_boundary(ctr_name, label, low)
+                await self.mark_boundary(ctr_name, label, low, seg_id=seg_id)
             return low
         finally:
-            await device.set_all_black(seg_id=seg_id).update()
+            await device.restore(snapshot)
 
     def boundary_slider(
         self,
@@ -319,9 +401,14 @@ class Installation:
 
         Returns a ``BoundarySlider`` -- drag its slider, type a label,
         click "Mark boundary here" to record via ``mark_boundary()``, click
-        "Clear" (or call ``.clear()``) when done, since unlike
+        "Restore original" (or call ``.restore()``) when done, since unlike
         ``ruler_sweep``/``bisect_boundary`` this doesn't auto-revert (no
-        natural end point for a widget that just sits in a cell).
+        natural end point for a widget that just sits in a cell). Restores
+        whatever the segment's exact state was when the slider was
+        constructed (not just black), and none of the slider's own
+        illuminate calls are recorded onto the device's undo history --
+        same behavior as ``ruler_sweep``/``bisect_boundary``, see
+        ``ruler_sweep``'s docstring for detail.
         """
         from .boundary_slider import BoundarySlider
 

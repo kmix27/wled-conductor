@@ -201,3 +201,128 @@ async def test_presets_skips_reserved_slot_and_handles_playlist(fake_wled):
     assert set(d.presets.keys()) == {1, 5}
     assert d.presets[1].ql == "WW"
     assert d.presets[5].is_playlist is True
+
+
+# --- update(record_history=...) / snapshot() / restore() ---
+#
+# Added for interactive/iterative tools (Installation.ruler_sweep(),
+# bisect_boundary(), boundary_slider()) that shouldn't leave their scratch
+# work on Device's undo stack, and should be able to return to whatever
+# was actually running before they were called (an effect, a different
+# color, ...) rather than a hard-coded end state.
+
+
+async def test_update_default_still_records_history(fake_wled):
+    d = await make_device(fake_wled)
+    history_before = len(d.state_history)
+    d.bri(80)
+    await d.update()
+    assert len(d.state_history) == history_before + 1
+
+
+async def test_update_record_history_false_skips_undo_stack(fake_wled):
+    d = await make_device(fake_wled)
+    history_before = len(d.state_history)
+    d.bri(80)
+    await d.update(record_history=False)
+    assert len(d.state_history) == history_before
+    assert d.state.bri == 80  # the command still gets sent either way
+
+
+async def test_snapshot_matches_full_state_dict(fake_wled):
+    d = await make_device(fake_wled)
+    assert d.snapshot() == d.state.todict()
+
+
+async def test_restore_brings_back_a_prior_snapshot_without_recording_history(fake_wled):
+    d = await make_device(fake_wled)
+    snapshot = d.snapshot()
+    history_before = len(d.state_history)
+
+    d.set_effect(9, seg_id=0).set_speed(150, seg_id=0)
+    await d.update(record_history=False)
+    assert d.state.seg[0].fx == 9
+    assert d.state.seg[0].sx == 150
+
+    await d.restore(snapshot)
+
+    assert d.state.seg[0].fx == 0  # make_json_blob()'s default
+    assert d.state.seg[0].sx == 128  # make_json_blob()'s default
+    # restore() itself shouldn't land on the undo stack either.
+    assert len(d.state_history) == history_before
+
+
+# --- fetch_buses() / bus_for_index() ---
+#
+# Physical bus/output config, fetched from /json/cfg -- confirmed
+# 2026-08-15 by reading WLED firmware source (wled00/json.cpp + cfg.cpp)
+# that /json/cfg serves the same serializeConfig() output written to
+# cfg.json on disk. This is the GPIO -> global-pixel-space mapping used to
+# correctly scope BoundaryIndexStore records per physical string (see
+# Installation.mark_boundary/get_boundaries in installation.py).
+
+
+async def test_buses_not_populated_until_fetched(fake_wled):
+    d = await make_device(fake_wled)
+    assert d.buses is None
+
+
+async def test_fetch_buses_parses_hw_led_ins(fake_wled):
+    d = await make_device(fake_wled)
+    buses = await d.fetch_buses()
+    assert d.buses is buses
+    assert len(buses) == 1  # make_json_blob()'s default: one bus, whole device
+    assert buses[0].pin == (2,)
+    assert buses[0].start == 0
+    assert buses[0].len == 260  # n_seg=2 * seg_len=130, make_device()'s defaults
+    assert buses[0].stop == 260
+
+
+async def test_fetch_buses_parses_multiple_physical_strings(fake_wled):
+    ip = "10.0.0.91"
+    fake_wled._blobs[ip] = make_json_blob(
+        ip,
+        buses=[
+            {"pin": [16], "start": 0, "len": 130, "order": 1, "rev": True},
+            {"pin": [17], "start": 130, "len": 130, "order": 0, "rev": False},
+        ],
+    )
+    d = await Device.create(ip)
+    buses = await d.fetch_buses()
+
+    assert [b.pin for b in buses] == [(16,), (17,)]
+    assert buses[0].order == 1 and buses[0].rev is True
+    assert buses[1].start == 130 and buses[1].rev is False
+
+
+async def test_bus_for_index_resolves_the_correct_bus(fake_wled):
+    ip = "10.0.0.92"
+    fake_wled._blobs[ip] = make_json_blob(
+        ip,
+        buses=[
+            {"pin": [16], "start": 0, "len": 130},
+            {"pin": [17], "start": 130, "len": 130},
+        ],
+    )
+    d = await Device.create(ip)
+    await d.fetch_buses()
+
+    assert d.bus_for_index(0).pin == (16,)
+    assert d.bus_for_index(129).pin == (16,)
+    assert d.bus_for_index(130).pin == (17,)
+    assert d.bus_for_index(259).pin == (17,)
+
+
+async def test_bus_for_index_raises_if_buses_not_fetched_yet(fake_wled):
+    d = await make_device(fake_wled)
+    with pytest.raises(RuntimeError, match="fetch_buses"):
+        d.bus_for_index(0)
+
+
+async def test_bus_for_index_raises_when_no_bus_covers_it(fake_wled):
+    ip = "10.0.0.93"
+    fake_wled._blobs[ip] = make_json_blob(ip, buses=[{"pin": [2], "start": 0, "len": 130}])
+    d = await Device.create(ip)
+    await d.fetch_buses()
+    with pytest.raises(ValueError, match="no configured bus"):
+        d.bus_for_index(999)

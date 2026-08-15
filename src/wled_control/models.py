@@ -428,3 +428,74 @@ class State:
         set) rather than a state-snapshot preset (``seg`` set). WLED can
         save either shape under a preset id."""
         return self.playlist is not None
+
+
+@dataclass
+class Bus:
+    """One physical LED output/bus, as configured on WLED's
+    ``/settings/leds`` UI page and reported by ``GET /json/cfg`` under
+    ``hw.led.ins[]``.
+
+    Confirmed by reading WLED's own firmware source directly (2026-08-15,
+    ``wled00/json.cpp`` + ``wled00/cfg.cpp``): the ``/json/cfg`` endpoint's
+    handler calls the exact same ``serializeConfig()`` function WLED uses
+    to write ``cfg.json`` to its own filesystem, so this is authoritative
+    bus/output configuration -- the same data the WLED web UI's LED
+    Settings page reads and displays -- not something ``wled_control``
+    infers or asks you to hand-declare.
+
+    ``pin`` is the physical identity: the GPIO(s) actually wired to this
+    string (a tuple even for single-pin bus types, since some bus types --
+    e.g. 2-pin clocked types like APA102 -- use more than one). ``start``/
+    ``len`` place this bus's LEDs within the controller's global pixel
+    space -- the same space ``Segment.start``/``stop`` addresses -- i.e.
+    this pairing *is* the GPIO -> global-pixel-space mapping. This is the
+    ground truth for "physical string" identity: stable regardless of how
+    the global pixel space is currently sliced into segments (unlike
+    ``seg_id``, deliberately rewritten by ``Device.split_segs()``/
+    ``unsplit_segs()``) and regardless of how many named segments target
+    it (unlike ``Device.named_offsets``, which only happens to line up
+    1:1 with physical strings on some installs, not others).
+
+    Only the fields ``wled_control`` currently has a use for are modeled;
+    unrecognized ``ins[]`` fields are silently dropped (not warned about
+    the way ``Segment``/``State`` warn -- ``cfg.json`` carries many
+    settings-page fields with no bearing on boundary-index scoping, so a
+    warning here would just be noise on every firmware update).
+    """
+
+    pin: tuple = field(default_factory=tuple)
+    start: Optional[int] = field(default=None)
+    len: Optional[int] = field(default=None)
+    order: Optional[int] = field(default=None)
+    type: Optional[int] = field(default=None)
+    rev: Optional[bool] = field(default=None)
+    skip: Optional[int] = field(default=None)
+    ref: Optional[bool] = field(default=None)
+    rgbwm: Optional[int] = field(default=None)
+    freq: Optional[int] = field(default=None)
+    maxpwr: Optional[int] = field(default=None)
+    ledma: Optional[int] = field(default=None)
+    drv: Optional[int] = field(default=None)
+    text: Optional[str] = field(default=None)
+
+    @classmethod
+    def from_json(cls, data: dict) -> "Bus":
+        pin = tuple(data.get("pin") or ())
+        known = _known_field_names(cls) - {"pin"}
+        recognized = {k: v for k, v in data.items() if k in known}
+        return cls(pin=pin, **recognized)
+
+    @property
+    def stop(self) -> Optional[int]:
+        """Exclusive end of this bus's global index range, mirroring
+        ``Segment.stop``."""
+        if self.start is None or self.len is None:
+            return None
+        return self.start + self.len
+
+    def covers(self, global_index: int) -> bool:
+        """True if ``global_index`` (a device-wide pixel index, the same
+        space ``Segment.start``/``stop`` uses) falls within this bus's
+        range."""
+        return self.start is not None and self.len is not None and self.start <= global_index < self.start + self.len
