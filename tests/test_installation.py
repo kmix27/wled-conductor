@@ -334,6 +334,83 @@ async def test_mark_boundary_scopes_same_label_by_physical_bus_not_segment(fake_
     }
 
 
+async def test_mark_bus_bounds_marks_start_and_end_for_every_bus(fake_wled, tmp_path):
+    # Two buses of different lengths -- catches an off-by-one that a
+    # uniform "same length everywhere" fixture would hide (this is a
+    # regression case for the user's real bug: mark_uniform_boundary
+    # resolving a boundary through a segment's start offset let a
+    # local index one past a bus's actual last pixel silently resolve to
+    # the *next* bus's global range instead of erroring cleanly, or error
+    # confusingly far from the value that was actually wrong).
+    ip = "10.0.0.91"
+    fake_wled._blobs[ip] = make_json_blob(
+        ip,
+        n_seg=2,
+        seg_len=130,
+        buses=[
+            {"pin": [16], "start": 0, "len": 130},
+            {"pin": [17], "start": 130, "len": 91},
+        ],
+    )
+    install = await Installation.create(
+        {"t0": {"ip": ip}}, boundary_store_path=tmp_path / "boundaries.json"
+    )
+
+    await install.mark_bus_bounds("t0")
+
+    assert install.get_boundaries_all("t0") == {
+        "pin:16": {
+            "bus_start": {"local": 0, "global": 0},
+            "bus_end": {"local": 129, "global": 129},
+        },
+        "pin:17": {
+            "bus_start": {"local": 0, "global": 130},
+            "bus_end": {"local": 90, "global": 220},
+        },
+    }
+
+
+async def test_mark_bus_bounds_uses_custom_labels(fake_wled, tmp_path):
+    ip = "10.0.0.92"
+    fake_wled._blobs[ip] = make_json_blob(
+        ip, n_seg=1, seg_len=50, buses=[{"pin": [4], "start": 0, "len": 50}]
+    )
+    install = await Installation.create(
+        {"t0": {"ip": ip}}, boundary_store_path=tmp_path / "boundaries.json"
+    )
+
+    await install.mark_bus_bounds(
+        "t0", start_label="string_start", end_label="string_end"
+    )
+
+    assert install.get_boundaries_all("t0") == {
+        "pin:4": {
+            "string_start": {"local": 0, "global": 0},
+            "string_end": {"local": 49, "global": 49},
+        }
+    }
+
+
+async def test_mark_bus_bounds_fetches_buses_lazily(fake_wled, tmp_path):
+    ip = "10.0.0.93"
+    fake_wled._blobs[ip] = make_json_blob(
+        ip, n_seg=1, seg_len=20, buses=[{"pin": [5], "start": 0, "len": 20}]
+    )
+    install = await Installation.create(
+        {"t0": {"ip": ip}}, boundary_store_path=tmp_path / "boundaries.json"
+    )
+    device = install._ctrl["t0"]
+    assert device.buses is None  # not fetched at create() time
+
+    await install.mark_bus_bounds("t0")
+
+    assert device.buses is not None
+    assert install.get_boundaries_all("t0")["pin:5"]["bus_end"] == {
+        "local": 19,
+        "global": 19,
+    }
+
+
 async def test_ruler_sweep_illuminates_then_restores_original_state(fake_wled, monkeypatch):
     install = await Installation.create(FAKE_INSTALL)
 

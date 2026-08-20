@@ -223,6 +223,50 @@ class Installation:
         for i in range(device.n_seg):
             await self.mark_boundary(ctr_name, label, index, i )
 
+    async def mark_bus_bounds(
+        self, ctr_name: str, start_label: str = "bus_start", end_label: str = "bus_end"
+    ) -> None:
+        """Mark every physical bus/string on a controller with its own
+        first-pixel and last-pixel boundary, derived directly from
+        confirmed bus geometry (``Device.buses``, from ``GET /json/cfg``)
+        rather than resolved through a segment's ``start`` offset the way
+        ``mark_boundary``/``mark_uniform_boundary`` do.
+
+        This sidesteps the segment<->bus 1:1 assumption
+        ``mark_uniform_boundary`` makes (true on the tree install today
+        only by coincidence of routing constraints -- not true in general;
+        see ``wled-journal-2026-08-15-physical-bus-scoping.md``) by reading
+        each bus's own ``start``/``len`` straight off its ``Bus`` record
+        instead of going through ``device.state.seg[seg_id].start``. Every
+        bus gets exactly two entries regardless of how many segments
+        currently overlap it.
+
+        Also doubles as a guaranteed-correct reference point next to any
+        hand-marked boundary -- e.g. a mis-marked ``upper_branch_end``
+        sitting one past a bus's real last pixel is immediately visible
+        next to a correctly-derived ``bus_end`` via ``get_boundaries_all()``.
+
+        Fetches ``device.buses`` first if it hasn't been already. Labels
+        default to ``"bus_start"``/``"bus_end"``; override if you'd rather
+        use different names (e.g. to match ``"string_start"``/
+        ``"string_end"`` terminology).
+        """
+        device = self._ctrl[ctr_name]
+        if device.buses is None:
+            await device.fetch_buses()
+        identity = self._identity_for(ctr_name)
+        for bus in device.buses:
+            if bus.start is None or bus.len is None:
+                raise ValueError(
+                    f"{device!r}: bus {bus.pin!r} is missing start/len data "
+                    "from /json/cfg -- can't derive its bounds."
+                )
+            bus_identity = BusIdentity.from_bus(bus)
+            self.boundaries.mark(identity, bus_identity, start_label, 0, bus.start)
+            self.boundaries.mark(
+                identity, bus_identity, end_label, bus.len - 1, bus.stop - 1
+            )
+
     async def get_boundaries(self, ctr_name: str, seg_id: int = 0) -> dict[str, dict]:
         """``{label: {"local": idx, "global": idx}}`` previously recorded
         for the physical bus that segment ``seg_id`` currently lives on
