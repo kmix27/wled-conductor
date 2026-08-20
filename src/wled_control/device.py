@@ -240,10 +240,19 @@ class Device:
         ``snapshot()``/``restore()`` below), so their intermediate calls
         don't land on the undo stack ``revert()`` walks.
         """
-        if record_history:
-            self._update_state_history()
         command = self.state.tocommand()
+        has_deferred_apply = any(k in ("ps", "pl") for k in command)
+        if record_history:
+            # capture state as it was *before* this command -- this doesn't
+            # depend on the upcoming response at all, so it's unaffected by
+            # whether that response will be stale.
+            self._update_state_history()
         await self.post_state(data=command)
+        if has_deferred_apply:
+            # WLED applies ps/pl asynchronously -- the response we just got
+            # reflects state from *before* the preset/playlist actually
+            # loads. Force a fresh read so self.state is correct afterward.
+            await self.status_update()
         print(f"{self!r} ran command: {command}")
         return self
 
