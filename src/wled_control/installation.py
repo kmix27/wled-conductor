@@ -211,6 +211,17 @@ class Installation:
         global_index = device.state.seg[seg_id].start + index
         bus = await self._bus_identity_for(device, global_index)
         self.boundaries.mark(self._identity_for(ctr_name), bus, label, index, global_index)
+    
+    async def mark_uniform_boundary(self, ctr_name:str, label:str,  index:int ) -> None:
+        """ Applies the same boundary label for all bus locations (strings) on a controller at the given index. 
+            ``index`` is the segment-LOCAL pixel index -- the same one
+            illuminate_index/ruler_sweep/bisect_boundary/boundary_slider all
+            work in (WLED's "i" field addresses within a segment, not the
+            whole device -- confirmed via kno.wled.ge's JSON API docs).
+        """
+        device = self._ctrl[ctr_name]
+        for i in range(device.n_seg):
+            await self.mark_boundary(ctr_name, label, index, i )
 
     async def get_boundaries(self, ctr_name: str, seg_id: int = 0) -> dict[str, dict]:
         """``{label: {"local": idx, "global": idx}}`` previously recorded
