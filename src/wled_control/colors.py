@@ -8,6 +8,7 @@ fixed along the way:
 - ``matplotlib`` is only needed for the debug plotting helper, so it's
   imported lazily instead of being a hard dependency of the whole package.
 """
+# ToDO add RGBW support 
 
 from __future__ import annotations
 

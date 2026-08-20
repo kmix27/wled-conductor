@@ -68,7 +68,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Optional
 
-from wled import WLEDConnectionError
+from wled import WLEDConnectionError, WLEDInvalidResponseError
 
 from wled_control._async import gather_await
 from wled_control.boundary_finder import BoundaryIndexStore, BusIdentity, DeviceIdentity
@@ -140,7 +140,7 @@ class Installation:
                         dev = await Device.create(conf["ip"])
                     dev.uniform_len_segs = conf.get("uniform_len_segs", False)
                     return ctr_name, dev
-                except WLEDConnectionError as e:
+                except (WLEDConnectionError,WLEDInvalidResponseError)  as e:
                     if attempt >= retries:
                         return ctr_name, e
                     attempt += 1
@@ -463,6 +463,10 @@ class Installation:
     @gather_await
     async def sync_unsplit_segs(self):
         return [c.unsplit_segs() for c in self.ctrl]
+    
+    @gather_await 
+    async def status_update(self):
+        return [c.status_update() for c in self.ctrl]
 
     def bri(self, val: int) -> "Installation":
         [c.bri(val) for c in self.ctrl]

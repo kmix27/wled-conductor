@@ -269,6 +269,7 @@ class Device:
         scratch work on the undo stack ``revert()`` walks. Used by
         ``Installation.ruler_sweep()``/``bisect_boundary()``/
         ``boundary_slider()``."""
+        # ToDO force a fetch?
         return self.state.todict()
 
     async def restore(self, snapshot: dict) -> "Device":
