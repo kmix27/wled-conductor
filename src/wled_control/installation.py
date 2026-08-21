@@ -56,8 +56,13 @@ await my_installation.seg(fx=102, bri=255).pal(27).sync()
 # Tracks past present and desired future state of your devices
 # commands built and sent with .sync() are diff'd against the present state of all configured controllers
 # only the necessary changes are sent
-# .revert() allows you to easilly return to previous states   
-await my_installation.revert(steps=1) 
+# .revert() allows you to easilly return to previous states
+await my_installation.revert(steps=1)
+
+# set_layout() is chainable the same way -- it's a synchronous, local-only
+# call (see its docstring), so a layout switch and an appearance update can
+# be built up and pushed together as one command per controller:
+await my_installation.set_layout("string").state(ps=21).sync()
 ```
 """
 
@@ -74,6 +79,7 @@ from wled_control._async import gather_await
 from wled_control.boundary_finder import BoundaryIndexStore, BusIdentity, DeviceIdentity
 from wled_control.colors import Color, Colors
 from wled_control.device import Device
+from wled_control.models import Segment
 
 
 class Installation:
@@ -85,10 +91,30 @@ class Installation:
         self.seg_idx: dict[str, dict] = {}
         self.failed: dict[str, Exception] = {}
         self.boundaries = BoundaryIndexStore(kwargs.get("boundary_store_path"))
-        for i, (k, v) in enumerate(self._ctrl.items()):
+        # {ctr_name: {layout_name: [(name, Segment), ...]}} -- populated
+        # from a dict-shaped CFG "named_segments" key at create() time, or
+        # by hand, and consumed by set_layout(). See the layouts design
+        # discussion (2026-08-21 journal) for why this is a separate
+        # registry from the CFG dict's "named_segments" key when it's a
+        # flat list, which only ever seeds the single layout a controller
+        # starts with.
+        self.layouts: dict[str, dict[str, list[tuple[str, Segment]]]] = {}
+        for k, v in self._ctrl.items():
             self.ctrl.append(v)
             setattr(self, k, v)
-            for name, sidx in v.named_seg_index.items():
+        self._rebuild_seg_idx()
+
+    def _rebuild_seg_idx(self) -> None:
+        """Rebuild ``self.seg_idx`` (the flat ``{name: {"cidx":, "sidx":}}``
+        map every seg_kwd/name lookup reads) from each controller's current
+        ``named_seg_index``. Called at construction time, and again after
+        ``set_layout()`` changes what's actually live on a controller --
+        without this, name-based lookups (``installation.seg(seg_kwd=...)``,
+        etc.) would keep pointing at whatever layout was active when the
+        Installation was first created."""
+        self.seg_idx = {}
+        for i, device in enumerate(self.ctrl):
+            for name, sidx in device.named_seg_index.items():
                 self.seg_idx[name] = {"cidx": i, "sidx": sidx}
 
     @classmethod
@@ -126,29 +152,44 @@ class Installation:
         given. Records are keyed by controller hardware identity (MAC),
         so they survive re-running ``create()`` regardless of this path
         staying the same.
+
+        ``named_segments`` may be either a flat list (today's default --
+        applied immediately as the controller's live segments via
+        ``make_named_segs()``, same as always) or a dict of
+        ``{layout_name: [segments]}`` (multiple named layouts -- see
+        ``print_basic_layouts()``/``set_layout()``). The dict form doesn't
+        apply anything at create time; the controller keeps whatever
+        segments are already live on it until ``set_layout()`` is called
+        explicitly. Every layout in the dict is registered on
+        ``self.layouts[ctr_name]`` either way.
         """
         async def _create_one(ctr_name, conf):
             named_segments = conf.get("named_segments")
+            layouts_conf = named_segments if isinstance(named_segments, dict) else None
             attempt = 0
             while True:
                 try:
-                    if named_segments is not None:
+                    if named_segments is not None and not isinstance(named_segments, dict):
                         ns = named_segments.copy()
                         dev = await Device.create(conf["ip"], named_offsets=ns)
                         await dev.make_named_segs(ns)
                     else:
                         dev = await Device.create(conf["ip"])
                     dev.uniform_len_segs = conf.get("uniform_len_segs", False)
-                    return ctr_name, dev
+                    dev.maxseg_override = conf.get("maxseg")
+                    return ctr_name, dev, layouts_conf
                 except (WLEDConnectionError,WLEDInvalidResponseError)  as e:
                     if attempt >= retries:
-                        return ctr_name, e
+                        return ctr_name, e, None
                     attempt += 1
                     await asyncio.sleep(retry_delay)
 
         results = await asyncio.gather(*(_create_one(n, c) for n, c in ctr_conf.items()))
-        ctrl = {n: v for n, v in results if isinstance(v, Device)}
-        failed = {n: v for n, v in results if not isinstance(v, Device)}
+        ctrl = {n: v for n, v, _lc in results if isinstance(v, Device)}
+        failed = {n: v for n, v, _lc in results if not isinstance(v, Device)}
+        layouts_conf_by_ctrl = {
+            n: lc for n, v, lc in results if isinstance(v, Device) and lc is not None
+        }
         if failed:
             warnings.warn(
                 f"Installation.create(): {len(failed)}/{len(ctr_conf)} "
@@ -161,6 +202,8 @@ class Installation:
             )
         inst = cls(ctrl=ctrl, boundary_store_path=boundary_store_path)
         inst.failed = failed
+        for ctr_name, lc in layouts_conf_by_ctrl.items():
+            inst.layouts[ctr_name] = {name: list(entries) for name, entries in lc.items()}
         return inst
 
     def _identity_for(self, ctr_name: str) -> DeviceIdentity:
@@ -239,7 +282,7 @@ class Installation:
         each bus's own ``start``/``len`` straight off its ``Bus`` record
         instead of going through ``device.state.seg[seg_id].start``. Every
         bus gets exactly two entries regardless of how many segments
-        currently overlap it.
+        currently overlay it.
 
         Also doubles as a guaranteed-correct reference point next to any
         hand-marked boundary -- e.g. a mis-marked ``upper_branch_end``
@@ -394,11 +437,11 @@ class Installation:
         walk over its ``"<stem>_start"``/``"<stem>_end"`` markers (see
         ``_partition_bus_into_regions()`` for the algorithm) -- a bus with
         no interior markers yet still gets one placeholder segment
-        spanning its whole range (named ``"<ctr>_string<i>_unnamed"``), so
+        spanning its whole range (named ``"<ctr>_s<i>_unnamed"``), so
         every physical string shows up ready to rename/subdivide, rather
         than being silently skipped.
 
-        Segment names are built as ``"<ctr_name>_string<i>_<region>"``,
+        Segment names are built as ``"<ctr_name>_s<i>_<region>"``,
         where ``<i>`` is NOT the physical GPIO pin -- it's that bus's
         position when every bus on the controller is sorted by ascending
         global ``start``, i.e. the order the strings were actually
@@ -413,8 +456,8 @@ class Installation:
 
         Never applies anything to a live device itself.
 
-        Deliberately produces a single non-overlapping partition per bus
-        -- generating multiple overlapping named layouts from the same
+        Deliberately produces a single non-overlaying partition per bus
+        -- generating multiple overlaying named layouts from the same
         boundary data is a noted future extension (see roadmap item 9),
         not built here.
         """
@@ -434,7 +477,7 @@ class Installation:
                 bus, bus_boundaries, bus_start_label, bus_end_label
             )
             for region_name, local_start, local_end in regions:
-                seg_name = f"{ctr_name}_string{string_idx}_{region_name}"
+                seg_name = f"{ctr_name}_s{string_idx}_{region_name}"
                 global_start = bus.start + local_start
                 global_stop = bus.start + local_end + 1
                 records.append((seg_name, seg_id, global_start, global_stop))
@@ -442,11 +485,19 @@ class Installation:
         return records
 
     @staticmethod
-    def _format_segment_record(name: str, seg_id: int, start: int, stop: int) -> str:
-        """One ``_generate_segment_records()`` tuple as a pasteable
-        ``("name", Segment(id=.., start=.., stop=.., rev=False,
-        mi=False))`` source line."""
-        return f'("{name}", Segment(id={seg_id}, start={start}, stop={stop}, rev=False, mi=False))'
+    def _format_segment_record(
+        name: str, seg_id: int, start: int, stop: int, bm: Optional[int] = None
+    ) -> str:
+        """One segment record as a pasteable ``("name", Segment(id=..,
+        start=.., stop=.., rev=False, mi=False))`` source line -- used both
+        by ``_generate_segment_records()``'s 4-tuples (``bm`` omitted, no
+        change from before) and ``_generate_basic_layout_records()``'s
+        5-tuples (``bm`` included when a pattern's overlay needs one)."""
+        bm_part = f", bm={bm}" if bm is not None else ""
+        return (
+            f'("{name}", Segment(id={seg_id}, start={start}, stop={stop}, '
+            f"rev=False, mi=False{bm_part}))"
+        )
 
     @staticmethod
     def _segments_are_uniform_length(records: list[tuple[str, int, int, int]]) -> bool:
@@ -567,6 +618,322 @@ class Installation:
         text = "\n".join(lines)
         print(text)
         return text
+
+    async def _generate_basic_layout_records(
+        self,
+        ctr_name: str,
+        overlay_bm: int,
+        bus_start_label: str = "bus_start",
+        bus_end_label: str = "bus_end",
+    ) -> dict[str, list[tuple[str, int, int, int, Optional[int]]]]:
+        """The five basic layout patterns for one controller, mechanically
+        derived from bus geometry + recorded boundaries -- no interactive
+        composition step, covers the common cases directly (roadmap item 9,
+        redesigned 2026-08-21 after the first pass -- an interactive
+        ``LayoutBuilder`` -- turned out to overcomplicate the common case;
+        see the layouts journal fragment). Each value is
+        ``[(name, seg_id, start, stop, bm), ...]`` in id order, the same
+        shape ``self.layouts[ctr_name][layout_name]`` and ``set_layout()``
+        already expect.
+
+        - ``"string"``: one segment per bus, always its full
+          ``bus_start``->``bus_end`` range, regardless of any interior
+          boundaries -- ignores fragmentation entirely.
+        - ``"boundary"``: exactly ``_generate_segment_records()``'s
+          existing output (fragmented via recorded interior boundaries, or
+          one placeholder per bus if none are marked yet) -- reused
+          directly, not reimplemented, so it can't drift from the
+          single-layout wizard.
+        - ``"string_overlay"``: two whole-bus segments per bus -- a primary
+          plus an identical-range overlay (``overlay_bm``), for one global
+          effect per string plus a second global overlay on top.
+        - ``"boundary_string_overlay"``: ``"boundary"``'s fragmented
+          primaries plus one whole-bus overlay per string, layered on top
+          of all of that string's fragments at once.
+        - ``"boundary_overlay"``: every ``"boundary"`` fragment gets its
+          own identical-range overlay, named ``"<fragment>_overlay"``.
+          **Deliberately accepted, not engineered around (2026-08-21):**
+          this means a bare ``seg_kwd="trunk"`` query also matches
+          ``"..._trunk_overlay"``, since matching is plain substring and no
+          naming scheme can share a word with the base region without that
+          collision. Once roadmap item 5 (tagging) exists, every overlay
+          segment generated here will also carry an ``"overlay"`` tag, so
+          ``seg_kwd="trunk", seg_tags=["overlay"]`` can disambiguate
+          precisely -- not built yet.
+
+        Segment ids restart at 0 within each pattern independently (the
+        five layouts are alternatives, never simultaneously active, so
+        there's no cross-layout id relationship to preserve). Within one
+        bus, ascending id is WLED's compositing order (bottom to top) --
+        each overlay is always assigned the id immediately after what it
+        overlays, so it draws on top of exactly that.
+
+        Segment counts add up fast: an 8-bus controller fully fragmented
+        into 3 regions each is 24 segments for ``"boundary"`` but 48 for
+        ``"boundary_overlay"`` -- ``set_layout()``'s ``maxseg`` check will
+        catch (not silently truncate) a pattern that doesn't fit a given
+        controller.
+        """
+        device = self._ctrl[ctr_name]
+        if device.buses is None:
+            await device.fetch_buses()
+        identity = self._identity_for(ctr_name)
+        all_boundaries = self.boundaries.get_all_buses(identity)
+        sorted_buses = sorted(device.buses, key=lambda b: b.start)
+
+        # "boundary" reuses the existing, tested reconstruction directly --
+        # single source of truth for the fencepost-walk fragmentation.
+        boundary_records = await self._generate_segment_records(
+            ctr_name, bus_start_label, bus_end_label
+        )
+        boundary_layout = [
+            (name, sid, start, stop, None) for name, sid, start, stop in boundary_records
+        ]
+
+        string_layout: list[tuple[str, int, int, int, Optional[int]]] = []
+        string_overlay_layout: list[tuple[str, int, int, int, Optional[int]]] = []
+        boundary_string_overlay_layout: list[tuple[str, int, int, int, Optional[int]]] = []
+        boundary_overlay_layout: list[tuple[str, int, int, int, Optional[int]]] = []
+        bso_id = 0
+        bo_id = 0
+
+        for string_idx, bus in enumerate(sorted_buses):
+            bus_key = BusIdentity.from_bus(bus).key
+            bus_boundaries = all_boundaries.get(bus_key, {})
+            regions = self._partition_bus_into_regions(
+                bus, bus_boundaries, bus_start_label, bus_end_label
+            )
+
+            string_name = f"{ctr_name}_s{string_idx}_string"
+            overlay_name = f"{ctr_name}_s{string_idx}_overlay"
+
+            string_layout.append((string_name, string_idx, bus.start, bus.stop, None))
+
+            string_overlay_layout.append(
+                (string_name, 2 * string_idx, bus.start, bus.stop, None)
+            )
+            string_overlay_layout.append(
+                (overlay_name, 2 * string_idx + 1, bus.start, bus.stop, overlay_bm)
+            )
+
+            for region_name, local_start, local_end in regions:
+                frag_name = f"{ctr_name}_s{string_idx}_{region_name}"
+                global_start = bus.start + local_start
+                global_stop = bus.start + local_end + 1
+
+                boundary_string_overlay_layout.append(
+                    (frag_name, bso_id, global_start, global_stop, None)
+                )
+                bso_id += 1
+
+                boundary_overlay_layout.append(
+                    (frag_name, bo_id, global_start, global_stop, None)
+                )
+                bo_id += 1
+                boundary_overlay_layout.append(
+                    (f"{frag_name}_overlay", bo_id, global_start, global_stop, overlay_bm)
+                )
+                bo_id += 1
+
+            boundary_string_overlay_layout.append(
+                (overlay_name, bso_id, bus.start, bus.stop, overlay_bm)
+            )
+            bso_id += 1
+
+        return {
+            "string": string_layout,
+            "boundary": boundary_layout,
+            "string_overlay": string_overlay_layout,
+            "boundary_string_overlay": boundary_string_overlay_layout,
+            "boundary_overlay": boundary_overlay_layout,
+        }
+
+    def _format_basic_layouts_config(
+        self, records_by_layout: dict[str, list[tuple[str, int, int, int, Optional[int]]]]
+    ) -> dict[str, list[str]]:
+        """``_generate_basic_layout_records()``'s output, formatted into
+        pasteable source lines per layout via ``_format_segment_record()``."""
+        return {
+            layout_name: [self._format_segment_record(*record) for record in records]
+            for layout_name, records in records_by_layout.items()
+        }
+
+    async def print_basic_layouts(
+        self,
+        ctr_name: str,
+        *,
+        overlay_bm: int,
+        bus_start_label: str = "bus_start",
+        bus_end_label: str = "bus_end",
+    ) -> str:
+        """Print one controller's five mechanically-generated basic
+        layouts (see ``_generate_basic_layout_records()`` for what each
+        one means) as a pasteable ``named_segments = {...}`` dict, keyed
+        by layout name -- drop it straight into the CFG dict's
+        ``"named_segments"`` key in place of a flat list. Also returns the
+        printed text (see ``print_segment_config()`` for why).
+
+        ``overlay_bm`` (WLED's per-segment blend mode) is required, not
+        defaulted -- three of the five patterns need one, and guessing a
+        number whose visual effect isn't confirmed on real hardware felt
+        worse than making you pick.
+        """
+        records_by_layout = await self._generate_basic_layout_records(
+            ctr_name, overlay_bm, bus_start_label, bus_end_label
+        )
+        lines_by_layout = self._format_basic_layouts_config(records_by_layout)
+        body_parts = []
+        for layout_name, lines in lines_by_layout.items():
+            if lines:
+                seg_body = ",\n        ".join(lines)
+                body_parts.append(f'    "{layout_name}": [\n        {seg_body},\n    ],')
+            else:
+                body_parts.append(f'    "{layout_name}": [],')
+        text = "named_segments = {\n" + "\n".join(body_parts) + "\n}"
+        print(text)
+        return text
+
+    async def print_installation_basic_layouts(
+        self,
+        *,
+        overlay_bm: int,
+        bus_start_label: str = "bus_start",
+        bus_end_label: str = "bus_end",
+    ) -> str:
+        """Print the full ``CFG`` dict of every controller's five basic
+        layouts -- see ``print_basic_layouts()`` for what each pattern
+        means and why ``overlay_bm`` is required. Unlike
+        ``print_installation_config()``, none of these layouts are
+        auto-applied when this ``CFG`` is used to create an
+        ``Installation`` -- call ``set_layout(name)`` explicitly to pick
+        one live. Also returns the printed text.
+        """
+        lines = ["CFG = {"]
+        for name in self._ctrl:
+            device = self._ctrl[name]
+            records_by_layout = await self._generate_basic_layout_records(
+                name, overlay_bm, bus_start_label, bus_end_label
+            )
+            lines_by_layout = self._format_basic_layouts_config(records_by_layout)
+            lines.append(f'    "{name}": {{')
+            lines.append(f'        "ip": "{device.ip}",')
+            lines.append('        "named_segments": {')
+            for layout_name, seg_lines in lines_by_layout.items():
+                if seg_lines:
+                    seg_body = ",\n                ".join(seg_lines)
+                    lines.append(f'            "{layout_name}": [')
+                    lines.append(f"                {seg_body},")
+                    lines.append("            ],")
+                else:
+                    lines.append(f'            "{layout_name}": [],')
+            lines.append("        },")
+            lines.append("    },")
+        lines.append("}")
+        text = "\n".join(lines)
+        print(text)
+        return text
+
+    def _maxseg_for(self, device: Device) -> int:
+        """Resolve a controller's segment-count cap for ``set_layout()``'s
+        validation, three tiers: the live firmware field (``device.maxseg``,
+        i.e. ``info.leds.maxseg``) if the connected firmware exposes it;
+        else an explicit override supplied via the CFG dict's ``"maxseg"``
+        key (``device.maxseg_override``); else raise. An unknown cap is a
+        known-unknown ``set_layout()`` shouldn't silently skip validating
+        against -- see ``Device.maxseg`` for why this isn't always
+        available from ``/json`` directly.
+        """
+        if device.maxseg is not None:
+            return device.maxseg
+        if device.maxseg_override is not None:
+            return device.maxseg_override
+        raise ValueError(
+            f"{device!r}: maxseg isn't available from this controller's "
+            "firmware (info.leds.maxseg missing) and no override was "
+            "configured -- set \"maxseg\" in this controller's CFG entry "
+            "so set_layout() can validate against a known cap instead "
+            "of skipping the check."
+        )
+
+    def set_layout(self, layout_name: str) -> "Installation":
+        """Stage a named layout as the pending segment geometry for every
+        controller it's registered on -- either declared in the CFG
+        dict's ``"named_segments"`` (as a ``{layout_name: [segments]}``
+        dict) at ``create()`` time, or one of ``print_basic_layouts()``'s
+        five generated patterns pasted into that same key.
+
+        A plain synchronous call -- like ``.seg()``/``.state()``/
+        ``.bri()`` -- that only mutates local, in-memory state; no
+        network I/O happens here. The actual push happens once, at the
+        next ``await ...sync()``, merged with whatever else got chained
+        on top (appearance changes, ``ps``, ...) into ONE command per
+        controller:
+
+            await installation.set_layout("string").state(ps=21).sync()
+
+            await installation.set_layout("boundary_string_overlay") \\
+                .seg(seg_kwd="overlay", fx=<glitter_id>) \\
+                .seg(seg_kwd="trunk", fx=<rainbow_id>) \\
+                .sync()
+
+        This works without ever reading live state first because full
+        ownership of the segment array doesn't actually require knowing
+        what's currently live: at push time, ``Device.update()`` always
+        sends an explicit delete (``stop=0``) for every id from the
+        layout's own segment count up to the controller's ``maxseg``.
+        Deleting an id that doesn't actually exist is a documented no-op
+        in WLED's firmware (confirmed 2026-08-21 by reading
+        ``json.cpp`` directly, not assumed), and the array compaction
+        that could otherwise renumber ids only runs after a request's
+        entire ``"seg"`` array has been processed, never mid-request --
+        so this is safe regardless of what was actually live beforehand.
+        See the 2026-08-21 (round 2) journal entry for the full research
+        this replaced the original live-diff design with.
+
+        Because of that, this always sends the target layout's full
+        geometry rather than diffing against a live read -- unlike the
+        original live-diff design, re-applying an unchanged layout now
+        always resends its geometry rather than being a no-op. A
+        deliberate trade for the single-round-trip chaining this enables.
+        Appearance fields (fx/col/bri/...) are still never touched by the
+        layout switch itself.
+
+        ``named_seg_index``/``self.seg_idx`` are updated to the new
+        layout's names immediately, before this returns -- not deferred
+        to ``sync()`` -- so a ``seg_kwd`` call chained right after
+        resolves against the NEW layout, even before anything is pushed.
+        Put ``set_layout()`` first in a chain: any segment-appearance
+        change already queued (unsynced) against the OLD layout's ids is
+        discarded when staging replaces them.
+
+        Validates the layout's segment count against the controller's
+        maxseg (``_maxseg_for()``) before staging anything, and raises
+        rather than truncating or letting WLED reject part of the
+        command.
+
+        If the eventual ``sync()`` push fails partway for a controller,
+        that controller's local state -- segments, ``named_seg_index``,
+        ``n_seg``, and (once ``sync()`` finishes) ``self.seg_idx`` -- rolls
+        back to exactly what it was before this call, so a failed switch
+        never leaves the local model claiming a layout that was never
+        actually applied. Each controller rolls back independently; a
+        failure on one doesn't affect others that already succeeded.
+        """
+        for ctr_name, layouts in self.layouts.items():
+            segments = layouts.get(layout_name)
+            if segments is None:
+                continue
+            device = self._ctrl[ctr_name]
+            maxseg = self._maxseg_for(device)
+            if len(segments) > maxseg:
+                raise ValueError(
+                    f"{device!r}: layout {layout_name!r} needs "
+                    f"{len(segments)} segments, but this controller's "
+                    f"maxseg is {maxseg}."
+                )
+            device.stage_layout(segments, maxseg)
+        self._rebuild_seg_idx()
+        return self
 
     async def ruler_sweep(
         self,
@@ -752,14 +1119,28 @@ class Installation:
             self, ctr_name, seg_id, start=start, stop=stop, color=color, label=label
         )
 
-    @gather_await
     async def sync(self):
         """
         Push every controller's pending diff to its device, concurrently.
-        generally the final call in a chain of updates eg 
-        
+        Generally the final call in a chain of updates, e.g.
+        ``await installation.seg(fx=102, bri=255).pal(27).sync()`` or
+        ``await installation.set_layout("string").state(ps=21).sync()``.
+
+        Not decorated with ``@gather_await`` like the other fan-out
+        methods below, since this needs a ``finally`` clause:
+        ``self.seg_idx`` is rebuilt from every controller's current
+        ``named_seg_index`` after the gather resolves, success or
+        failure -- ``set_layout()`` already updates ``seg_idx``
+        optimistically at stage time, but if a controller's push then
+        fails, ``Device.update()`` rolls its ``named_seg_index`` back
+        to pre-``set_layout()`` locally; this is what makes sure
+        ``self.seg_idx`` reflects that rollback too, rather than staying
+        stuck pointing at a layout that was never actually applied.
         """
-        return [c.update() for c in self.ctrl]
+        try:
+            return await asyncio.gather(*(c.update() for c in self.ctrl))
+        finally:
+            self._rebuild_seg_idx()
 
     @gather_await
     async def revert(self, steps: int = 1):
@@ -904,3 +1285,4 @@ class Installation:
 
     async def off(self):
         await self.state(on=False).sync()
+

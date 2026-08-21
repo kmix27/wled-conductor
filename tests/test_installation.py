@@ -435,9 +435,9 @@ async def test_generate_segment_config_reconstructs_real_world_boundary_pattern(
     lines = await install._generate_segment_config("t0")
 
     assert lines == [
-        '("t0_string0_trunk", Segment(id=0, start=0, stop=40, rev=False, mi=False))',
-        '("t0_string0_mid_branch", Segment(id=1, start=40, stop=80, rev=False, mi=False))',
-        '("t0_string0_upper_branch", Segment(id=2, start=80, stop=130, rev=False, mi=False))',
+        '("t0_s0_trunk", Segment(id=0, start=0, stop=40, rev=False, mi=False))',
+        '("t0_s0_mid_branch", Segment(id=1, start=40, stop=80, rev=False, mi=False))',
+        '("t0_s0_upper_branch", Segment(id=2, start=80, stop=130, rev=False, mi=False))',
     ]
 
 
@@ -456,7 +456,7 @@ async def test_generate_segment_config_scaffolds_placeholder_for_unmarked_bus(
     lines = await install._generate_segment_config("t0")
 
     assert lines == [
-        '("t0_string0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False))',
+        '("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False))',
     ]
 
 
@@ -484,8 +484,8 @@ async def test_generate_segment_config_orders_strings_by_global_start_not_pin(
     lines = await install._generate_segment_config("t0")
 
     assert lines == [
-        '("t0_string0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False))',
-        '("t0_string1_unnamed", Segment(id=1, start=50, stop=100, rev=False, mi=False))',
+        '("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False))',
+        '("t0_s1_unnamed", Segment(id=1, start=50, stop=100, rev=False, mi=False))',
     ]
 
 
@@ -507,7 +507,7 @@ async def test_generate_segment_config_skips_non_conforming_label_with_warning(
 
     assert not any("knot_hole" in line for line in lines)
     assert lines == [
-        '("t0_string0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False))',
+        '("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False))',
     ]
 
 
@@ -530,7 +530,7 @@ async def test_generate_segment_config_names_ambiguous_region_from_both_stems(fa
     with pytest.warns(RuntimeWarning, match="ambiguous"):
         lines = await install._generate_segment_config("t0")
 
-    assert any("t0_string0_foo_to_bar" in line for line in lines)
+    assert any("t0_s0_foo_to_bar" in line for line in lines)
 
 
 async def test_generate_installation_config_returns_dict_of_lines_per_controller(
@@ -544,10 +544,10 @@ async def test_generate_installation_config_returns_dict_of_lines_per_controller
 
     assert set(per_ctrl.keys()) == {"c0", "c1"}
     assert per_ctrl["c0"] == [
-        '("c0_string0_unnamed", Segment(id=0, start=0, stop=260, rev=False, mi=False))',
+        '("c0_s0_unnamed", Segment(id=0, start=0, stop=260, rev=False, mi=False))',
     ]
     assert per_ctrl["c1"] == [
-        '("c1_string0_unnamed", Segment(id=0, start=0, stop=260, rev=False, mi=False))',
+        '("c1_s0_unnamed", Segment(id=0, start=0, stop=260, rev=False, mi=False))',
     ]
 
 
@@ -567,7 +567,7 @@ async def test_print_segment_config_prints_and_returns_the_same_text(
 
     expected = (
         "named_segments = [\n"
-        '    ("t0_string0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False)),\n'
+        '    ("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False)),\n'
         "]"
     )
     assert result == expected
@@ -588,8 +588,8 @@ async def test_print_installation_config_prints_and_returns_full_cfg_dict(
     assert f'"ip": "{FAKE_INSTALL["c0"]["ip"]}"' in result
     assert '"c1": {' in result
     assert f'"ip": "{FAKE_INSTALL["c1"]["ip"]}"' in result
-    assert "c0_string0_unnamed" in result
-    assert "c1_string0_unnamed" in result
+    assert "c0_s0_unnamed" in result
+    assert "c1_s0_unnamed" in result
     assert capsys.readouterr().out.strip() == result
 
 
@@ -877,3 +877,422 @@ async def test_bisect_boundary_blacks_out_previous_midpoint_before_lighting_next
     await install.bisect_boundary("c0", seg_id=0, start=0, stop=50, ask=_oracle_ask(23))
 
     _assert_black_between_each_light(calls)
+
+
+# --- _generate_basic_layout_records()/print_basic_layouts()/set_layout() ---
+#
+# Shared fixture: one controller, one 130px bus, boundary-marked the same
+# way as the real tree install -- regions t0_s0_trunk (0,40),
+# t0_s0_mid_branch (40,80), t0_s0_upper_branch (80,130), all
+# pixel-adjacent. The device starts with whatever make_json_blob's default
+# n_seg=1 segment is (one full-width segment, id=0, start=0, stop=130)
+# since no "named_segments" is passed at create() time.
+
+async def _tree_install(fake_wled, tmp_path, ip="10.0.3.50", maxseg: int | None = 32):
+    fake_wled._blobs[ip] = make_json_blob(
+        ip, n_seg=1, seg_len=130, buses=[{"pin": [16], "start": 0, "len": 130}], maxseg=maxseg
+    )
+    install = await Installation.create(
+        {"t0": {"ip": ip}}, boundary_store_path=tmp_path / "boundaries.json"
+    )
+    await install.mark_bus_bounds("t0")
+    await install.mark_boundary("t0", "trunk_end", 39)
+    await install.mark_boundary("t0", "mid_branch_start", 40)
+    await install.mark_boundary("t0", "mid_branch_end", 79)
+    await install.mark_boundary("t0", "upper_branch_start", 80)
+    return install
+
+
+async def test_generate_basic_layout_records_single_bus_all_five_patterns(fake_wled, tmp_path):
+    install = await _tree_install(fake_wled, tmp_path)
+
+    layouts = await install._generate_basic_layout_records("t0", overlay_bm=3)
+
+    assert layouts["string"] == [
+        ("t0_s0_string", 0, 0, 130, None),
+    ]
+    assert layouts["boundary"] == [
+        ("t0_s0_trunk", 0, 0, 40, None),
+        ("t0_s0_mid_branch", 1, 40, 80, None),
+        ("t0_s0_upper_branch", 2, 80, 130, None),
+    ]
+    assert layouts["string_overlay"] == [
+        ("t0_s0_string", 0, 0, 130, None),
+        ("t0_s0_overlay", 1, 0, 130, 3),
+    ]
+    assert layouts["boundary_string_overlay"] == [
+        ("t0_s0_trunk", 0, 0, 40, None),
+        ("t0_s0_mid_branch", 1, 40, 80, None),
+        ("t0_s0_upper_branch", 2, 80, 130, None),
+        ("t0_s0_overlay", 3, 0, 130, 3),
+    ]
+    assert layouts["boundary_overlay"] == [
+        ("t0_s0_trunk", 0, 0, 40, None),
+        ("t0_s0_trunk_overlay", 1, 0, 40, 3),
+        ("t0_s0_mid_branch", 2, 40, 80, None),
+        ("t0_s0_mid_branch_overlay", 3, 40, 80, 3),
+        ("t0_s0_upper_branch", 4, 80, 130, None),
+        ("t0_s0_upper_branch_overlay", 5, 80, 130, 3),
+    ]
+
+
+async def test_generate_basic_layout_records_unmarked_bus_string_and_boundary_both_whole(
+    fake_wled, tmp_path
+):
+    ip = "10.0.3.60"
+    fake_wled._blobs[ip] = make_json_blob(
+        ip, n_seg=1, seg_len=50, buses=[{"pin": [7], "start": 0, "len": 50}]
+    )
+    install = await Installation.create({"t0": {"ip": ip}}, boundary_store_path=tmp_path / "b.json")
+    await install.mark_bus_bounds("t0")  # no interior landmarks marked
+
+    layouts = await install._generate_basic_layout_records("t0", overlay_bm=1)
+
+    assert layouts["string"] == [("t0_s0_string", 0, 0, 50, None)]
+    assert layouts["boundary"] == [("t0_s0_unnamed", 0, 0, 50, None)]
+
+
+async def test_print_basic_layouts_prints_and_returns_named_segments_dict(
+    fake_wled, tmp_path, capsys
+):
+    ip = "10.0.3.61"
+    fake_wled._blobs[ip] = make_json_blob(
+        ip, n_seg=1, seg_len=50, buses=[{"pin": [4], "start": 0, "len": 50}]
+    )
+    install = await Installation.create({"t0": {"ip": ip}}, boundary_store_path=tmp_path / "b.json")
+    await install.mark_bus_bounds("t0")
+
+    result = await install.print_basic_layouts("t0", overlay_bm=2)
+
+    assert result.startswith("named_segments = {")
+    for key in ("string", "boundary", "string_overlay", "boundary_string_overlay", "boundary_overlay"):
+        assert f'"{key}":' in result
+    assert "bm=2" in result
+    assert capsys.readouterr().out.strip() == result
+
+
+async def test_print_installation_basic_layouts_covers_every_controller(fake_wled, tmp_path):
+    install = await Installation.create(FAKE_INSTALL, boundary_store_path=tmp_path / "b.json")
+    await install.mark_bus_bounds("c0")
+    await install.mark_bus_bounds("c1")
+
+    result = await install.print_installation_basic_layouts(overlay_bm=1)
+
+    assert '"c0": {' in result
+    assert '"c1": {' in result
+    assert result.count('"named_segments": {') == 2
+
+
+async def test_create_with_dict_named_segments_registers_layouts_without_applying(fake_wled):
+    ip = "10.0.3.70"
+    layout_a = [("whole", Segment(id=0, start=0, stop=260, rev=False, mi=False))]
+    layout_b = [
+        ("half_a", Segment(id=0, start=0, stop=130, rev=False, mi=False)),
+        ("half_b", Segment(id=1, start=130, stop=260, rev=False, mi=False)),
+    ]
+    conf = {
+        "t0": {"ip": ip, "named_segments": {"layout_a": layout_a, "layout_b": layout_b}}
+    }
+
+    install = await Installation.create(conf)
+
+    assert install.layouts["t0"]["layout_a"] == layout_a
+    assert install.layouts["t0"]["layout_b"] == layout_b
+    device = install._ctrl["t0"]
+    # not auto-applied -- device keeps whatever segments it started with
+    assert device.named_seg_index == {}
+    assert [s.id for s in device.state.seg] == [0, 1]  # default fake blob's 2 segments
+
+
+# --- set_layout(): local staging only, no I/O until sync() -----------------
+#
+# 2026-08-21 (round 2): set_layout() used to be async, fetching live state
+# and diffing against it before pushing immediately -- which meant it
+# couldn't chain the way .seg()/.state()/.bri() do (an un-awaited async
+# call is a coroutine object, not an Installation). It's now a plain
+# synchronous call that only stages local state; the push happens once, at
+# the next sync(), which also merges in an explicit delete for every id
+# above the layout's own count up to maxseg -- see set_layout()'s and
+# Device.stage_layout()'s docstrings for why that's safe without ever
+# reading live state.
+
+async def test_set_layout_is_synchronous_and_stages_without_pushing(fake_wled, tmp_path):
+    install = await _tree_install(fake_wled, tmp_path)
+    device = install._ctrl["t0"]
+    post_calls = []
+    original_post_state = device.post_state
+
+    async def spy_post_state(data=None):
+        post_calls.append(data)
+        return await original_post_state(data=data)
+
+    device.post_state = spy_post_state
+    install.layouts["t0"] = {
+        "tree_lower": [
+            ("tree_lower", Segment(id=0, start=0, stop=80, rev=False, mi=False)),
+        ]
+    }
+
+    result = install.set_layout("tree_lower")  # no await -- returns Installation directly
+
+    assert result is install
+    assert post_calls == []  # nothing pushed yet
+    # staged locally already, though -- geometry, naming, and seg_idx are
+    # all updated immediately, before anything is sent.
+    assert device.state._seg_map[0].start == 0
+    assert device.state._seg_map[0].stop == 80
+    assert device.named_seg_index == {"tree_lower": 0}
+    assert install.seg_idx["tree_lower"] == {"cidx": 0, "sidx": 0}
+
+
+async def test_set_layout_chains_with_state_and_seg_in_a_single_push(fake_wled, tmp_path):
+    install = await _tree_install(fake_wled, tmp_path)
+    layouts = await install._generate_basic_layout_records("t0", overlay_bm=3)
+    install.layouts["t0"] = {
+        "string": [
+            (name, Segment(id=sid, start=start, stop=stop, rev=False, mi=False, bm=bm))
+            for name, sid, start, stop, bm in layouts["string"]
+        ]
+    }
+    device = install._ctrl["t0"]
+    post_calls = []
+    original_post_state = device.post_state
+
+    async def spy_post_state(data=None):
+        post_calls.append(data)
+        return await original_post_state(data=data)
+
+    device.post_state = spy_post_state
+
+    # exactly the pattern that used to raise AttributeError ("'coroutine'
+    # object has no attribute 'state'") when set_layout() was still async.
+    await install.set_layout("string").state(ps=21).seg(seg_kwd="string", fx=7).sync()
+
+    assert len(post_calls) == 1  # layout + appearance + state, one round trip
+    assert device.state.ps == 21
+    assert device.state._seg_map[0].fx == 7
+    assert (device.state._seg_map[0].start, device.state._seg_map[0].stop) == (0, 130)
+
+
+async def test_set_layout_deletes_segments_outside_target_range(fake_wled, tmp_path):
+    install = await _tree_install(fake_wled, tmp_path)
+    device = install._ctrl["t0"]
+    # give the device a second, pre-existing segment (id=1) that the
+    # target layout below doesn't mention at all.
+    await device.post_state({"seg": [{"id": 1, "start": 0, "stop": 10}]})
+    assert 1 in device.state._seg_map
+
+    install.layouts["t0"] = {
+        "tree_lower": [
+            ("tree_lower", Segment(id=0, start=0, stop=80, rev=False, mi=False)),
+        ]
+    }
+
+    install.set_layout("tree_lower")
+    await install.sync()
+
+    assert set(device.state._seg_map.keys()) == {0}
+
+
+async def test_set_layout_never_fetches_live_state(fake_wled, tmp_path):
+    install = await _tree_install(fake_wled, tmp_path)
+    device = install._ctrl["t0"]
+    # an out-of-band segment this Installation's local model never learned
+    # about -- the old live-diff design needed a fetch specifically to
+    # notice this; the new design doesn't fetch at all, and still removes
+    # it correctly, since it's covered by the always-deleted range above
+    # the target layout's own segment count.
+    fake_wled._blobs[device.ip]["state"]["seg"].append(
+        {"id": 5, "start": 0, "stop": 5, "len": 5}
+    )
+    assert 5 not in device.state._seg_map  # not reflected locally
+
+    status_update_calls = []
+    original_status_update = device.status_update
+
+    async def spy_status_update():
+        status_update_calls.append(True)
+        return await original_status_update()
+
+    device.status_update = spy_status_update
+
+    install.layouts["t0"] = {
+        "tree_lower": [
+            ("tree_lower", Segment(id=0, start=0, stop=80, rev=False, mi=False)),
+        ]
+    }
+    install.set_layout("tree_lower")
+    await install.sync()
+
+    assert status_update_calls == []  # never fetched live state
+    assert set(device.state._seg_map.keys()) == {0}
+
+
+async def test_set_layout_updates_named_seg_index_and_seg_idx_before_sync(fake_wled, tmp_path):
+    install = await _tree_install(fake_wled, tmp_path)
+    install.layouts["t0"] = {
+        "tree_lower": [
+            ("tree_lower", Segment(id=0, start=0, stop=80, rev=False, mi=False)),
+        ]
+    }
+
+    install.set_layout("tree_lower")  # no await -- staged, not yet pushed
+
+    device = install._ctrl["t0"]
+    assert device.named_seg_index == {"tree_lower": 0}
+    assert install.seg_idx["tree_lower"] == {"cidx": 0, "sidx": 0}
+    assert device.n_seg == 1
+
+
+async def test_set_layout_skips_controllers_without_that_layout(fake_wled, tmp_path):
+    ip0 = "10.0.3.80"
+    ip1 = "10.0.3.81"
+    fake_wled._blobs[ip0] = make_json_blob(
+        ip0, n_seg=1, seg_len=130, buses=[{"pin": [16], "start": 0, "len": 130}]
+    )
+    fake_wled._blobs[ip1] = make_json_blob(
+        ip1, n_seg=1, seg_len=130, buses=[{"pin": [16], "start": 0, "len": 130}]
+    )
+    install = await Installation.create(
+        {"t0": {"ip": ip0}, "t1": {"ip": ip1}},
+        boundary_store_path=tmp_path / "boundaries.json",
+    )
+    install.layouts["t0"] = {
+        "t0_only": [("whole_bus", Segment(id=0, start=0, stop=130, rev=False, mi=False))]
+    }
+    t1_seg_before = list(install._ctrl["t1"].state.seg)
+
+    install.set_layout("t0_only")  # "t1" never had this layout registered
+
+    assert install._ctrl["t1"].state.seg == t1_seg_before
+
+
+async def test_set_layout_raises_when_layout_exceeds_maxseg(fake_wled, tmp_path):
+    install = await _tree_install(fake_wled, tmp_path, maxseg=1)
+    install.layouts["t0"] = {
+        "full_tree_with_star": [
+            ("tree_base", Segment(id=0, start=0, stop=130, rev=False, mi=False)),
+            ("star_accent", Segment(id=1, start=80, stop=130, rev=False, mi=False, bm=3)),
+        ]
+    }
+
+    with pytest.raises(ValueError, match="maxseg"):
+        install.set_layout("full_tree_with_star")
+
+
+async def test_set_layout_raises_when_maxseg_unknown_and_no_override(fake_wled, tmp_path):
+    install = await _tree_install(fake_wled, tmp_path, maxseg=None)
+    install.layouts["t0"] = {
+        "tree_lower": [("tree_lower", Segment(id=0, start=0, stop=80, rev=False, mi=False))]
+    }
+
+    with pytest.raises(ValueError, match="maxseg"):
+        install.set_layout("tree_lower")
+
+
+async def test_set_layout_uses_maxseg_override_when_firmware_lacks_it(fake_wled, tmp_path):
+    ip = "10.0.3.90"
+    fake_wled._blobs[ip] = make_json_blob(
+        ip, n_seg=1, seg_len=130, buses=[{"pin": [16], "start": 0, "len": 130}], maxseg=None
+    )
+    install = await Installation.create(
+        {"t0": {"ip": ip, "maxseg": 5}}, boundary_store_path=tmp_path / "boundaries.json"
+    )
+    await install.mark_bus_bounds("t0")
+    assert install._ctrl["t0"].maxseg is None
+    assert install._ctrl["t0"].maxseg_override == 5
+
+    install.layouts["t0"] = {
+        "whole_bus": [("whole_bus", Segment(id=0, start=0, stop=130, rev=False, mi=False))]
+    }
+
+    install.set_layout("whole_bus")  # doesn't raise -- override covers it
+
+    assert install._ctrl["t0"].named_seg_index == {"whole_bus": 0}
+
+
+async def test_set_layout_history_entry_captures_true_prior_segments_not_staged_target(
+    fake_wled, tmp_path
+):
+    # set_layout() stages the TARGET geometry onto device.state.seg before
+    # anything is pushed -- if the state_history entry sync() records right
+    # before posting captured that staged target instead of what was
+    # actually live beforehand, revert() would diff the post-push state
+    # against itself and silently do nothing.
+    install = await _tree_install(fake_wled, tmp_path)
+    device = install._ctrl["t0"]
+    prior_start_stop = (device.state.seg[0].start, device.state.seg[0].stop)
+
+    install.layouts["t0"] = {
+        "tree_lower": [
+            ("tree_lower", Segment(id=0, start=0, stop=80, rev=False, mi=False)),
+        ]
+    }
+    install.set_layout("tree_lower")
+    await install.sync()
+
+    prior_entry = device.state_history[0]
+    prior_seg = {s["id"]: s for s in prior_entry["seg"]}
+    assert (prior_seg[0]["start"], prior_seg[0]["stop"]) == prior_start_stop
+
+
+async def test_set_layout_rolls_back_local_state_on_sync_failure(fake_wled, tmp_path):
+    install = await _tree_install(fake_wled, tmp_path)
+    device = install._ctrl["t0"]
+    original_named_seg_index = dict(device.named_seg_index)
+    original_seg_ids = sorted(s.id for s in device.state.seg)
+    original_n_seg = device.n_seg
+
+    install.layouts["t0"] = {
+        "tree_lower": [
+            ("tree_lower", Segment(id=0, start=0, stop=80, rev=False, mi=False)),
+        ]
+    }
+    install.set_layout("tree_lower")
+    assert device.named_seg_index == {"tree_lower": 0}  # staged optimistically
+    assert install.seg_idx["tree_lower"] == {"cidx": 0, "sidx": 0}
+
+    fake_wled._blobs[device.ip]["_fail_with"] = {
+        "/json/state": RuntimeError("simulated device failure")
+    }
+
+    with pytest.raises(RuntimeError):
+        await install.sync()
+
+    # rolled all the way back -- the failed switch never happened, as far
+    # as the local model is concerned.
+    assert device.named_seg_index == original_named_seg_index
+    assert sorted(s.id for s in device.state.seg) == original_seg_ids
+    assert device.n_seg == original_n_seg
+    assert install.seg_idx.get("tree_lower") is None
+
+
+async def test_boundary_overlay_seg_kwd_collision_is_expected(fake_wled, tmp_path):
+    # Documented, accepted tradeoff (2026-08-21): a bare seg_kwd query for
+    # a region's name also matches that region's own overlay segment,
+    # since matching is plain substring and the overlay's name necessarily
+    # contains the region's name. Tagging (roadmap item 5) will let this
+    # be disambiguated precisely later; for now, this pins the behavior
+    # down so it doesn't silently change. Doesn't need sync() -- seg_idx
+    # is already staged by set_layout() alone.
+    install = await _tree_install(fake_wled, tmp_path)
+    records = await install._generate_basic_layout_records("t0", overlay_bm=3)
+    install.layouts["t0"] = {
+        "boundary_overlay": [
+            (name, Segment(id=sid, start=start, stop=stop, rev=False, mi=False, bm=bm))
+            for name, sid, start, stop, bm in records["boundary_overlay"]
+        ]
+    }
+
+    install.set_layout("boundary_overlay")
+
+    matched = install._resolve_by_kwd("trunk")
+    device = install._ctrl["t0"]
+    cidx = install.ctrl.index(device)
+    matched_names = {
+        name
+        for name, idx in install.seg_idx.items()
+        if idx["cidx"] == cidx and idx["sidx"] in matched[cidx]
+    }
+    assert matched_names == {"t0_s0_trunk", "t0_s0_trunk_overlay"}
+

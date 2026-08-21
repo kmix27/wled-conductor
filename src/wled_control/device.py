@@ -31,7 +31,7 @@ import numpy as np
 from wled import WLED
 
 from wled_control.colors import Color
-from wled_control.models import Bus, State
+from wled_control.models import Bus, Segment, State
 from wled_control.parse_effect_metadata import parse_effects
 from wled_control._async import _fetch_concurrent
 
@@ -53,6 +53,14 @@ class Device:
         self.state_uri = "/json/state"
         self.named_seg_index: dict[str, int] = {}
         self.uniform_len_segs = False
+        self.maxseg_override: Optional[int] = None
+        # set by stage_layout() (Installation.set_layout()) when a layout
+        # switch is queued but not yet pushed -- see stage_layout()/
+        # update() below. _pre_layout_snapshot is what update() rolls
+        # back to if the push that would apply the staged layout fails.
+        self._pending_prune_from: Optional[int] = None
+        self._pending_prune_maxseg: Optional[int] = None
+        self._pre_layout_snapshot: Optional[dict] = None
         self.fxdata = kwargs['_fxdata']
         self._effects_metadata = parse_effects(self.effects, kwargs.get("_fxdata") or [])
         self._raw_presets = kwargs['_presets']
@@ -62,8 +70,28 @@ class Device:
 
     def __repr__(self) -> str:
         return f"Device @{self.ip}"
-        
-        
+
+    @property
+    def maxseg(self) -> Optional[int]:
+        """This controller's segment-count cap (``info.leds.maxseg``), if
+        the connected firmware's ``/json`` response exposes it -- ``None``
+        otherwise.
+
+        Confirmed real (kno.wled.ge's JSON API docs) but NOT reliably
+        present on every firmware version -- unlike the rest of what this
+        package reads off ``/json``, this field was found missing while
+        investigating ``Installation.apply_layout()``'s segment-count
+        validation, requiring a read of WLED's ``FX.h``
+        (``MAX_NUM_SEGMENTS``: 16 on ESP8266, 32 on ESP32-S2/plain ESP32
+        without PSRAM, 64 on ESP32 with PSRAM) to pin down by hand for
+        hardware where it's absent. ``Installation.set_layout()`` falls
+        back to ``maxseg_override`` when this is ``None`` -- set that
+        explicitly (e.g. via the CFG dict's ``"maxseg"`` key) for a
+        controller whose firmware doesn't populate this field.
+        """
+        return ((self.info or {}).get("leds") or {}).get("maxseg")
+
+
 
     @classmethod
     async def create(cls, ip, **kwargs) -> "Device":
@@ -80,7 +108,20 @@ class Device:
         )
 
     def _update_state_history(self):
-        self.state_history = [self.state.todict()] + self.state_history
+        if self._pre_layout_snapshot is not None:
+            # stage_layout() already replaced self.state.seg with the
+            # not-yet-pushed TARGET geometry, optimistically, before any
+            # network call -- so self.state.todict() at this point would
+            # capture the wrong "before" snapshot (the state we're about
+            # to move TO, not the one we're moving FROM). revert() would
+            # then diff the live post-push state against this same
+            # snapshot and see no difference to undo. Use the segments as
+            # they actually were, captured by stage_layout(), instead.
+            snapshot = self.state.todict()
+            snapshot["seg"] = [s.todict() for s in self._pre_layout_snapshot["seg"]]
+            self.state_history = [snapshot] + self.state_history
+        else:
+            self.state_history = [self.state.todict()] + self.state_history
 
     async def post(self, uri, data=None):
         handler = WLED(self.ip)
@@ -232,6 +273,81 @@ class Device:
         self.state.update(dict(**kwargs))
         return self
 
+    def stage_layout(self, entries: list[tuple[str, Segment]], maxseg: int) -> None:
+        """Locally stage ``entries`` (one layout's resolved ``(name,
+        Segment)`` list, in id order) as this device's pending segment
+        geometry -- no network I/O. Called by ``Installation.
+        set_layout()``.
+
+        Replaces ``self.state.seg``/``self.state._seg_map`` with fresh
+        ``Segment`` objects for the target layout's ids, each freshly
+        marked dirty (via ``Segment.update()``) so ``tocommand()``
+        includes its full geometry (``start``/``stop``/``rev``/``mi``,
+        ``bm`` if the layout sets one, and ``n`` for parity with the WLED
+        UI) the next time ``update()`` runs -- regardless of whether
+        those values happen to already match what's live, since nothing
+        here reads live state. Updates ``named_seg_index``/``n_seg``
+        immediately, so a ``seg(seg_kwd=...)`` call chained right after
+        (before ``update()``/``sync()`` ever runs) resolves against the
+        NEW layout right away.
+
+        Remembers ``len(entries)``/``maxseg`` (not the current live
+        segment count -- unknown here, and unneeded) so ``update()`` can
+        append an explicit delete for every id from ``len(entries)`` up
+        to ``maxseg``, guaranteeing full ownership of the segment array
+        without a live fetch -- see ``Installation.set_layout()``'s
+        docstring for why deleting ids that may not actually exist is
+        safe.
+
+        Captures a snapshot of the current segments/``named_seg_index``/
+        ``n_seg`` first, so ``update()`` can roll everything back to
+        exactly this if the push that finally applies this layout fails
+        partway. A second ``stage_layout()`` call before the first is
+        ever pushed re-snapshots from the (still-pending, unsent) first
+        call's staged state, not the original live one -- rollback after
+        a failed push only ever undoes the most recent ``stage_layout()``
+        call, not every one since the last successful ``sync()``.
+
+        Any segment-appearance field already queued (via
+        ``set_seg_kwargs``) against the OLD ids and not yet pushed is
+        discarded here, since those ids may not exist in the new layout
+        -- chain appearance calls AFTER ``set_layout()``, not before.
+
+        Known gap: doesn't reset ``bm`` on a target id that previously
+        held one but shouldn't in the new layout (e.g. switching an
+        overlay id back to a plain segment) -- WLED's "no blend" default
+        value isn't confirmed here, so nothing is sent for ``bm`` rather
+        than guessing one. Pre-existing in the live-diff design this
+        replaced, not new here.
+        """
+        self._pre_layout_snapshot = {
+            "seg": self.state.seg,
+            "seg_map": dict(self.state._seg_map),
+            "named_seg_index": dict(self.named_seg_index),
+            "n_seg": self.n_seg,
+        }
+        new_segs = []
+        for name, seg in entries:
+            staged = Segment(id=seg.id)
+            fields = {
+                "start": seg.start,
+                "stop": seg.stop,
+                "rev": seg.rev,
+                "mi": seg.mi,
+                "n": name,
+            }
+            if seg.bm is not None:
+                fields["bm"] = seg.bm
+            staged.update(fields)
+            new_segs.append(staged)
+        self.state.seg = new_segs
+        self.state._seg_map = {s.id: s for s in new_segs}
+        self.state._updated.add("seg")
+        self.named_seg_index = {name: seg.id for name, seg in entries}
+        self.n_seg = len(entries)
+        self._pending_prune_from = len(entries)
+        self._pending_prune_maxseg = maxseg
+
     async def update(self, record_history: bool = True) -> "Device":
         """Push the currently pending diff to the device.
 
@@ -239,15 +355,50 @@ class Device:
         callers that manage their own restore point instead (see
         ``snapshot()``/``restore()`` below), so their intermediate calls
         don't land on the undo stack ``revert()`` walks.
+
+        If a layout is staged and not yet pushed (``stage_layout()``, via
+        ``Installation.set_layout()``), this also appends an explicit
+        delete (``stop=0``) for every segment id from the staged layout's
+        own count up to its ``maxseg`` -- this is what gives
+        ``set_layout()`` full ownership of the segment array without
+        ever reading live state first; see its docstring for why
+        deleting ids that may not actually be live is safe. If the push
+        itself fails, everything ``stage_layout()`` optimistically
+        changed locally (segments, ``named_seg_index``, ``n_seg``) rolls
+        back to exactly what it was immediately before that
+        ``stage_layout()`` call, so a failed switch never leaves the
+        local model claiming a layout that was never actually applied.
         """
         command = self.state.tocommand()
+        if self._pending_prune_from is not None:
+            prune_cmds = [
+                {"id": i, "stop": 0}
+                for i in range(self._pending_prune_from, self._pending_prune_maxseg)
+            ]
+            if prune_cmds:
+                command["seg"] = command.get("seg", []) + prune_cmds
         has_deferred_apply = any(k in ("ps", "pl") for k in command)
         if record_history:
             # capture state as it was *before* this command -- this doesn't
             # depend on the upcoming response at all, so it's unaffected by
             # whether that response will be stale.
             self._update_state_history()
-        await self.post_state(data=command)
+        try:
+            await self.post_state(data=command)
+        except Exception:
+            if self._pre_layout_snapshot is not None:
+                snap = self._pre_layout_snapshot
+                self.state.seg = snap["seg"]
+                self.state._seg_map = snap["seg_map"]
+                self.named_seg_index = snap["named_seg_index"]
+                self.n_seg = snap["n_seg"]
+                self._pending_prune_from = None
+                self._pending_prune_maxseg = None
+                self._pre_layout_snapshot = None
+            raise
+        self._pending_prune_from = None
+        self._pending_prune_maxseg = None
+        self._pre_layout_snapshot = None
         if has_deferred_apply:
             # WLED applies ps/pl asynchronously -- the response we just got
             # reflects state from *before* the preset/playlist actually

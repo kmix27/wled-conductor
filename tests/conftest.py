@@ -25,6 +25,7 @@ def make_json_blob(
     state_extra: dict | None = None,
     seg_extra: dict | None = None,
     buses: list[dict] | None = None,
+    maxseg: int | None = 32,
 ) -> dict:
     """Build a minimal but realistic /json response shape for a fake device.
 
@@ -94,13 +95,21 @@ def make_json_blob(
                 "skip": 0,
             }
         ]
+    leds = {"count": n_seg * seg_len}
+    if maxseg is not None:
+        # info.leds.maxseg -- real but not reliably present on every
+        # firmware version (see Device.maxseg's docstring); pass
+        # maxseg=None to simulate a controller whose firmware doesn't
+        # populate it, exercising Installation._maxseg_for()'s override/
+        # raise fallback tiers.
+        leds["maxseg"] = maxseg
     return {
         "state": state,
         "info": {
             "ip": ip,
             "name": f"wled-{ip}",
             "mac": _fake_mac(ip),
-            "leds": {"count": n_seg * seg_len},
+            "leds": leds,
         },
         "effects": ["Solid", "Blink", "Breathe"],
         "palettes": ["Default", "Random Cycle", "Primary"],
@@ -205,7 +214,18 @@ class FakeWLEDClient:
                 if sid in by_id:
                     by_id[sid].update(patch)
                 else:
-                    state["seg"].append(patch)
+                    by_id[sid] = dict(patch)
+            # Real WLED deletes a segment when stop <= start (0 is the
+            # documented, recommended way to request a delete -- kno.wled.ge's
+            # JSON API) rather than leaving a degenerate stub behind. Mirror
+            # that here so tests can exercise Installation.apply_layout()'s
+            # actual deletion behavior, not a fake-client-only leftover.
+            def _is_deleted(seg: dict) -> bool:
+                start = seg.get("start", 0) or 0
+                stop = seg.get("stop")
+                return stop is not None and stop <= start
+
+            state["seg"] = [s for s in by_id.values() if not _is_deleted(s)]
             state["seg"].sort(key=lambda s: s["id"])
 
     async def close(self):
