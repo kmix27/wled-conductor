@@ -63,6 +63,13 @@ await my_installation.revert(steps=1)
 # call (see its docstring), so a layout switch and an appearance update can
 # be built up and pushed together as one command per controller:
 await my_installation.set_layout("string").state(ps=21).sync()
+
+# set_layout()'s optional ctrl_name restricts a switch to one controller --
+# for an asymmetric Installation where different controllers want different
+# layouts applied in the same chain:
+await my_installation.set_layout("layout_a", "device_1") \
+    .set_layout("layout_b", "device_2") \
+    .sync()
 ```
 """
 
@@ -161,7 +168,14 @@ class Installation:
         apply anything at create time; the controller keeps whatever
         segments are already live on it until ``set_layout()`` is called
         explicitly. Every layout in the dict is registered on
-        ``self.layouts[ctr_name]`` either way.
+        ``self.layouts[ctr_name]``, EXCEPT one whose segment count exceeds
+        that controller's ``maxseg`` (live field, or this conf's
+        ``"maxseg"`` override) -- that layout is dropped with a
+        ``RuntimeWarning`` instead, since it could never actually be
+        applied (see ``_drop_oversized_layouts()``); the CFG can still
+        name it (e.g. a config shared across controllers with different
+        capacities), it just won't be selectable via ``set_layout()`` on
+        this particular controller.
         """
         async def _create_one(ctr_name, conf):
             named_segments = conf.get("named_segments")
@@ -203,7 +217,18 @@ class Installation:
         inst = cls(ctrl=ctrl, boundary_store_path=boundary_store_path)
         inst.failed = failed
         for ctr_name, lc in layouts_conf_by_ctrl.items():
-            inst.layouts[ctr_name] = {name: list(entries) for name, entries in lc.items()}
+            layouts_by_name = {name: list(entries) for name, entries in lc.items()}
+            # A layout that can't physically fit this controller's maxseg
+            # is dropped here (warned, not silently), same filter
+            # print_basic_layouts()/print_installation_basic_layouts()
+            # apply before printing -- so a stale/hand-edited CFG that
+            # still names an oversized layout doesn't register it as
+            # available (and therefore selectable via set_layout()) only
+            # to fail validation later when someone actually tries to
+            # apply it.
+            inst.layouts[ctr_name] = inst._drop_oversized_layouts(
+                ctrl[ctr_name], layouts_by_name
+            )
         return inst
 
     def _identity_for(self, ctr_name: str) -> DeviceIdentity:
@@ -766,20 +791,33 @@ class Installation:
         bus_start_label: str = "bus_start",
         bus_end_label: str = "bus_end",
     ) -> str:
-        """Print one controller's five mechanically-generated basic
-        layouts (see ``_generate_basic_layout_records()`` for what each
-        one means) as a pasteable ``named_segments = {...}`` dict, keyed
-        by layout name -- drop it straight into the CFG dict's
-        ``"named_segments"`` key in place of a flat list. Also returns the
-        printed text (see ``print_segment_config()`` for why).
+        """Print one controller's mechanically-generated basic layouts
+        (see ``_generate_basic_layout_records()`` for what each of the
+        five possible patterns means) as a pasteable ``named_segments =
+        {...}`` dict, keyed by layout name -- drop it straight into the
+        CFG dict's ``"named_segments"`` key in place of a flat list. Also
+        returns the printed text (see ``print_segment_config()`` for why).
 
         ``overlay_bm`` (WLED's per-segment blend mode) is required, not
         defaulted -- three of the five patterns need one, and guessing a
         number whose visual effect isn't confirmed on real hardware felt
         worse than making you pick.
+
+        Any pattern whose segment count exceeds this controller's
+        ``maxseg`` is dropped before printing (warned, not silent --
+        see ``_drop_oversized_layouts()``) -- there's no point emitting a
+        layout that could never actually be applied. A densely-fragmented
+        controller (e.g. 8 strings x 3 boundary regions each) commonly
+        loses ``boundary_overlay`` this way (48 segments > a typical
+        ESP32's 32-segment cap) while the other four patterns still fit.
+        If ``maxseg`` isn't knowable yet for this controller at all,
+        nothing is dropped -- see ``_drop_oversized_layouts()``.
         """
         records_by_layout = await self._generate_basic_layout_records(
             ctr_name, overlay_bm, bus_start_label, bus_end_label
+        )
+        records_by_layout = self._drop_oversized_layouts(
+            self._ctrl[ctr_name], records_by_layout
         )
         lines_by_layout = self._format_basic_layouts_config(records_by_layout)
         body_parts = []
@@ -789,7 +827,10 @@ class Installation:
                 body_parts.append(f'    "{layout_name}": [\n        {seg_body},\n    ],')
             else:
                 body_parts.append(f'    "{layout_name}": [],')
-        text = "named_segments = {\n" + "\n".join(body_parts) + "\n}"
+        text = (
+            "named_segments = {}" if not body_parts
+            else "named_segments = {\n" + "\n".join(body_parts) + "\n}"
+        )
         print(text)
         return text
 
@@ -800,10 +841,14 @@ class Installation:
         bus_start_label: str = "bus_start",
         bus_end_label: str = "bus_end",
     ) -> str:
-        """Print the full ``CFG`` dict of every controller's five basic
-        layouts -- see ``print_basic_layouts()`` for what each pattern
-        means and why ``overlay_bm`` is required. Unlike
-        ``print_installation_config()``, none of these layouts are
+        """Print the full ``CFG`` dict of every controller's basic
+        layouts -- see ``print_basic_layouts()`` for what each of the
+        five possible patterns means, why ``overlay_bm`` is required, and
+        why a controller-specific oversized pattern (e.g. ``boundary_
+        overlay`` on a densely-fragmented installation) may not appear
+        for every controller, or at all -- the maxseg filter is applied
+        independently per controller, same as ``print_basic_layouts()``.
+        Unlike ``print_installation_config()``, none of these layouts are
         auto-applied when this ``CFG`` is used to create an
         ``Installation`` -- call ``set_layout(name)`` explicitly to pick
         one live. Also returns the printed text.
@@ -814,6 +859,7 @@ class Installation:
             records_by_layout = await self._generate_basic_layout_records(
                 name, overlay_bm, bus_start_label, bus_end_label
             )
+            records_by_layout = self._drop_oversized_layouts(device, records_by_layout)
             lines_by_layout = self._format_basic_layouts_config(records_by_layout)
             lines.append(f'    "{name}": {{')
             lines.append(f'        "ip": "{device.ip}",')
@@ -855,12 +901,77 @@ class Installation:
             "of skipping the check."
         )
 
-    def set_layout(self, layout_name: str) -> "Installation":
-        """Stage a named layout as the pending segment geometry for every
-        controller it's registered on -- either declared in the CFG
-        dict's ``"named_segments"`` (as a ``{layout_name: [segments]}``
-        dict) at ``create()`` time, or one of ``print_basic_layouts()``'s
-        five generated patterns pasted into that same key.
+    def _drop_oversized_layouts(
+        self, device: Device, layouts_by_name: dict[str, list]
+    ) -> dict[str, list]:
+        """Drop every named layout in ``layouts_by_name`` whose segment
+        count exceeds ``device``'s ``maxseg`` -- a layout that can't
+        physically fit on the controller isn't useful to generate, print,
+        register, or apply, so this is the single filter both
+        ``print_basic_layouts()``/``print_installation_basic_layouts()``
+        (before printing a CFG) and ``create()`` (before registering a
+        supplied CFG's layouts) run their layouts through.
+
+        Warns once per dropped layout (``RuntimeWarning``, naming the
+        layout and the counts involved) rather than silently omitting it
+        -- a layout quietly missing from generated/registered output would
+        be a confusing thing to debug later.
+
+        Doesn't care what shape each layout's entries are (``(name,
+        seg_id, start, stop, bm)`` tuples from ``_generate_basic_layout_
+        records()``, or ``(name, Segment)`` pairs from a CFG's
+        ``named_segments`` dict) -- only ``len()`` matters here.
+
+        If ``device``'s maxseg isn't knowable at all yet (neither the
+        live firmware field nor an override -- see ``_maxseg_for()``),
+        filtering is skipped entirely and every layout is kept unchanged,
+        since there's nothing to validate against. This is intentionally
+        not an error: ``print_basic_layouts()`` may be called before a
+        CFG's ``"maxseg"`` override exists yet (that's often what it's
+        being used to help write), and ``create()`` performs this same
+        check again once a CFG's own override (or the live field) is
+        available, so an oversized layout doesn't slip through
+        permanently just because it couldn't be validated at print time.
+        """
+        try:
+            maxseg = self._maxseg_for(device)
+        except ValueError:
+            return layouts_by_name
+        kept = {}
+        for name, entries in layouts_by_name.items():
+            if len(entries) > maxseg:
+                warnings.warn(
+                    f"{device!r}: layout {name!r} needs {len(entries)} "
+                    f"segments, exceeding this controller's maxseg of "
+                    f"{maxseg} -- dropped.",
+                    RuntimeWarning,
+                )
+                continue
+            kept[name] = entries
+        return kept
+
+    def set_layout(self, layout_name: str, ctrl_name: Optional[str] = None) -> "Installation":
+        """Stage a named layout as the pending segment geometry -- either
+        declared in the CFG dict's ``"named_segments"`` (as a
+        ``{layout_name: [segments]}`` dict) at ``create()`` time, or one
+        of ``print_basic_layouts()``'s generated patterns pasted into that
+        same key.
+
+        ``ctrl_name=None`` (the default) applies ``layout_name`` on every
+        controller that has it registered, skipping any that don't --
+        unchanged from before ``ctrl_name`` existed. Pass an explicit
+        controller name to stage a layout switch on only that one
+        controller, leaving every other controller's current staged/live
+        geometry untouched -- needed for an asymmetric Installation, where
+        the same layout name isn't guaranteed to exist (or be wanted) on
+        every controller at once (e.g. one controller's ``boundary_
+        overlay`` pattern fits its ``maxseg`` while another's doesn't --
+        see ``_drop_oversized_layouts()``). Chain multiple calls, one per
+        controller, before a single trailing ``sync()``:
+
+            await installation.set_layout("layout_a", "device_1") \\
+                .set_layout("layout_b", "device_2") \\
+                .sync()
 
         A plain synchronous call -- like ``.seg()``/``.state()``/
         ``.bri()`` -- that only mutates local, in-memory state; no
@@ -902,14 +1013,21 @@ class Installation:
         layout's names immediately, before this returns -- not deferred
         to ``sync()`` -- so a ``seg_kwd`` call chained right after
         resolves against the NEW layout, even before anything is pushed.
-        Put ``set_layout()`` first in a chain: any segment-appearance
-        change already queued (unsynced) against the OLD layout's ids is
-        discarded when staging replaces them.
+        Put each controller's ``set_layout()`` call before any
+        appearance calls meant for its new layout: any segment-appearance
+        field already queued (unsynced) against the OLD layout's ids on
+        that controller is discarded when staging replaces them.
 
-        Validates the layout's segment count against the controller's
-        maxseg (``_maxseg_for()``) before staging anything, and raises
-        rather than truncating or letting WLED reject part of the
-        command.
+        Validates the layout's segment count against the target
+        controller's maxseg (``_maxseg_for()``) before staging anything,
+        and raises rather than truncating or letting WLED reject part of
+        the command. Also raises if ``ctrl_name`` doesn't name a
+        controller in this Installation (``KeyError``), or if it names a
+        real controller that doesn't have ``layout_name`` registered
+        (``ValueError`` -- unlike the default's silent skip, ``ctrl_name``
+        asked for THIS controller specifically, so silently doing nothing
+        would hide a typo or a config that never registered that layout
+        on that controller).
 
         If the eventual ``sync()`` push fails partway for a controller,
         that controller's local state -- segments, ``named_seg_index``,
@@ -917,13 +1035,37 @@ class Installation:
         back to exactly what it was before this call, so a failed switch
         never leaves the local model claiming a layout that was never
         actually applied. Each controller rolls back independently; a
-        failure on one doesn't affect others that already succeeded.
+        failure on one doesn't affect others that already succeeded --
+        including when they were staged via separate ``set_layout()``
+        calls with different ``ctrl_name``s in the same chain, e.g. the
+        two-controller example above: if ``device_2``'s push fails,
+        ``device_1``'s already-succeeded layout switch is unaffected, and
+        only ``device_2`` rolls back. See ``sync()``'s docstring for how
+        it waits for every controller's push to actually finish (success
+        or failure) before rebuilding ``self.seg_idx``, so a
+        still-in-flight controller's failure can't be missed.
         """
-        for ctr_name, layouts in self.layouts.items():
-            segments = layouts.get(layout_name)
+        if ctrl_name is not None:
+            if ctrl_name not in self._ctrl:
+                raise KeyError(
+                    f"{ctrl_name!r} is not a controller in this "
+                    f"Installation (have: {list(self._ctrl)})."
+                )
+            targets = [ctrl_name]
+        else:
+            targets = list(self.layouts)
+
+        for name in targets:
+            segments = self.layouts.get(name, {}).get(layout_name)
             if segments is None:
+                if ctrl_name is not None:
+                    raise ValueError(
+                        f"{ctrl_name!r} has no layout named "
+                        f"{layout_name!r} registered (available: "
+                        f"{list(self.layouts.get(ctrl_name, {}))})."
+                    )
                 continue
-            device = self._ctrl[ctr_name]
+            device = self._ctrl[name]
             maxseg = self._maxseg_for(device)
             if len(segments) > maxseg:
                 raise ValueError(
@@ -1124,23 +1266,68 @@ class Installation:
         Push every controller's pending diff to its device, concurrently.
         Generally the final call in a chain of updates, e.g.
         ``await installation.seg(fx=102, bri=255).pal(27).sync()`` or
-        ``await installation.set_layout("string").state(ps=21).sync()``.
+        ``await installation.set_layout("string").state(ps=21).sync()``,
+        including a chain that staged different layouts on different
+        controllers via multiple ``set_layout(name, ctrl_name)`` calls --
+        every controller's ``update()`` still runs in the same
+        concurrent batch either way.
 
         Not decorated with ``@gather_await`` like the other fan-out
-        methods below, since this needs a ``finally`` clause:
-        ``self.seg_idx`` is rebuilt from every controller's current
-        ``named_seg_index`` after the gather resolves, success or
-        failure -- ``set_layout()`` already updates ``seg_idx``
-        optimistically at stage time, but if a controller's push then
-        fails, ``Device.update()`` rolls its ``named_seg_index`` back
-        to pre-``set_layout()`` locally; this is what makes sure
-        ``self.seg_idx`` reflects that rollback too, rather than staying
-        stuck pointing at a layout that was never actually applied.
+        methods below, since this needs to rebuild ``self.seg_idx`` from
+        every controller's current ``named_seg_index`` after ALL of them
+        have actually finished (success or failure) -- ``set_layout()``
+        already updates ``seg_idx`` optimistically at stage time, but if
+        a controller's push then fails, ``Device.update()`` rolls its
+        ``named_seg_index`` back to pre-``set_layout()`` locally; this is
+        what makes sure ``self.seg_idx`` reflects that rollback too,
+        rather than staying stuck pointing at a layout that was never
+        actually applied.
+
+        Deliberately calls ``asyncio.gather(..., return_exceptions=True)``
+        rather than letting a controller's exception propagate straight
+        out of a bare ``gather()`` -- with the default
+        ``return_exceptions=False``, ``gather()`` raises as soon as the
+        FIRST controller's ``update()`` fails, WITHOUT waiting for the
+        others still in flight to finish. A plain ``try/finally`` around
+        that (this method's previous shape) would then run
+        ``_rebuild_seg_idx()`` immediately, which could read a
+        still-in-flight controller's ``named_seg_index`` *before* its own
+        ``update()`` had a chance to roll back from a failure of its
+        own -- a real race, not just a theoretical one, once a single
+        ``sync()`` call can cover multiple controllers each mid-rollback
+        independently (exactly the case a chained multi-controller
+        ``set_layout()`` call creates). Collecting every result first (each
+        controller's own ``update()`` has already completed its own
+        rollback internally by the time it appears in ``results``, success
+        or failure) and rebuilding ``seg_idx`` only after ALL of them are
+        done closes that race -- every controller's contribution to
+        ``self.seg_idx`` is guaranteed final, not a snapshot of one still
+        mid-flight.
+
+        If exactly one controller failed, that exception is re-raised
+        directly (unchanged behavior from before). If more than one
+        failed in the same ``sync()`` call, the first (in ``self.ctrl``
+        order) is re-raised and the rest are reported via
+        ``RuntimeWarning`` rather than silently dropped -- multiple
+        concurrent controller failures are rare enough, and raising a
+        single exception type keeps this method's return contract simple
+        for callers that just want to know sync() failed.
         """
-        try:
-            return await asyncio.gather(*(c.update() for c in self.ctrl))
-        finally:
-            self._rebuild_seg_idx()
+        results = await asyncio.gather(
+            *(c.update() for c in self.ctrl), return_exceptions=True
+        )
+        self._rebuild_seg_idx()
+        errors = [r for r in results if isinstance(r, BaseException)]
+        if errors:
+            if len(errors) > 1:
+                warnings.warn(
+                    f"sync(): {len(errors)} controllers failed; raising "
+                    f"the first ({type(errors[0]).__name__}) -- others: "
+                    + ", ".join(f"{type(e).__name__}: {e}" for e in errors[1:]),
+                    RuntimeWarning,
+                )
+            raise errors[0]
+        return results
 
     @gather_await
     async def revert(self, steps: int = 1):

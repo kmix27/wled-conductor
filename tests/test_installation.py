@@ -1296,3 +1296,271 @@ async def test_boundary_overlay_seg_kwd_collision_is_expected(fake_wled, tmp_pat
     }
     assert matched_names == {"t0_s0_trunk", "t0_s0_trunk_overlay"}
 
+
+# --- maxseg-aware layout filtering + set_layout(ctrl_name) ------------------
+#
+# 2026-08-21 (round 3): a generated/registered layout that can't physically
+# fit a controller's maxseg is useless -- print_basic_layouts()/
+# print_installation_basic_layouts() now drop an oversized pattern before
+# printing (warned, not silent), and create() applies the same filter to a
+# CFG's registered layouts, so an oversized layout never becomes selectable
+# via set_layout() in the first place. set_layout() also grew an optional
+# ctrl_name (default None preserves the original "every controller that has
+# this layout" behavior) so an asymmetric Installation -- where the same
+# layout name doesn't necessarily fit/exist on every controller -- can stage
+# a different layout per controller in one chain before a single sync().
+# That in turn means one sync() call can now cover multiple controllers each
+# independently staged/rolled-back, which is exactly what motivated fixing
+# sync()'s gather() race (see sync()'s docstring): a bare try/finally around
+# a default asyncio.gather() could rebuild seg_idx before every controller's
+# update() had actually finished rolling back or committing.
+
+async def _two_ctrl_install(fake_wled, tmp_path, maxseg0: int | None = 32, maxseg1: int | None = 32):
+    ip0, ip1 = "10.0.4.50", "10.0.4.51"
+    fake_wled._blobs[ip0] = make_json_blob(
+        ip0, n_seg=1, seg_len=130, buses=[{"pin": [16], "start": 0, "len": 130}], maxseg=maxseg0
+    )
+    fake_wled._blobs[ip1] = make_json_blob(
+        ip1, n_seg=1, seg_len=130, buses=[{"pin": [17], "start": 0, "len": 130}], maxseg=maxseg1
+    )
+    return await Installation.create(
+        {"t0": {"ip": ip0}, "t1": {"ip": ip1}},
+        boundary_store_path=tmp_path / "boundaries.json",
+    )
+
+
+async def _two_tree_install(fake_wled, tmp_path, maxseg0: int | None = 32, maxseg1: int | None = 32):
+    install = await _two_ctrl_install(fake_wled, tmp_path, maxseg0, maxseg1)
+    for ctr in ("t0", "t1"):
+        await install.mark_bus_bounds(ctr)
+        await install.mark_boundary(ctr, "trunk_end", 39)
+        await install.mark_boundary(ctr, "mid_branch_start", 40)
+        await install.mark_boundary(ctr, "mid_branch_end", 79)
+        await install.mark_boundary(ctr, "upper_branch_start", 80)
+    return install
+
+
+async def test_print_basic_layouts_drops_oversized_pattern_with_warning(fake_wled, tmp_path):
+    # The single-bus tree fixture's boundary_overlay pattern is 6 segments
+    # (see test_generate_basic_layout_records_single_bus_all_five_patterns);
+    # maxseg=5 is exactly one below that, so only boundary_overlay should be
+    # dropped -- every other (smaller) pattern still fits and stays.
+    install = await _tree_install(fake_wled, tmp_path, maxseg=5)
+
+    with pytest.warns(RuntimeWarning, match="boundary_overlay"):
+        result = await install.print_basic_layouts("t0", overlay_bm=3)
+
+    assert '"boundary_overlay":' not in result
+    for key in ("string", "boundary", "string_overlay", "boundary_string_overlay"):
+        assert f'"{key}":' in result
+
+
+async def test_print_basic_layouts_keeps_everything_when_maxseg_unknown(fake_wled, tmp_path):
+    # No maxseg override configured and the fake firmware doesn't expose
+    # info.leds.maxseg -- there's nothing to validate against, so nothing
+    # should be dropped (matches _drop_oversized_layouts()'s documented
+    # "skip filtering, keep everything" behavior when maxseg is unknowable).
+    install = await _tree_install(fake_wled, tmp_path, maxseg=None)
+
+    result = await install.print_basic_layouts("t0", overlay_bm=3)
+
+    for key in ("string", "boundary", "string_overlay", "boundary_string_overlay", "boundary_overlay"):
+        assert f'"{key}":' in result
+
+
+async def test_print_installation_basic_layouts_drops_oversized_pattern_per_controller(
+    fake_wled, tmp_path
+):
+    # t0's maxseg (5) is too small for boundary_overlay (6 segments); t1's
+    # (32) isn't -- the filter is applied independently per controller, so
+    # the same pattern should be dropped from one block and kept in the
+    # other within the same printed CFG.
+    install = await _two_tree_install(fake_wled, tmp_path, maxseg0=5, maxseg1=32)
+
+    with pytest.warns(RuntimeWarning, match="boundary_overlay"):
+        result = await install.print_installation_basic_layouts(overlay_bm=3)
+
+    t0_block, _, t1_block = result.partition('"t1": {')
+    assert '"boundary_overlay":' not in t0_block
+    assert '"boundary_overlay":' in t1_block
+
+
+async def test_create_drops_oversized_layout_from_cfg_with_warning(fake_wled):
+    ip = "10.0.3.170"
+    fake_wled._blobs[ip] = make_json_blob(ip, n_seg=1, seg_len=130, maxseg=5)
+    small_layout = [("small", Segment(id=0, start=0, stop=130, rev=False, mi=False))]
+    big_layout = [
+        (f"seg_{i}", Segment(id=i, start=i * 10, stop=(i + 1) * 10, rev=False, mi=False))
+        for i in range(6)
+    ]
+    conf = {
+        "t0": {"ip": ip, "named_segments": {"small": small_layout, "big": big_layout}}
+    }
+
+    with pytest.warns(RuntimeWarning, match="big"):
+        install = await Installation.create(conf)
+
+    assert install.layouts["t0"] == {"small": small_layout}
+    assert "big" not in install.layouts["t0"]
+
+    with pytest.raises(ValueError, match="no layout named"):
+        install.set_layout("big", "t0")
+
+
+async def test_set_layout_ctrl_name_restricts_to_one_controller(fake_wled, tmp_path):
+    install = await _two_ctrl_install(fake_wled, tmp_path)
+    install.layouts["t0"] = {
+        "lower": [("t0_lower", Segment(id=0, start=0, stop=80, rev=False, mi=False))]
+    }
+    install.layouts["t1"] = {
+        "lower": [("t1_lower", Segment(id=0, start=0, stop=80, rev=False, mi=False))]
+    }
+    device0 = install._ctrl["t0"]
+    device1 = install._ctrl["t1"]
+    t1_seg_before = list(device1.state.seg)
+    t1_named_before = dict(device1.named_seg_index)
+
+    result = install.set_layout("lower", "t0")
+
+    assert result is install
+    assert device0.named_seg_index == {"t0_lower": 0}
+    assert install.seg_idx["t0_lower"] == {"cidx": 0, "sidx": 0}
+    # t1 -- not named -- is completely untouched
+    assert device1.state.seg == t1_seg_before
+    assert device1.named_seg_index == t1_named_before
+    assert "t1_lower" not in install.seg_idx
+
+
+async def test_set_layout_ctrl_name_unknown_controller_raises_keyerror(fake_wled, tmp_path):
+    install = await _two_ctrl_install(fake_wled, tmp_path)
+    install.layouts["t0"] = {
+        "lower": [("t0_lower", Segment(id=0, start=0, stop=80, rev=False, mi=False))]
+    }
+
+    with pytest.raises(KeyError):
+        install.set_layout("lower", "not_a_controller")
+
+
+async def test_set_layout_ctrl_name_missing_layout_raises_valueerror(fake_wled, tmp_path):
+    install = await _two_ctrl_install(fake_wled, tmp_path)
+    install.layouts["t0"] = {
+        "lower": [("t0_lower", Segment(id=0, start=0, stop=80, rev=False, mi=False))]
+    }
+    # "t1" has no layouts registered at all -- explicitly asking for it on
+    # t1 should raise rather than silently doing nothing, unlike the
+    # default ctrl_name=None's per-controller skip.
+
+    with pytest.raises(ValueError, match="lower"):
+        install.set_layout("lower", "t1")
+
+
+async def test_set_layout_chained_different_layouts_per_controller_single_sync(
+    fake_wled, tmp_path
+):
+    install = await _two_ctrl_install(fake_wled, tmp_path)
+    install.layouts["t0"] = {
+        "layout_a": [("t0_a", Segment(id=0, start=0, stop=80, rev=False, mi=False))]
+    }
+    install.layouts["t1"] = {
+        "layout_b": [("t1_b", Segment(id=0, start=0, stop=60, rev=False, mi=False))]
+    }
+    device0, device1 = install._ctrl["t0"], install._ctrl["t1"]
+    posts0, posts1 = [], []
+    orig0, orig1 = device0.post_state, device1.post_state
+
+    async def spy0(data=None):
+        posts0.append(data)
+        return await orig0(data=data)
+
+    async def spy1(data=None):
+        posts1.append(data)
+        return await orig1(data=data)
+
+    device0.post_state, device1.post_state = spy0, spy1
+
+    await install.set_layout("layout_a", "t0").set_layout("layout_b", "t1").sync()
+
+    assert len(posts0) == 1  # one round trip per controller
+    assert len(posts1) == 1
+    assert device0.named_seg_index == {"t0_a": 0}
+    assert device1.named_seg_index == {"t1_b": 0}
+    assert (device0.state._seg_map[0].start, device0.state._seg_map[0].stop) == (0, 80)
+    assert (device1.state._seg_map[0].start, device1.state._seg_map[0].stop) == (0, 60)
+    assert install.seg_idx["t0_a"] == {"cidx": 0, "sidx": 0}
+    assert install.seg_idx["t1_b"] == {"cidx": 1, "sidx": 0}
+
+
+async def test_sync_partial_failure_rolls_back_only_failing_controller(fake_wled, tmp_path):
+    # The core regression test for sync()'s gather() race: two controllers
+    # each independently staged via set_layout(name, ctrl_name), one push
+    # fails and one succeeds in the same sync() call -- seg_idx must end up
+    # correct for BOTH outcomes, not just whichever controller's update()
+    # coroutine happened to finish first.
+    install = await _two_ctrl_install(fake_wled, tmp_path)
+    device0, device1 = install._ctrl["t0"], install._ctrl["t1"]
+    original_named0 = dict(device0.named_seg_index)
+    original_ids0 = sorted(s.id for s in device0.state.seg)
+    original_n_seg0 = device0.n_seg
+
+    install.layouts["t0"] = {
+        "lower": [("t0_lower", Segment(id=0, start=0, stop=80, rev=False, mi=False))]
+    }
+    install.layouts["t1"] = {
+        "lower": [("t1_lower", Segment(id=0, start=0, stop=60, rev=False, mi=False))]
+    }
+    install.set_layout("lower", "t0").set_layout("lower", "t1")
+    assert install.seg_idx["t0_lower"] == {"cidx": 0, "sidx": 0}
+    assert install.seg_idx["t1_lower"] == {"cidx": 1, "sidx": 0}
+
+    # only t0's push fails; t1's succeeds
+    fake_wled._blobs[device0.ip]["_fail_with"] = {
+        "/json/state": RuntimeError("simulated t0 failure")
+    }
+
+    with pytest.raises(RuntimeError):
+        await install.sync()
+
+    # t0 rolled all the way back to its pre-set_layout() state
+    assert device0.named_seg_index == original_named0
+    assert sorted(s.id for s in device0.state.seg) == original_ids0
+    assert device0.n_seg == original_n_seg0
+    # t1's switch genuinely succeeded and is unaffected by t0's failure
+    assert device1.named_seg_index == {"t1_lower": 0}
+
+    # seg_idx reflects both outcomes correctly, regardless of which
+    # controller's update() coroutine happened to finish first
+    assert install.seg_idx.get("t0_lower") is None
+    assert install.seg_idx["t1_lower"] == {"cidx": 1, "sidx": 0}
+
+
+async def test_sync_multiple_controller_failures_raises_first_and_warns_about_rest(
+    fake_wled, tmp_path
+):
+    install = await _two_ctrl_install(fake_wled, tmp_path)
+    device0, device1 = install._ctrl["t0"], install._ctrl["t1"]
+    install.layouts["t0"] = {
+        "lower": [("t0_lower", Segment(id=0, start=0, stop=80, rev=False, mi=False))]
+    }
+    install.layouts["t1"] = {
+        "lower": [("t1_lower", Segment(id=0, start=0, stop=60, rev=False, mi=False))]
+    }
+    install.set_layout("lower", "t0").set_layout("lower", "t1")
+
+    fake_wled._blobs[device0.ip]["_fail_with"] = {
+        "/json/state": RuntimeError("device0 failure")
+    }
+    fake_wled._blobs[device1.ip]["_fail_with"] = {
+        "/json/state": ValueError("device1 failure")
+    }
+
+    with pytest.warns(RuntimeWarning, match="2 controllers failed"):
+        with pytest.raises(RuntimeError, match="device0 failure"):
+            await install.sync()
+
+    # both still rolled back correctly, even though only the first
+    # (t0's) exception was the one actually raised
+    assert device0.named_seg_index == {}
+    assert device1.named_seg_index == {}
+    assert install.seg_idx.get("t0_lower") is None
+    assert install.seg_idx.get("t1_lower") is None
+
