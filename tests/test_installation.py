@@ -411,6 +411,256 @@ async def test_mark_bus_bounds_fetches_buses_lazily(fake_wled, tmp_path):
     }
 
 
+async def test_generate_segment_config_reconstructs_real_world_boundary_pattern(
+    fake_wled, tmp_path
+):
+    # Mirrors the actual pattern recorded on the tree install: trunk_start
+    # and upper_branch_end were never separately marked because they're
+    # identical to bus_start/bus_end -- the fencepost walk has to fall
+    # back to the bus sentinels for those, not just pair up explicit
+    # <stem>_start/<stem>_end labels.
+    ip = "10.0.0.94"
+    fake_wled._blobs[ip] = make_json_blob(
+        ip, n_seg=1, seg_len=130, buses=[{"pin": [16], "start": 0, "len": 130}]
+    )
+    install = await Installation.create(
+        {"t0": {"ip": ip}}, boundary_store_path=tmp_path / "boundaries.json"
+    )
+    await install.mark_bus_bounds("t0")
+    await install.mark_boundary("t0", "trunk_end", 39)
+    await install.mark_boundary("t0", "mid_branch_start", 40)
+    await install.mark_boundary("t0", "mid_branch_end", 79)
+    await install.mark_boundary("t0", "upper_branch_start", 80)
+
+    lines = await install._generate_segment_config("t0")
+
+    assert lines == [
+        '("t0_string0_trunk", Segment(id=0, start=0, stop=40, rev=False, mi=False))',
+        '("t0_string0_mid_branch", Segment(id=1, start=40, stop=80, rev=False, mi=False))',
+        '("t0_string0_upper_branch", Segment(id=2, start=80, stop=130, rev=False, mi=False))',
+    ]
+
+
+async def test_generate_segment_config_scaffolds_placeholder_for_unmarked_bus(
+    fake_wled, tmp_path
+):
+    ip = "10.0.0.95"
+    fake_wled._blobs[ip] = make_json_blob(
+        ip, n_seg=1, seg_len=50, buses=[{"pin": [7], "start": 0, "len": 50}]
+    )
+    install = await Installation.create(
+        {"t0": {"ip": ip}}, boundary_store_path=tmp_path / "boundaries.json"
+    )
+    await install.mark_bus_bounds("t0")  # no interior landmarks marked
+
+    lines = await install._generate_segment_config("t0")
+
+    assert lines == [
+        '("t0_string0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False))',
+    ]
+
+
+async def test_generate_segment_config_orders_strings_by_global_start_not_pin(
+    fake_wled, tmp_path
+):
+    # Higher pin number, lower global start -- string index must follow
+    # ascending global start (the order actually configured in WLED), not
+    # pin number or list order.
+    ip = "10.0.0.96"
+    fake_wled._blobs[ip] = make_json_blob(
+        ip,
+        n_seg=1,
+        seg_len=50,
+        buses=[
+            {"pin": [9], "start": 50, "len": 50},
+            {"pin": [3], "start": 0, "len": 50},
+        ],
+    )
+    install = await Installation.create(
+        {"t0": {"ip": ip}}, boundary_store_path=tmp_path / "boundaries.json"
+    )
+    await install.mark_bus_bounds("t0")
+
+    lines = await install._generate_segment_config("t0")
+
+    assert lines == [
+        '("t0_string0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False))',
+        '("t0_string1_unnamed", Segment(id=1, start=50, stop=100, rev=False, mi=False))',
+    ]
+
+
+async def test_generate_segment_config_skips_non_conforming_label_with_warning(
+    fake_wled, tmp_path
+):
+    ip = "10.0.0.97"
+    fake_wled._blobs[ip] = make_json_blob(
+        ip, n_seg=1, seg_len=50, buses=[{"pin": [8], "start": 0, "len": 50}]
+    )
+    install = await Installation.create(
+        {"t0": {"ip": ip}}, boundary_store_path=tmp_path / "boundaries.json"
+    )
+    await install.mark_bus_bounds("t0")
+    await install.mark_boundary("t0", "knot_hole", 25)  # doesn't fit <stem>_start/_end
+
+    with pytest.warns(RuntimeWarning, match="knot_hole"):
+        lines = await install._generate_segment_config("t0")
+
+    assert not any("knot_hole" in line for line in lines)
+    assert lines == [
+        '("t0_string0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False))',
+    ]
+
+
+async def test_generate_segment_config_names_ambiguous_region_from_both_stems(fake_wled, tmp_path):
+    # Two unrelated real landmarks with a gap between them and no shared
+    # stem -- neither side is the bus sentinel, so this can't be resolved
+    # to one clean region name. Should still produce something usable
+    # (not silently drop the region) and warn about the ambiguity.
+    ip = "10.0.0.98"
+    fake_wled._blobs[ip] = make_json_blob(
+        ip, n_seg=1, seg_len=50, buses=[{"pin": [6], "start": 0, "len": 50}]
+    )
+    install = await Installation.create(
+        {"t0": {"ip": ip}}, boundary_store_path=tmp_path / "boundaries.json"
+    )
+    await install.mark_bus_bounds("t0")
+    await install.mark_boundary("t0", "foo_end", 20)
+    await install.mark_boundary("t0", "bar_start", 25)
+
+    with pytest.warns(RuntimeWarning, match="ambiguous"):
+        lines = await install._generate_segment_config("t0")
+
+    assert any("t0_string0_foo_to_bar" in line for line in lines)
+
+
+async def test_generate_installation_config_returns_dict_of_lines_per_controller(
+    fake_wled, tmp_path
+):
+    install = await Installation.create(FAKE_INSTALL, boundary_store_path=tmp_path / "b.json")
+    await install.mark_bus_bounds("c0")
+    await install.mark_bus_bounds("c1")
+
+    per_ctrl = await install._generate_installation_config()
+
+    assert set(per_ctrl.keys()) == {"c0", "c1"}
+    assert per_ctrl["c0"] == [
+        '("c0_string0_unnamed", Segment(id=0, start=0, stop=260, rev=False, mi=False))',
+    ]
+    assert per_ctrl["c1"] == [
+        '("c1_string0_unnamed", Segment(id=0, start=0, stop=260, rev=False, mi=False))',
+    ]
+
+
+async def test_print_segment_config_prints_and_returns_the_same_text(
+    fake_wled, tmp_path, capsys
+):
+    ip = "10.0.0.99"
+    fake_wled._blobs[ip] = make_json_blob(
+        ip, n_seg=1, seg_len=50, buses=[{"pin": [4], "start": 0, "len": 50}]
+    )
+    install = await Installation.create(
+        {"t0": {"ip": ip}}, boundary_store_path=tmp_path / "boundaries.json"
+    )
+    await install.mark_bus_bounds("t0")
+
+    result = await install.print_segment_config("t0")
+
+    expected = (
+        "named_segments = [\n"
+        '    ("t0_string0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False)),\n'
+        "]"
+    )
+    assert result == expected
+    assert capsys.readouterr().out.strip() == expected
+
+
+async def test_print_installation_config_prints_and_returns_full_cfg_dict(
+    fake_wled, tmp_path, capsys
+):
+    install = await Installation.create(FAKE_INSTALL, boundary_store_path=tmp_path / "b.json")
+    await install.mark_bus_bounds("c0")
+    await install.mark_bus_bounds("c1")
+
+    result = await install.print_installation_config()
+
+    assert result.startswith("CFG = {\n")
+    assert '"c0": {' in result
+    assert f'"ip": "{FAKE_INSTALL["c0"]["ip"]}"' in result
+    assert '"c1": {' in result
+    assert f'"ip": "{FAKE_INSTALL["c1"]["ip"]}"' in result
+    assert "c0_string0_unnamed" in result
+    assert "c1_string0_unnamed" in result
+    assert capsys.readouterr().out.strip() == result
+
+
+def test_segments_are_uniform_length():
+    uniform = [
+        ("a", 0, 0, 40),
+        ("b", 1, 40, 80),
+        ("c", 2, 80, 120),
+    ]
+    not_uniform = [
+        ("a", 0, 0, 40),
+        ("b", 1, 40, 80),
+        ("c", 2, 80, 130),
+    ]
+    assert Installation._segments_are_uniform_length(uniform) is True
+    assert Installation._segments_are_uniform_length(not_uniform) is False
+    assert Installation._segments_are_uniform_length([]) is True
+    assert Installation._segments_are_uniform_length([("a", 0, 0, 40)]) is True
+
+
+async def test_print_installation_config_uniform_len_segs_true_when_buses_unmarked(
+    fake_wled, tmp_path
+):
+    # Two same-length buses, neither subdivided -- each becomes one
+    # placeholder segment of the bus's own length, so the generated
+    # segments (not just the buses) really are uniform.
+    ip = "10.0.0.100"
+    fake_wled._blobs[ip] = make_json_blob(
+        ip,
+        n_seg=1,
+        seg_len=130,
+        buses=[
+            {"pin": [1], "start": 0, "len": 130},
+            {"pin": [2], "start": 130, "len": 130},
+        ],
+    )
+    install = await Installation.create(
+        {"t0": {"ip": ip}}, boundary_store_path=tmp_path / "boundaries.json"
+    )
+    await install.mark_bus_bounds("t0")
+
+    result = await install.print_installation_config()
+
+    assert '"uniform_len_segs": True,' in result
+
+
+async def test_print_installation_config_uniform_len_segs_false_when_regions_differ(
+    fake_wled, tmp_path
+):
+    # Same real-world pattern as the tree install: trunk/mid_branch are
+    # 40px, upper_branch is 50px -- buses are uniform (130px each) but the
+    # generated segments aren't, so this must report False, not derive
+    # the flag from bus length alone.
+    ip = "10.0.0.101"
+    fake_wled._blobs[ip] = make_json_blob(
+        ip, n_seg=1, seg_len=130, buses=[{"pin": [16], "start": 0, "len": 130}]
+    )
+    install = await Installation.create(
+        {"t0": {"ip": ip}}, boundary_store_path=tmp_path / "boundaries.json"
+    )
+    await install.mark_bus_bounds("t0")
+    await install.mark_boundary("t0", "trunk_end", 39)
+    await install.mark_boundary("t0", "mid_branch_start", 40)
+    await install.mark_boundary("t0", "mid_branch_end", 79)
+    await install.mark_boundary("t0", "upper_branch_start", 80)
+
+    result = await install.print_installation_config()
+
+    assert '"uniform_len_segs": False,' in result
+
+
 async def test_ruler_sweep_illuminates_then_restores_original_state(fake_wled, monkeypatch):
     install = await Installation.create(FAKE_INSTALL)
 

@@ -287,6 +287,287 @@ class Installation:
         doesn't touch the network."""
         return self.boundaries.get_all_buses(self._identity_for(ctr_name))
 
+    def _partition_bus_into_regions(
+        self,
+        bus: "Bus",
+        bus_boundaries: dict[str, dict],
+        bus_start_label: str,
+        bus_end_label: str,
+    ) -> list[tuple[str, int, int]]:
+        """Reconstruct the named regions that partition one physical bus,
+        from its recorded boundary markers plus the bus's own ground-truth
+        start/len (``Device.buses``) as an always-available fallback pair
+        of sentinels -- so this works even for a bus ``mark_bus_bounds()``
+        was never run on.
+
+        Algorithm: every marker whose label matches ``"<stem>_start"``/
+        ``"<stem>_end"`` (a label that doesn't fit this convention -- e.g.
+        a future freeform landmark, see roadmap item 5 -- is skipped with
+        a warning, not silently dropped) is combined with two synthetic
+        sentinel markers at the bus's own first/last local pixel, then
+        sorted by local index. Walking consecutive pairs: a pair exactly 1
+        index apart is a seam between two regions (no room for a region of
+        its own -- e.g. one region's ``_end`` sitting right next to the
+        next region's ``_start``); a pair further apart is one region,
+        named from whichever side isn't the sentinel stem (falling back to
+        a placeholder name if both sides are the sentinel -- i.e. no
+        interior markers at all yet on this bus).
+
+        Returns ``[(region_name, local_start, local_end), ...]`` sorted by
+        ``local_start``, both ends inclusive (matching how boundaries are
+        already recorded -- e.g. ``trunk_end=39`` is the trunk's own last
+        pixel, not one past it).
+        """
+        sentinel_stem = (
+            bus_start_label[: -len("_start")]
+            if bus_start_label.endswith("_start")
+            else bus_start_label
+        )
+
+        markers: dict[int, tuple[str, str]] = {
+            0: (sentinel_stem, "start"),
+            bus.len - 1: (sentinel_stem, "end"),
+        }
+        for label, idx in bus_boundaries.items():
+            if label in (bus_start_label, bus_end_label):
+                continue  # already covered by the synthetic sentinels above
+            if label.endswith("_start"):
+                stem, role = label[: -len("_start")], "start"
+            elif label.endswith("_end"):
+                stem, role = label[: -len("_end")], "end"
+            else:
+                warnings.warn(
+                    f"generate_segment_config: boundary label {label!r} "
+                    "doesn't match the '<stem>_start'/'<stem>_end' "
+                    "convention -- skipped, not consumed for segment "
+                    "generation.",
+                    RuntimeWarning,
+                )
+                continue
+            markers[idx["local"]] = (stem, role)
+
+        sorted_markers = sorted(markers.items())
+        regions: list[tuple[str, int, int]] = []
+        for (i1, (stem1, role1)), (i2, (stem2, role2)) in zip(
+            sorted_markers, sorted_markers[1:]
+        ):
+            if i2 - i1 <= 1:
+                continue  # seam between two regions, no room for one of its own
+            candidates = [s for s in (stem1, stem2) if s != sentinel_stem]
+            uniq = list(dict.fromkeys(candidates))
+            if not uniq:
+                name = "unnamed"
+            elif len(uniq) == 1:
+                name = uniq[0]
+            else:
+                name = f"{uniq[0]}_to_{uniq[1]}"
+                warnings.warn(
+                    f"generate_segment_config: ambiguous region between "
+                    f"{stem1}_{role1}@{i1} and {stem2}_{role2}@{i2} -- "
+                    f"neither side is the bus sentinel and they don't "
+                    f"share a stem, named {name!r}. Consider re-marking "
+                    "with a shared stem.",
+                    RuntimeWarning,
+                )
+            regions.append((name, i1, i2))
+        return regions
+
+    async def _generate_segment_records(
+        self,
+        ctr_name: str,
+        bus_start_label: str = "bus_start",
+        bus_end_label: str = "bus_end",
+    ) -> list[tuple[str, int, int, int]]:
+        """Roadmap item 4 ("setup wizard") core: reconstruct one
+        controller's named regions from previously-recorded boundaries
+        (``mark_boundary()``/``mark_uniform_boundary()``/
+        ``mark_bus_bounds()``) as structured ``(name, seg_id, global_start,
+        global_stop)`` tuples, in id order. This is the single source of
+        truth both ``_generate_segment_config()`` (formats these into
+        pasteable source lines) and ``_segments_are_uniform_length()``
+        (checks whether they're all the same length, for
+        ``uniform_len_segs``) build on, so the reconstruction/partition
+        work only happens once per controller regardless of how many of
+        those a caller needs.
+
+        Reconstructs each physical bus's named regions via a fencepost
+        walk over its ``"<stem>_start"``/``"<stem>_end"`` markers (see
+        ``_partition_bus_into_regions()`` for the algorithm) -- a bus with
+        no interior markers yet still gets one placeholder segment
+        spanning its whole range (named ``"<ctr>_string<i>_unnamed"``), so
+        every physical string shows up ready to rename/subdivide, rather
+        than being silently skipped.
+
+        Segment names are built as ``"<ctr_name>_string<i>_<region>"``,
+        where ``<i>`` is NOT the physical GPIO pin -- it's that bus's
+        position when every bus on the controller is sorted by ascending
+        global ``start``, i.e. the order the strings were actually
+        configured in WLED. Pin number is real hardware identity (what
+        ``BoundaryIndexStore`` keys boundaries on) but isn't a stable or
+        meaningful ordering for a human-facing name -- string index is.
+        Every generated name is globally unique (controller + string
+        index + region), while still sharing the plain region word as a
+        substring, so e.g. ``installation.seg(seg_kwd="trunk", ...)`` keeps
+        working as a cross-controller selector once this config is in
+        place.
+
+        Never applies anything to a live device itself.
+
+        Deliberately produces a single non-overlapping partition per bus
+        -- generating multiple overlapping named layouts from the same
+        boundary data is a noted future extension (see roadmap item 9),
+        not built here.
+        """
+        device = self._ctrl[ctr_name]
+        if device.buses is None:
+            await device.fetch_buses()
+        identity = self._identity_for(ctr_name)
+        all_boundaries = self.boundaries.get_all_buses(identity)
+
+        sorted_buses = sorted(device.buses, key=lambda b: b.start)
+        records: list[tuple[str, int, int, int]] = []
+        seg_id = 0
+        for string_idx, bus in enumerate(sorted_buses):
+            bus_key = BusIdentity.from_bus(bus).key
+            bus_boundaries = all_boundaries.get(bus_key, {})
+            regions = self._partition_bus_into_regions(
+                bus, bus_boundaries, bus_start_label, bus_end_label
+            )
+            for region_name, local_start, local_end in regions:
+                seg_name = f"{ctr_name}_string{string_idx}_{region_name}"
+                global_start = bus.start + local_start
+                global_stop = bus.start + local_end + 1
+                records.append((seg_name, seg_id, global_start, global_stop))
+                seg_id += 1
+        return records
+
+    @staticmethod
+    def _format_segment_record(name: str, seg_id: int, start: int, stop: int) -> str:
+        """One ``_generate_segment_records()`` tuple as a pasteable
+        ``("name", Segment(id=.., start=.., stop=.., rev=False,
+        mi=False))`` source line."""
+        return f'("{name}", Segment(id={seg_id}, start={start}, stop={stop}, rev=False, mi=False))'
+
+    @staticmethod
+    def _segments_are_uniform_length(records: list[tuple[str, int, int, int]]) -> bool:
+        """True if every record in ``_generate_segment_records()``'s output
+        has the same length (``stop - start``) -- the exact precondition
+        ``Device.split_segs()`` needs to be safe to call, since it takes
+        ``state.seg[0].len`` as representative of every currently-applied
+        segment. Vacuously ``True`` for zero or one records.
+
+        Note this checks the length of the segments actually generated
+        here, not the underlying physical buses' lengths -- the two agree
+        only when every bus ends up as a single (placeholder or
+        otherwise) region. A controller with uniform 130px buses that get
+        split into trunk/mid_branch/upper_branch (different lengths from
+        each other) is correctly reported as NOT uniform, even though the
+        buses themselves are -- ``split_segs()``'s assumption is about the
+        segments actually on the device, not the wiring underneath them.
+        """
+        lengths = {stop - start for _, _, start, stop in records}
+        return len(lengths) <= 1
+
+    async def _generate_segment_config(
+        self,
+        ctr_name: str,
+        bus_start_label: str = "bus_start",
+        bus_end_label: str = "bus_end",
+    ) -> list[str]:
+        """One controller's generated regions (see
+        ``_generate_segment_records()``) formatted as pasteable
+        ``("name", Segment(id=.., start=.., stop=.., rev=False,
+        mi=False))`` source lines. Private -- the reusable core both
+        ``print_segment_config()`` (one controller) and
+        ``_generate_installation_config()`` (every controller) build on;
+        neither wraps it in a ``named_segments =`` assignment or a ``CFG``
+        dict, that's the callers' job."""
+        records = await self._generate_segment_records(ctr_name, bus_start_label, bus_end_label)
+        return [self._format_segment_record(*record) for record in records]
+
+    async def print_segment_config(
+        self,
+        ctr_name: str,
+        bus_start_label: str = "bus_start",
+        bus_end_label: str = "bus_end",
+    ) -> str:
+        """Print one controller's generated boundaries as a pasteable
+        ``named_segments = [...]`` block (see ``_generate_segment_records()``
+        for the reconstruction algorithm and naming scheme). Also returns
+        the printed text, so a notebook cell can eyeball it while a caller
+        that wants it programmatically (a test, writing it to a file)
+        doesn't have to re-derive it from stdout."""
+        lines = await self._generate_segment_config(ctr_name, bus_start_label, bus_end_label)
+        text = "named_segments = []" if not lines else (
+            "named_segments = [\n    " + ",\n    ".join(lines) + ",\n]"
+        )
+        print(text)
+        return text
+
+    async def _generate_installation_config(
+        self,
+        bus_start_label: str = "bus_start",
+        bus_end_label: str = "bus_end",
+    ) -> dict[str, list[str]]:
+        """``{ctr_name: [line, ...]}`` -- ``_generate_segment_config()``'s
+        output for every controller in this Installation, keyed by name.
+        Private; ``print_installation_config()`` is the public entry point
+        that formats this into a pasteable ``CFG`` dict."""
+        return {
+            name: await self._generate_segment_config(name, bus_start_label, bus_end_label)
+            for name in self._ctrl
+        }
+
+    async def print_installation_config(
+        self,
+        bus_start_label: str = "bus_start",
+        bus_end_label: str = "bus_end",
+    ) -> str:
+        """Print the full ``CFG`` dict needed to initialize this entire
+        Installation from recorded boundary data -- one block per
+        controller, each with ``"ip"``/``"named_segments"``/
+        ``"uniform_len_segs"``, ready to paste in place of a hand-written
+        HOUSE/TREE config. Also returns the printed text (see
+        ``print_segment_config()`` for why).
+
+        ``"uniform_len_segs"`` is computed per controller, not hardcoded:
+        ``True`` only if every segment actually generated for that
+        controller comes out the same length (see
+        ``_segments_are_uniform_length()``) -- exactly what
+        ``Device.split_segs()`` needs to be safe to call. This is
+        commonly ``True`` when a controller's buses have had no interior
+        boundaries marked yet (each bus becomes one placeholder segment,
+        so uniform buses -> uniform segments), and commonly ``False`` once
+        a bus has been subdivided into differently-sized named regions
+        (e.g. trunk/mid_branch/upper_branch), even if the underlying
+        buses are themselves uniform length.
+        """
+        lines_by_ctrl: dict[str, list[str]] = {}
+        uniform_by_ctrl: dict[str, bool] = {}
+        for name in self._ctrl:
+            records = await self._generate_segment_records(name, bus_start_label, bus_end_label)
+            lines_by_ctrl[name] = [self._format_segment_record(*record) for record in records]
+            uniform_by_ctrl[name] = self._segments_are_uniform_length(records)
+
+        lines = ["CFG = {"]
+        for name, seg_lines in lines_by_ctrl.items():
+            device = self._ctrl[name]
+            lines.append(f'    "{name}": {{')
+            lines.append(f'        "ip": "{device.ip}",')
+            if seg_lines:
+                seg_body = ",\n            ".join(seg_lines)
+                lines.append('        "named_segments": [')
+                lines.append(f"            {seg_body},")
+                lines.append("        ],")
+            else:
+                lines.append('        "named_segments": [],')
+            lines.append(f'        "uniform_len_segs": {uniform_by_ctrl[name]},')
+            lines.append("    },")
+        lines.append("}")
+        text = "\n".join(lines)
+        print(text)
+        return text
+
     async def ruler_sweep(
         self,
         ctr_name: str,
