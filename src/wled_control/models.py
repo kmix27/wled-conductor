@@ -375,9 +375,9 @@ class State:
                 continue  # reserved slot / empty placeholder, e.g. id 0
             entry = dict(entry)
             if isinstance(entry.get("seg"), list):
-                entry["seg"] = [
+                entry["seg"] = sorted([
                     s for s in entry["seg"] if s != {"stop": 0}
-                ]
+                ], key=lambda x: x.get("id", 0))
             out[int(pid)] = cls.from_json(entry)
         return out
 

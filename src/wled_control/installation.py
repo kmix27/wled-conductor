@@ -96,6 +96,15 @@ class Installation:
         self._ctrl: dict[str, Device] = kwargs["ctrl"]
         self.ctrl: list[Device] = []
         self.seg_idx: dict[str, dict] = {}
+        # Roadmap item 5 (tagging). self.seg_tags is the single source of
+        # truth for every named segment's tags, both device-declared (via
+        # named_segments/layout entries -- see Device.named_tags) and
+        # runtime-added (via tag()/untag() below); self.tag_idx mirrors it
+        # the other way, {tag: {name, ...}}, the same "forward index +
+        # reverse index" shape self.seg_idx already uses for names. Both
+        # rebuilt by _rebuild_seg_idx().
+        self.seg_tags: dict[str, set[str]] = {}
+        self.tag_idx: dict[str, set[str]] = {}
         self.failed: dict[str, Exception] = {}
         self.boundaries = BoundaryIndexStore(kwargs.get("boundary_store_path"))
         # {ctr_name: {layout_name: [(name, Segment), ...]}} -- populated
@@ -118,11 +127,50 @@ class Installation:
         ``set_layout()`` changes what's actually live on a controller --
         without this, name-based lookups (``installation.seg(seg_kwd=...)``,
         etc.) would keep pointing at whatever layout was active when the
-        Installation was first created."""
+        Installation was first created.
+
+        Also rebuilds ``self.seg_tags``/``self.tag_idx`` (roadmap item 5,
+        tagging) in the same pass, since both are keyed by the same
+        segment names that just changed:
+
+        - Any tag entry for a name no longer present in the fresh
+          ``seg_idx`` is dropped -- a segment name a layout switch just
+          retired shouldn't leave an orphaned tag behind that could later
+          "leak" onto an unrelated segment that happens to reuse the name.
+        - Each still-live device's ``named_tags`` (its CFG/layout-declared
+          tags -- e.g. the basic-layouts generator's auto-applied
+          ``"overlay"`` tag) are merged in with set union, never a wipe --
+          so tags added at runtime via ``tag()`` on a name that's still
+          live survive repeated ``_rebuild_seg_idx()`` calls (every
+          ``sync()`` triggers one, whether or not that particular sync
+          touched layouts at all).
+
+        Known, accepted limitation: because the merge is a union rather
+        than a replace, calling ``untag()`` to remove a tag that's
+        declared directly in a device's ``named_tags`` (rather than added
+        at runtime) only removes it until the next rebuild re-merges it
+        back in. To permanently drop a device-declared tag, remove it from
+        the CFG/layout definition itself -- ``untag()`` is for runtime-only
+        tags, or for temporarily overriding a declared one between syncs.
+        """
         self.seg_idx = {}
         for i, device in enumerate(self.ctrl):
             for name, sidx in device.named_seg_index.items():
                 self.seg_idx[name] = {"cidx": i, "sidx": sidx}
+
+        live_names = set(self.seg_idx)
+        self.seg_tags = {
+            name: tags for name, tags in self.seg_tags.items() if name in live_names
+        }
+        for device in self.ctrl:
+            for name, tags in device.named_tags.items():
+                if tags and name in live_names:
+                    self.seg_tags.setdefault(name, set()).update(tags)
+
+        self.tag_idx = {}
+        for name, tags in self.seg_tags.items():
+            for tag in tags:
+                self.tag_idx.setdefault(tag, set()).add(name)
 
     @classmethod
     async def create(
@@ -511,18 +559,36 @@ class Installation:
 
     @staticmethod
     def _format_segment_record(
-        name: str, seg_id: int, start: int, stop: int, bm: Optional[int] = None
+        name: str,
+        seg_id: int,
+        start: int,
+        stop: int,
+        bm: Optional[int] = None,
+        tags: Optional[set[str]] = None,
     ) -> str:
         """One segment record as a pasteable ``("name", Segment(id=..,
-        start=.., stop=.., rev=False, mi=False))`` source line -- used both
-        by ``_generate_segment_records()``'s 4-tuples (``bm`` omitted, no
-        change from before) and ``_generate_basic_layout_records()``'s
-        5-tuples (``bm`` included when a pattern's overlay needs one)."""
+        start=.., stop=.., rev=False, mi=False))`` source line -- used by
+        ``_generate_segment_records()``'s 4-tuples (``bm``/``tags``
+        omitted, no change from before), and ``_generate_basic_layout_
+        records()``'s 6-tuples (``bm`` included when a pattern's overlay
+        needs one; ``tags`` included for roadmap-item-5-aware patterns,
+        e.g. every overlay segment's auto-applied ``"overlay"`` tag).
+
+        When ``tags`` is non-empty, renders a 3rd tuple element -- e.g.
+        ``("name", Segment(...), {"overlay"})`` -- which
+        ``Device._normalize_named_entry()`` accepts identically to
+        today's plain 2-tuple once pasted into a CFG and applied via
+        ``set_layout()``/``make_named_segs()``.
+        """
         bm_part = f", bm={bm}" if bm is not None else ""
-        return (
-            f'("{name}", Segment(id={seg_id}, start={start}, stop={stop}, '
-            f"rev=False, mi=False{bm_part}))"
+        seg_expr = (
+            f"Segment(id={seg_id}, start={start}, stop={stop}, "
+            f"rev=False, mi=False{bm_part})"
         )
+        if tags:
+            tags_repr = "{" + ", ".join(repr(t) for t in sorted(tags)) + "}"
+            return f'("{name}", {seg_expr}, {tags_repr})'
+        return f'("{name}", {seg_expr})'
 
     @staticmethod
     def _segments_are_uniform_length(records: list[tuple[str, int, int, int]]) -> bool:
@@ -650,16 +716,23 @@ class Installation:
         overlay_bm: int,
         bus_start_label: str = "bus_start",
         bus_end_label: str = "bus_end",
-    ) -> dict[str, list[tuple[str, int, int, int, Optional[int]]]]:
+    ) -> dict[str, list[tuple[str, int, int, int, Optional[int], set[str]]]]:
         """The five basic layout patterns for one controller, mechanically
         derived from bus geometry + recorded boundaries -- no interactive
         composition step, covers the common cases directly (roadmap item 9,
         redesigned 2026-08-21 after the first pass -- an interactive
         ``LayoutBuilder`` -- turned out to overcomplicate the common case;
         see the layouts journal fragment). Each value is
-        ``[(name, seg_id, start, stop, bm), ...]`` in id order, the same
-        shape ``self.layouts[ctr_name][layout_name]`` and ``set_layout()``
-        already expect.
+        ``[(name, seg_id, start, stop, bm, tags), ...]`` in id order --
+        this is an internal, print-only intermediate shape consumed by
+        ``_format_segment_record()``/``print_basic_layouts()``, NOT the
+        ``(name, Segment)``/``(name, Segment, tags)`` shape
+        ``self.layouts[ctr_name][layout_name]``/``set_layout()`` expect;
+        those only ever get built from the pasted, hand-reviewed CFG this
+        generator's printed text produces (see ``print_basic_layouts()``).
+        ``tags`` is an empty set for every plain/primary segment, and
+        ``{"overlay"}`` for every overlay segment this generator creates
+        (roadmap item 5).
 
         - ``"string"``: one segment per bus, always its full
           ``bus_start``->``bus_end`` range, regardless of any interior
@@ -681,10 +754,13 @@ class Installation:
           this means a bare ``seg_kwd="trunk"`` query also matches
           ``"..._trunk_overlay"``, since matching is plain substring and no
           naming scheme can share a word with the base region without that
-          collision. Once roadmap item 5 (tagging) exists, every overlay
-          segment generated here will also carry an ``"overlay"`` tag, so
-          ``seg_kwd="trunk", seg_tags=["overlay"]`` can disambiguate
-          precisely -- not built yet.
+          collision. **Now that roadmap item 5 (tagging) exists:** every
+          overlay segment generated here (in this pattern, and in
+          ``string_overlay``/``boundary_string_overlay`` below) also
+          carries an ``"overlay"`` tag in its returned record's 6th
+          element, so ``seg_kwd="trunk", seg_tags=["overlay"]`` can
+          disambiguate precisely once the generated config is pasted in
+          and applied.
 
         Segment ids restart at 0 within each pattern independently (the
         five layouts are alternatives, never simultaneously active, so
@@ -712,13 +788,16 @@ class Installation:
             ctr_name, bus_start_label, bus_end_label
         )
         boundary_layout = [
-            (name, sid, start, stop, None) for name, sid, start, stop in boundary_records
+            (name, sid, start, stop, 0, {"primary"})
+            for name, sid, start, stop in boundary_records
         ]
 
-        string_layout: list[tuple[str, int, int, int, Optional[int]]] = []
-        string_overlay_layout: list[tuple[str, int, int, int, Optional[int]]] = []
-        boundary_string_overlay_layout: list[tuple[str, int, int, int, Optional[int]]] = []
-        boundary_overlay_layout: list[tuple[str, int, int, int, Optional[int]]] = []
+        string_layout: list[tuple[str, int, int, int, Optional[int], set[str]]] = []
+        string_overlay_layout: list[tuple[str, int, int, int, Optional[int], set[str]]] = []
+        boundary_string_overlay_layout: list[
+            tuple[str, int, int, int, Optional[int], set[str]]
+        ] = []
+        boundary_overlay_layout: list[tuple[str, int, int, int, Optional[int], set[str]]] = []
         bso_id = 0
         bo_id = 0
 
@@ -732,13 +811,15 @@ class Installation:
             string_name = f"{ctr_name}_s{string_idx}_string"
             overlay_name = f"{ctr_name}_s{string_idx}_overlay"
 
-            string_layout.append((string_name, string_idx, bus.start, bus.stop, None))
+            string_layout.append(
+                (string_name, string_idx, bus.start, bus.stop, 0, {"primary"})
+            )
 
             string_overlay_layout.append(
-                (string_name, 2 * string_idx, bus.start, bus.stop, None)
+                (string_name, 2 * string_idx, bus.start, bus.stop, 0, {"primary"})
             )
             string_overlay_layout.append(
-                (overlay_name, 2 * string_idx + 1, bus.start, bus.stop, overlay_bm)
+                (overlay_name, 2 * string_idx + 1, bus.start, bus.stop, overlay_bm, {"overlay"})
             )
 
             for region_name, local_start, local_end in regions:
@@ -747,21 +828,28 @@ class Installation:
                 global_stop = bus.start + local_end + 1
 
                 boundary_string_overlay_layout.append(
-                    (frag_name, bso_id, global_start, global_stop, None)
+                    (frag_name, bso_id, global_start, global_stop, 0, {"primary"})
                 )
                 bso_id += 1
 
                 boundary_overlay_layout.append(
-                    (frag_name, bo_id, global_start, global_stop, None)
+                    (frag_name, bo_id, global_start, global_stop, 0, {"primary"})
                 )
                 bo_id += 1
                 boundary_overlay_layout.append(
-                    (f"{frag_name}_overlay", bo_id, global_start, global_stop, overlay_bm)
+                    (
+                        f"{frag_name}_overlay",
+                        bo_id,
+                        global_start,
+                        global_stop,
+                        overlay_bm,
+                        {"overlay"},
+                    )
                 )
                 bo_id += 1
 
             boundary_string_overlay_layout.append(
-                (overlay_name, bso_id, bus.start, bus.stop, overlay_bm)
+                (overlay_name, bso_id, bus.start, bus.stop, overlay_bm, {"overlay"})
             )
             bso_id += 1
 
@@ -1377,19 +1465,112 @@ class Installation:
         return self
 
     def _resolve_by_kwd(self, seg_kwd: str) -> dict[int, list[int]]:
-        seg_names = [k for k in self.seg_idx.keys() if seg_kwd in k]
-        return self._ctrl_indexed_set(seg_names)
+        return self._resolve_selector(seg_kwd=seg_kwd)
 
-    def seg(self, seg_kwd=None, seg_id=None, **kwargs) -> "Installation":
+    def _resolve_selector(
+        self,
+        seg_kwd: Optional[str] = None,
+        seg_tags: Optional[list[str]] = None,
+        tag_mode: str = "any",
+    ) -> dict[int, list[int]]:
+        """Resolve a name-substring filter (``seg_kwd``) and/or a tag
+        filter (``seg_tags``) into ``{cidx: [sidx, ...]}`` -- the same
+        shape ``_ctrl_indexed_set()`` already produces for ``seg_kwd``
+        alone (``_resolve_by_kwd()`` is now a thin wrapper over this).
+
+        Both filters narrow the same candidate set of named segments
+        (``self.seg_idx``) and combine with AND when both are given --
+        e.g. ``seg_kwd="trunk", seg_tags=["overlay"]`` matches only a
+        segment whose name contains "trunk" AND carries the "overlay"
+        tag, precisely disambiguating the ``boundary_overlay`` naming
+        collision the basic-layouts generator accepted rather than
+        engineered around (see ``_generate_basic_layout_records()``).
+
+        ``tag_mode="any"`` (default) matches a segment carrying at least
+        one of ``seg_tags``; ``"all"`` requires every one of them.
+        """
+        names = set(self.seg_idx.keys())
+        if seg_kwd is not None:
+            names = {n for n in names if seg_kwd in n}
+        if seg_tags is not None:
+            wanted = set(seg_tags)
+            if tag_mode == "any":
+                names = {n for n in names if wanted & self.seg_tags.get(n, set())}
+            elif tag_mode == "all":
+                names = {n for n in names if wanted <= self.seg_tags.get(n, set())}
+            else:
+                raise ValueError(f'tag_mode must be "any" or "all", got {tag_mode!r}')
+        return self._ctrl_indexed_set(names)
+
+    def tag(self, name: str, *tags: str) -> "Installation":
+        """Add one or more tags to an already-named segment, in memory
+        only -- no CFG involved, no network I/O, nothing sent to WLED
+        (tags are a ``wled_control``-only bookkeeping concept, never part
+        of a ``Segment``'s wire format). Raises ``KeyError`` if ``name``
+        isn't a currently-live named segment, same convention
+        ``Device._target_seg()`` uses for an unknown name.
+
+        Survives subsequent ``sync()``/``_rebuild_seg_idx()`` calls as
+        long as ``name`` stays live -- see that method's docstring for
+        the one caveat around a device-declared tag re-merging after
+        ``untag()``.
+        """
+        if name not in self.seg_idx:
+            raise KeyError(f"{name!r} is not a named segment (have: {list(self.seg_idx)}).")
+        self.seg_tags.setdefault(name, set()).update(tags)
+        for t in tags:
+            self.tag_idx.setdefault(t, set()).add(name)
+        return self
+
+    def untag(self, name: str, *tags: str) -> "Installation":
+        """Remove one or more tags from a named segment, or every tag it
+        has if none are given. A no-op for a tag the segment didn't have.
+        Raises ``KeyError`` for a name that isn't a currently-live named
+        segment. See ``_rebuild_seg_idx()``'s docstring for the one
+        caveat: removing a tag that's declared directly on the device
+        (via ``named_segments``/a layout's own entries) only sticks until
+        the next rebuild re-merges it back in from that source of truth.
+        """
+        if name not in self.seg_idx:
+            raise KeyError(f"{name!r} is not a named segment (have: {list(self.seg_idx)}).")
+        current = self.seg_tags.get(name, set())
+        remove = set(tags) if tags else set(current)
+        current -= remove
+        if current:
+            self.seg_tags[name] = current
+        else:
+            self.seg_tags.pop(name, None)
+        for t in remove:
+            names = self.tag_idx.get(t)
+            if names is not None:
+                names.discard(name)
+                if not names:
+                    self.tag_idx.pop(t, None)
+        return self
+
+    def tags_for(self, name: str) -> set[str]:
+        """Every tag currently on a named segment (empty set if none)."""
+        return set(self.seg_tags.get(name, set()))
+
+    def names_with_tag(self, tag: str) -> set[str]:
+        """Every named segment currently carrying ``tag`` (empty set if
+        none) -- the reverse-index lookup ``self.tag_idx`` exists for."""
+        return set(self.tag_idx.get(tag, set()))
+
+    def seg(
+        self, seg_kwd=None, seg_id=None, seg_tags=None, tag_mode="any", **kwargs
+    ) -> "Installation":
         """Update segment fields across controllers.
 
         ``seg_kwd``: a substring matched against every named segment across
         every controller (e.g. ``"eave"`` matches segments on both h0 and h1).
+        ``seg_tags``/``tag_mode``: filter by tag instead of (or in addition
+        to -- combined with AND) ``seg_kwd``; see ``_resolve_selector()``.
         ``seg_id``: passed straight through to each controller's
-        ``set_seg_kwargs`` when ``seg_kwd`` isn't used.
+        ``set_seg_kwargs`` when neither ``seg_kwd`` nor ``seg_tags`` is used.
         """
-        if seg_kwd is not None:
-            idx = self._resolve_by_kwd(seg_kwd)
+        if seg_kwd is not None or seg_tags is not None:
+            idx = self._resolve_selector(seg_kwd, seg_tags, tag_mode)
             [c.set_seg_kwargs(seg_id=idx.get(i), **kwargs) for i, c in enumerate(self.ctrl) if i in idx]
         else:
             [c.set_seg_kwargs(seg_id, **kwargs) for c in self.ctrl]
@@ -1399,25 +1580,31 @@ class Installation:
         [c.set_state_kwargs(**kwargs) for c in self.ctrl]
         return self
 
-    def eff(self, eff_id: int, seg_kwd=None, seg_id=None) -> "Installation":
-        if seg_kwd is not None:
-            idx = self._resolve_by_kwd(seg_kwd)
+    def eff(
+        self, eff_id: int, seg_kwd=None, seg_id=None, seg_tags=None, tag_mode="any"
+    ) -> "Installation":
+        if seg_kwd is not None or seg_tags is not None:
+            idx = self._resolve_selector(seg_kwd, seg_tags, tag_mode)
             [c.set_effect(eff_id, seg_id=idx.get(i)) for i, c in enumerate(self.ctrl) if i in idx]
         else:
             [c.set_effect(eff_id, seg_id=seg_id) for c in self.ctrl]
         return self
 
-    def pal(self, val: int, seg_kwd=None, seg_id=None) -> "Installation":
-        if seg_kwd is not None:
-            idx = self._resolve_by_kwd(seg_kwd)
+    def pal(
+        self, val: int, seg_kwd=None, seg_id=None, seg_tags=None, tag_mode="any"
+    ) -> "Installation":
+        if seg_kwd is not None or seg_tags is not None:
+            idx = self._resolve_selector(seg_kwd, seg_tags, tag_mode)
             [c.set_pal(val, seg_id=idx.get(i)) for i, c in enumerate(self.ctrl) if i in idx]
         else:
             [c.set_pal(val, seg_id=seg_id) for c in self.ctrl]
         return self
 
-    def speed(self, val: int, seg_kwd=None, seg_id=None) -> "Installation":
-        if seg_kwd is not None:
-            idx = self._resolve_by_kwd(seg_kwd)
+    def speed(
+        self, val: int, seg_kwd=None, seg_id=None, seg_tags=None, tag_mode="any"
+    ) -> "Installation":
+        if seg_kwd is not None or seg_tags is not None:
+            idx = self._resolve_selector(seg_kwd, seg_tags, tag_mode)
             [c.set_speed(val, seg_id=idx.get(i)) for i, c in enumerate(self.ctrl) if i in idx]
         else:
             [c.set_speed(val, seg_id=seg_id) for c in self.ctrl]

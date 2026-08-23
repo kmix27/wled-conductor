@@ -908,31 +908,34 @@ async def test_generate_basic_layout_records_single_bus_all_five_patterns(fake_w
 
     layouts = await install._generate_basic_layout_records("t0", overlay_bm=3)
 
+    # Roadmap item 5 (tagging): every record now carries a 6th `tags`
+    # element -- empty for plain/primary segments, {"overlay"} for every
+    # overlay segment this generator auto-tags.
     assert layouts["string"] == [
-        ("t0_s0_string", 0, 0, 130, None),
+        ("t0_s0_string", 0, 0, 130, None, set()),
     ]
     assert layouts["boundary"] == [
-        ("t0_s0_trunk", 0, 0, 40, None),
-        ("t0_s0_mid_branch", 1, 40, 80, None),
-        ("t0_s0_upper_branch", 2, 80, 130, None),
+        ("t0_s0_trunk", 0, 0, 40, None, set()),
+        ("t0_s0_mid_branch", 1, 40, 80, None, set()),
+        ("t0_s0_upper_branch", 2, 80, 130, None, set()),
     ]
     assert layouts["string_overlay"] == [
-        ("t0_s0_string", 0, 0, 130, None),
-        ("t0_s0_overlay", 1, 0, 130, 3),
+        ("t0_s0_string", 0, 0, 130, None, set()),
+        ("t0_s0_overlay", 1, 0, 130, 3, {"overlay"}),
     ]
     assert layouts["boundary_string_overlay"] == [
-        ("t0_s0_trunk", 0, 0, 40, None),
-        ("t0_s0_mid_branch", 1, 40, 80, None),
-        ("t0_s0_upper_branch", 2, 80, 130, None),
-        ("t0_s0_overlay", 3, 0, 130, 3),
+        ("t0_s0_trunk", 0, 0, 40, None, set()),
+        ("t0_s0_mid_branch", 1, 40, 80, None, set()),
+        ("t0_s0_upper_branch", 2, 80, 130, None, set()),
+        ("t0_s0_overlay", 3, 0, 130, 3, {"overlay"}),
     ]
     assert layouts["boundary_overlay"] == [
-        ("t0_s0_trunk", 0, 0, 40, None),
-        ("t0_s0_trunk_overlay", 1, 0, 40, 3),
-        ("t0_s0_mid_branch", 2, 40, 80, None),
-        ("t0_s0_mid_branch_overlay", 3, 40, 80, 3),
-        ("t0_s0_upper_branch", 4, 80, 130, None),
-        ("t0_s0_upper_branch_overlay", 5, 80, 130, 3),
+        ("t0_s0_trunk", 0, 0, 40, None, set()),
+        ("t0_s0_trunk_overlay", 1, 0, 40, 3, {"overlay"}),
+        ("t0_s0_mid_branch", 2, 40, 80, None, set()),
+        ("t0_s0_mid_branch_overlay", 3, 40, 80, 3, {"overlay"}),
+        ("t0_s0_upper_branch", 4, 80, 130, None, set()),
+        ("t0_s0_upper_branch_overlay", 5, 80, 130, 3, {"overlay"}),
     ]
 
 
@@ -948,8 +951,8 @@ async def test_generate_basic_layout_records_unmarked_bus_string_and_boundary_bo
 
     layouts = await install._generate_basic_layout_records("t0", overlay_bm=1)
 
-    assert layouts["string"] == [("t0_s0_string", 0, 0, 50, None)]
-    assert layouts["boundary"] == [("t0_s0_unnamed", 0, 0, 50, None)]
+    assert layouts["string"] == [("t0_s0_string", 0, 0, 50, None, set())]
+    assert layouts["boundary"] == [("t0_s0_unnamed", 0, 0, 50, None, set())]
 
 
 async def test_print_basic_layouts_prints_and_returns_named_segments_dict(
@@ -1051,7 +1054,7 @@ async def test_set_layout_chains_with_state_and_seg_in_a_single_push(fake_wled, 
     install.layouts["t0"] = {
         "string": [
             (name, Segment(id=sid, start=start, stop=stop, rev=False, mi=False, bm=bm))
-            for name, sid, start, stop, bm in layouts["string"]
+            for name, sid, start, stop, bm, _tags in layouts["string"]
         ]
     }
     device = install._ctrl["t0"]
@@ -1271,16 +1274,19 @@ async def test_boundary_overlay_seg_kwd_collision_is_expected(fake_wled, tmp_pat
     # Documented, accepted tradeoff (2026-08-21): a bare seg_kwd query for
     # a region's name also matches that region's own overlay segment,
     # since matching is plain substring and the overlay's name necessarily
-    # contains the region's name. Tagging (roadmap item 5) will let this
-    # be disambiguated precisely later; for now, this pins the behavior
-    # down so it doesn't silently change. Doesn't need sync() -- seg_idx
-    # is already staged by set_layout() alone.
+    # contains the region's name. A bare seg_kwd query still can't tell
+    # them apart -- that's the pinned-down behavior below. Roadmap item 5
+    # (tagging) is the actual fix: the generator auto-tags every overlay
+    # segment "overlay", so seg_tags disambiguates precisely -- see the
+    # second half of this test.
     install = await _tree_install(fake_wled, tmp_path)
     records = await install._generate_basic_layout_records("t0", overlay_bm=3)
     install.layouts["t0"] = {
         "boundary_overlay": [
-            (name, Segment(id=sid, start=start, stop=stop, rev=False, mi=False, bm=bm))
-            for name, sid, start, stop, bm in records["boundary_overlay"]
+            (name, Segment(id=sid, start=start, stop=stop, rev=False, mi=False, bm=bm), tags)
+            if tags
+            else (name, Segment(id=sid, start=start, stop=stop, rev=False, mi=False, bm=bm))
+            for name, sid, start, stop, bm, tags in records["boundary_overlay"]
         ]
     }
 
@@ -1295,6 +1301,19 @@ async def test_boundary_overlay_seg_kwd_collision_is_expected(fake_wled, tmp_pat
         if idx["cidx"] == cidx and idx["sidx"] in matched[cidx]
     }
     assert matched_names == {"t0_s0_trunk", "t0_s0_trunk_overlay"}
+
+    # Now the actual roadmap-item-5 fix: seg_tags=["overlay"] disambiguates
+    # precisely where seg_kwd alone can't.
+    assert install.tags_for("t0_s0_trunk_overlay") == {"overlay"}
+    assert install.tags_for("t0_s0_trunk") == set()
+
+    only_overlay = install._resolve_selector(seg_kwd="trunk", seg_tags=["overlay"])
+    only_overlay_names = {
+        name
+        for name, idx in install.seg_idx.items()
+        if idx["cidx"] == cidx and idx["sidx"] in only_overlay.get(cidx, [])
+    }
+    assert only_overlay_names == {"t0_s0_trunk_overlay"}
 
 
 # --- maxseg-aware layout filtering + set_layout(ctrl_name) ------------------
@@ -1563,4 +1582,157 @@ async def test_sync_multiple_controller_failures_raises_first_and_warns_about_re
     assert device1.named_seg_index == {}
     assert install.seg_idx.get("t0_lower") is None
     assert install.seg_idx.get("t1_lower") is None
+
+
+# --- roadmap item 5: segment tagging ----------------------------------------
+#
+# Tags are a wled_control-only bookkeeping concept -- never part of a
+# Segment's wire format, never sent to WLED. Declared either via an optional
+# 3rd element on a named_segments entry (CFG-declarative, mirrors how
+# geometry itself is already declared), or added at runtime via
+# Installation.tag()/untag(). Installation.seg_tags (name -> tags) and
+# Installation.tag_idx (tag -> names) are rebuilt by _rebuild_seg_idx()
+# alongside seg_idx itself -- see that method's docstring for the prune/
+# merge rules that let runtime-added tags survive an unrelated sync() while
+# still clearing out a name a layout switch retired.
+
+TAGGED_INSTALL = {
+    "c0": {
+        "ip": "10.0.0.20",
+        "named_segments": [
+            ("post_left", Segment(id=0, start=0, stop=50, rev=False, mi=False)),
+            (
+                "eave_north_overlay",
+                Segment(id=1, start=50, stop=100, rev=False, mi=False, bm=3),
+                {"overlay"},
+            ),
+        ],
+        "uniform_len_segs": False,
+    },
+}
+
+
+async def test_named_segments_cfg_can_declare_tags(fake_wled):
+    install = await Installation.create(TAGGED_INSTALL)
+    assert install.tags_for("eave_north_overlay") == {"overlay"}
+    assert install.tags_for("post_left") == set()
+    assert install.names_with_tag("overlay") == {"eave_north_overlay"}
+    assert install.names_with_tag("nonexistent") == set()
+
+
+async def test_tag_and_untag_at_runtime(fake_wled):
+    install = await Installation.create(FAKE_INSTALL)
+
+    install.tag("post_left", "porch", "left")
+    assert install.tags_for("post_left") == {"porch", "left"}
+    assert install.names_with_tag("porch") == {"post_left"}
+
+    install.untag("post_left", "left")
+    assert install.tags_for("post_left") == {"porch"}
+    assert install.names_with_tag("left") == set()
+
+    install.untag("post_left")  # no args -> remove everything
+    assert install.tags_for("post_left") == set()
+    assert install.names_with_tag("porch") == set()
+
+
+async def test_tag_raises_on_unknown_segment_name(fake_wled):
+    install = await Installation.create(FAKE_INSTALL)
+    with pytest.raises(KeyError):
+        install.tag("does_not_exist", "x")
+    with pytest.raises(KeyError):
+        install.untag("does_not_exist")
+
+
+async def test_runtime_tag_survives_a_sync_that_does_not_touch_layouts(fake_wled):
+    # _rebuild_seg_idx() runs after every sync(), whether or not that sync
+    # touched layouts at all -- a runtime tag must not get wiped just
+    # because *something else* was synced.
+    install = await Installation.create(FAKE_INSTALL)
+    install.tag("post_left", "porch")
+
+    await install.seg(seg_kwd="post_left", bri=100).sync()
+
+    assert install.tags_for("post_left") == {"porch"}
+
+
+async def test_tags_are_dropped_when_a_layout_switch_retires_the_name(
+    fake_wled, tmp_path
+):
+    install = await _tree_install(fake_wled, tmp_path)
+    install.layouts["t0"] = {
+        "a": [("only_in_a", Segment(id=0, start=0, stop=10, rev=False, mi=False))],
+        "b": [("only_in_b", Segment(id=0, start=0, stop=10, rev=False, mi=False))],
+    }
+    install.set_layout("a")
+    install.tag("only_in_a", "temp")
+    assert install.tags_for("only_in_a") == {"temp"}
+
+    install.set_layout("b")  # only_in_a is no longer a live name
+
+    assert install.tags_for("only_in_a") == set()
+    assert install.names_with_tag("temp") == set()
+    assert "only_in_a" not in install.seg_tags
+
+
+async def test_seg_tags_any_vs_all_mode(fake_wled):
+    install = await Installation.create(FAKE_INSTALL)
+    install.tag("post_left", "a", "b")
+    install.tag("eave_north", "a")
+
+    any_match = install._resolve_selector(seg_tags=["a", "b"], tag_mode="any")
+    all_match = install._resolve_selector(seg_tags=["a", "b"], tag_mode="all")
+
+    def _names(resolved):
+        return {
+            name
+            for name, idx in install.seg_idx.items()
+            if idx["cidx"] in resolved and idx["sidx"] in resolved[idx["cidx"]]
+        }
+
+    assert _names(any_match) == {"post_left", "eave_north"}
+    assert _names(all_match) == {"post_left"}
+
+    with pytest.raises(ValueError):
+        install._resolve_selector(seg_tags=["a"], tag_mode="nonsense")
+
+
+async def test_seg_kwd_and_seg_tags_combine_with_and(fake_wled):
+    install = await Installation.create(TAGGED_INSTALL)
+
+    # seg_kwd alone matches both eave_north_overlay (substring "north") --
+    # only one candidate here, so add a second "north"-bearing segment to
+    # actually exercise the AND-narrowing.
+    install.tag("post_left", "north")  # deliberately not name-matching "north"
+
+    install.seg(seg_kwd="north", seg_tags=["overlay"], fx=9)
+
+    device = install._ctrl["c0"]
+    touched = [s.tocommand() for s in device.state.seg if s.tocommand()]
+    assert len(touched) == 1
+    assert touched[0]["id"] == 1  # eave_north_overlay, not post_left
+    assert touched[0]["fx"] == 9
+
+
+async def test_basic_layout_boundary_overlay_auto_tags_overlay_segments(
+    fake_wled, tmp_path
+):
+    install = await _tree_install(fake_wled, tmp_path)
+    records = await install._generate_basic_layout_records("t0", overlay_bm=3)
+
+    tags_by_name = {name: tags for name, sid, start, stop, bm, tags in records["boundary_overlay"]}
+    assert tags_by_name["t0_s0_trunk"] == set()
+    assert tags_by_name["t0_s0_trunk_overlay"] == {"overlay"}
+    assert tags_by_name["t0_s0_mid_branch_overlay"] == {"overlay"}
+    assert tags_by_name["t0_s0_upper_branch_overlay"] == {"overlay"}
+
+
+async def test_format_segment_record_renders_tags_as_third_tuple_element(fake_wled):
+    line_no_tags = Installation._format_segment_record("n", 0, 0, 10)
+    line_with_tags = Installation._format_segment_record("n", 0, 0, 10, bm=2, tags={"overlay"})
+
+    assert line_no_tags == '("n", Segment(id=0, start=0, stop=10, rev=False, mi=False))'
+    assert line_with_tags == (
+        '("n", Segment(id=0, start=0, stop=10, rev=False, mi=False, bm=2), {\'overlay\'})'
+    )
 

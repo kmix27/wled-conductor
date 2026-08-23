@@ -36,6 +36,27 @@ from wled_control.parse_effect_metadata import parse_effects
 from wled_control._async import _fetch_concurrent
 
 
+def _normalize_named_entry(entry: tuple) -> tuple[str, Segment, set[str]]:
+    """Accept either a ``(name, Segment)`` pair (today's ``named_segments``/
+    layout-entry convention) or a ``(name, Segment, tags)`` triple (roadmap
+    item 5, tagging) and return the triple form uniformly, defaulting to an
+    empty tag set for the 2-tuple case. ``tags`` may be any iterable of
+    strings; always normalized to a ``set``.
+
+    Central so ``make_named_segs()``/``stage_layout()`` both accept either
+    shape identically, without ``named_segments``'s existing 2-tuple
+    convention ever having to change for callers who don't use tags --
+    including every existing hand-written CFG and every fragment of
+    ``installation.py``'s wizard/basic-layouts generators that don't
+    (yet) emit a 3rd element.
+    """
+    if len(entry) == 2:
+        name, seg = entry
+        return name, seg, set()
+    name, seg, tags = entry
+    return name, seg, set(tags)
+
+
 class Device:
     """One physical WLED controller (one IP, one ``/json`` state)."""
 
@@ -52,6 +73,14 @@ class Device:
         self.n_seg = len(self.state.seg)
         self.state_uri = "/json/state"
         self.named_seg_index: dict[str, int] = {}
+        # {segment_name: {tag, ...}} -- roadmap item 5 (tagging). Populated
+        # from an optional 3rd element on named_segments/layout entries
+        # (see _normalize_named_entry()) by make_named_segs()/
+        # stage_layout(); merged into Installation.seg_tags by
+        # Installation._rebuild_seg_idx(), which is also where runtime
+        # tags added via Installation.tag() live on top of whatever's
+        # declared here.
+        self.named_tags: dict[str, set[str]] = {}
         self.uniform_len_segs = False
         self.maxseg_override: Optional[int] = None
         # set by stage_layout() (Installation.set_layout()) when a layout
@@ -273,11 +302,12 @@ class Device:
         self.state.update(dict(**kwargs))
         return self
 
-    def stage_layout(self, entries: list[tuple[str, Segment]], maxseg: int) -> None:
+    def stage_layout(self, entries: list[tuple], maxseg: int) -> None:
         """Locally stage ``entries`` (one layout's resolved ``(name,
-        Segment)`` list, in id order) as this device's pending segment
-        geometry -- no network I/O. Called by ``Installation.
-        set_layout()``.
+        Segment)`` list, in id order -- or ``(name, Segment, tags)`` if the
+        layout declares tags, see ``_normalize_named_entry()``) as this
+        device's pending segment geometry -- no network I/O. Called by
+        ``Installation.set_layout()``.
 
         Replaces ``self.state.seg``/``self.state._seg_map`` with fresh
         ``Segment`` objects for the target layout's ids, each freshly
@@ -324,10 +354,12 @@ class Device:
             "seg": self.state.seg,
             "seg_map": dict(self.state._seg_map),
             "named_seg_index": dict(self.named_seg_index),
+            "named_tags": dict(self.named_tags),
             "n_seg": self.n_seg,
         }
+        normalized = [_normalize_named_entry(e) for e in entries]
         new_segs = []
-        for name, seg in entries:
+        for name, seg, _tags in normalized:
             staged = Segment(id=seg.id)
             fields = {
                 "start": seg.start,
@@ -343,9 +375,10 @@ class Device:
         self.state.seg = new_segs
         self.state._seg_map = {s.id: s for s in new_segs}
         self.state._updated.add("seg")
-        self.named_seg_index = {name: seg.id for name, seg in entries}
-        self.n_seg = len(entries)
-        self._pending_prune_from = len(entries)
+        self.named_seg_index = {name: seg.id for name, seg, _tags in normalized}
+        self.named_tags = {name: tags for name, seg, tags in normalized if tags}
+        self.n_seg = len(normalized)
+        self._pending_prune_from = len(normalized)
         self._pending_prune_maxseg = maxseg
 
     async def update(self, record_history: bool = True) -> "Device":
@@ -391,6 +424,7 @@ class Device:
                 self.state.seg = snap["seg"]
                 self.state._seg_map = snap["seg_map"]
                 self.named_seg_index = snap["named_seg_index"]
+                self.named_tags = snap["named_tags"]
                 self.n_seg = snap["n_seg"]
                 self._pending_prune_from = None
                 self._pending_prune_maxseg = None
@@ -538,11 +572,16 @@ class Device:
         return self
 
     async def make_named_segs(self, named_offsets) -> "Device":
-        self.named_seg_index = {}
-        seg_data = [seg.todict() for name, seg in named_offsets]
-        self.named_seg_index = {name: seg.id for name, seg in named_offsets}
+        """Apply ``named_offsets`` (``(name, Segment)`` pairs, or
+        ``(name, Segment, tags)`` triples -- see ``_normalize_named_entry()``)
+        as this device's live segments, and record ``named_seg_index``/
+        ``named_tags`` from them."""
+        entries = [_normalize_named_entry(e) for e in named_offsets]
+        seg_data = [seg.todict() for name, seg, _tags in entries]
+        self.named_seg_index = {name: seg.id for name, seg, _tags in entries}
+        self.named_tags = {name: tags for name, seg, tags in entries if tags}
         await self.post_state({"seg": seg_data})
-        self.n_seg = len(named_offsets)
+        self.n_seg = len(entries)
         return self
 
     async def split_segs(self, lower_len: int) -> "Device":
