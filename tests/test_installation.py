@@ -435,9 +435,9 @@ async def test_generate_segment_config_reconstructs_real_world_boundary_pattern(
     lines = await install._generate_segment_config("t0")
 
     assert lines == [
-        '("t0_s0_trunk", Segment(id=0, start=0, stop=40, rev=False, mi=False))',
-        '("t0_s0_mid_branch", Segment(id=1, start=40, stop=80, rev=False, mi=False))',
-        '("t0_s0_upper_branch", Segment(id=2, start=80, stop=130, rev=False, mi=False))',
+        '("t0_s0_trunk", Segment(id=0, start=0, stop=40, rev=False, mi=False, bm=0))',
+        '("t0_s0_mid_branch", Segment(id=1, start=40, stop=80, rev=False, mi=False, bm=0))',
+        '("t0_s0_upper_branch", Segment(id=2, start=80, stop=130, rev=False, mi=False, bm=0))',
     ]
 
 
@@ -456,7 +456,7 @@ async def test_generate_segment_config_scaffolds_placeholder_for_unmarked_bus(
     lines = await install._generate_segment_config("t0")
 
     assert lines == [
-        '("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False))',
+        '("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False, bm=0))',
     ]
 
 
@@ -484,8 +484,8 @@ async def test_generate_segment_config_orders_strings_by_global_start_not_pin(
     lines = await install._generate_segment_config("t0")
 
     assert lines == [
-        '("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False))',
-        '("t0_s1_unnamed", Segment(id=1, start=50, stop=100, rev=False, mi=False))',
+        '("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False, bm=0))',
+        '("t0_s1_unnamed", Segment(id=1, start=50, stop=100, rev=False, mi=False, bm=0))',
     ]
 
 
@@ -507,7 +507,7 @@ async def test_generate_segment_config_skips_non_conforming_label_with_warning(
 
     assert not any("knot_hole" in line for line in lines)
     assert lines == [
-        '("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False))',
+        '("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False, bm=0))',
     ]
 
 
@@ -544,10 +544,10 @@ async def test_generate_installation_config_returns_dict_of_lines_per_controller
 
     assert set(per_ctrl.keys()) == {"c0", "c1"}
     assert per_ctrl["c0"] == [
-        '("c0_s0_unnamed", Segment(id=0, start=0, stop=260, rev=False, mi=False))',
+        '("c0_s0_unnamed", Segment(id=0, start=0, stop=260, rev=False, mi=False, bm=0))',
     ]
     assert per_ctrl["c1"] == [
-        '("c1_s0_unnamed", Segment(id=0, start=0, stop=260, rev=False, mi=False))',
+        '("c1_s0_unnamed", Segment(id=0, start=0, stop=260, rev=False, mi=False, bm=0))',
     ]
 
 
@@ -567,7 +567,7 @@ async def test_print_segment_config_prints_and_returns_the_same_text(
 
     expected = (
         "named_segments = [\n"
-        '    ("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False)),\n'
+        '    ("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False, bm=0)),\n'
         "]"
     )
     assert result == expected
@@ -909,32 +909,35 @@ async def test_generate_basic_layout_records_single_bus_all_five_patterns(fake_w
     layouts = await install._generate_basic_layout_records("t0", overlay_bm=3)
 
     # Roadmap item 5 (tagging): every record now carries a 6th `tags`
-    # element -- empty for plain/primary segments, {"overlay"} for every
-    # overlay segment this generator auto-tags.
+    # element -- {"primary"} for plain/non-overlay segments, {"overlay"}
+    # for every overlay segment this generator auto-tags. Every primary
+    # entry also explicitly carries bm=0 (rather than None) so a layout
+    # switch can't silently inherit a stale blend mode WLED left on that
+    # segment id from a previous, overlay-using layout.
     assert layouts["string"] == [
-        ("t0_s0_string", 0, 0, 130, None, set()),
+        ("t0_s0_string", 0, 0, 130, 0, {"primary"}),
     ]
     assert layouts["boundary"] == [
-        ("t0_s0_trunk", 0, 0, 40, None, set()),
-        ("t0_s0_mid_branch", 1, 40, 80, None, set()),
-        ("t0_s0_upper_branch", 2, 80, 130, None, set()),
+        ("t0_s0_trunk", 0, 0, 40, 0, {"primary"}),
+        ("t0_s0_mid_branch", 1, 40, 80, 0, {"primary"}),
+        ("t0_s0_upper_branch", 2, 80, 130, 0, {"primary"}),
     ]
     assert layouts["string_overlay"] == [
-        ("t0_s0_string", 0, 0, 130, None, set()),
+        ("t0_s0_string", 0, 0, 130, 0, {"primary"}),
         ("t0_s0_overlay", 1, 0, 130, 3, {"overlay"}),
     ]
     assert layouts["boundary_string_overlay"] == [
-        ("t0_s0_trunk", 0, 0, 40, None, set()),
-        ("t0_s0_mid_branch", 1, 40, 80, None, set()),
-        ("t0_s0_upper_branch", 2, 80, 130, None, set()),
+        ("t0_s0_trunk", 0, 0, 40, 0, {"primary"}),
+        ("t0_s0_mid_branch", 1, 40, 80, 0, {"primary"}),
+        ("t0_s0_upper_branch", 2, 80, 130, 0, {"primary"}),
         ("t0_s0_overlay", 3, 0, 130, 3, {"overlay"}),
     ]
     assert layouts["boundary_overlay"] == [
-        ("t0_s0_trunk", 0, 0, 40, None, set()),
+        ("t0_s0_trunk", 0, 0, 40, 0, {"primary"}),
         ("t0_s0_trunk_overlay", 1, 0, 40, 3, {"overlay"}),
-        ("t0_s0_mid_branch", 2, 40, 80, None, set()),
+        ("t0_s0_mid_branch", 2, 40, 80, 0, {"primary"}),
         ("t0_s0_mid_branch_overlay", 3, 40, 80, 3, {"overlay"}),
-        ("t0_s0_upper_branch", 4, 80, 130, None, set()),
+        ("t0_s0_upper_branch", 4, 80, 130, 0, {"primary"}),
         ("t0_s0_upper_branch_overlay", 5, 80, 130, 3, {"overlay"}),
     ]
 
@@ -951,8 +954,8 @@ async def test_generate_basic_layout_records_unmarked_bus_string_and_boundary_bo
 
     layouts = await install._generate_basic_layout_records("t0", overlay_bm=1)
 
-    assert layouts["string"] == [("t0_s0_string", 0, 0, 50, None, set())]
-    assert layouts["boundary"] == [("t0_s0_unnamed", 0, 0, 50, None, set())]
+    assert layouts["string"] == [("t0_s0_string", 0, 0, 50, 0, {"primary"})]
+    assert layouts["boundary"] == [("t0_s0_unnamed", 0, 0, 50, 0, {"primary"})]
 
 
 async def test_print_basic_layouts_prints_and_returns_named_segments_dict(
@@ -1305,7 +1308,7 @@ async def test_boundary_overlay_seg_kwd_collision_is_expected(fake_wled, tmp_pat
     # Now the actual roadmap-item-5 fix: seg_tags=["overlay"] disambiguates
     # precisely where seg_kwd alone can't.
     assert install.tags_for("t0_s0_trunk_overlay") == {"overlay"}
-    assert install.tags_for("t0_s0_trunk") == set()
+    assert install.tags_for("t0_s0_trunk") == {"primary"}
 
     only_overlay = install._resolve_selector(seg_kwd="trunk", seg_tags=["overlay"])
     only_overlay_names = {
@@ -1721,7 +1724,7 @@ async def test_basic_layout_boundary_overlay_auto_tags_overlay_segments(
     records = await install._generate_basic_layout_records("t0", overlay_bm=3)
 
     tags_by_name = {name: tags for name, sid, start, stop, bm, tags in records["boundary_overlay"]}
-    assert tags_by_name["t0_s0_trunk"] == set()
+    assert tags_by_name["t0_s0_trunk"] == {"primary"}
     assert tags_by_name["t0_s0_trunk_overlay"] == {"overlay"}
     assert tags_by_name["t0_s0_mid_branch_overlay"] == {"overlay"}
     assert tags_by_name["t0_s0_upper_branch_overlay"] == {"overlay"}
@@ -1731,7 +1734,7 @@ async def test_format_segment_record_renders_tags_as_third_tuple_element(fake_wl
     line_no_tags = Installation._format_segment_record("n", 0, 0, 10)
     line_with_tags = Installation._format_segment_record("n", 0, 0, 10, bm=2, tags={"overlay"})
 
-    assert line_no_tags == '("n", Segment(id=0, start=0, stop=10, rev=False, mi=False))'
+    assert line_no_tags == '("n", Segment(id=0, start=0, stop=10, rev=False, mi=False, bm=0))'
     assert line_with_tags == (
         '("n", Segment(id=0, start=0, stop=10, rev=False, mi=False, bm=2), {\'overlay\'})'
     )

@@ -563,16 +563,27 @@ class Installation:
         seg_id: int,
         start: int,
         stop: int,
-        bm: Optional[int] = None,
+        bm: Optional[int] = 0,
         tags: Optional[set[str]] = None,
     ) -> str:
         """One segment record as a pasteable ``("name", Segment(id=..,
-        start=.., stop=.., rev=False, mi=False))`` source line -- used by
-        ``_generate_segment_records()``'s 4-tuples (``bm``/``tags``
-        omitted, no change from before), and ``_generate_basic_layout_
-        records()``'s 6-tuples (``bm`` included when a pattern's overlay
-        needs one; ``tags`` included for roadmap-item-5-aware patterns,
-        e.g. every overlay segment's auto-applied ``"overlay"`` tag).
+        start=.., stop=.., rev=False, mi=False, bm=0))`` source line --
+        used by ``_generate_segment_records()``'s 4-tuples (``bm`` now
+        defaults to ``0``, ``tags`` still omitted) and ``_generate_basic_
+        layout_records()``'s 6-tuples (``bm`` always passed explicitly --
+        ``0`` for a primary entry, the caller's ``overlay_bm`` for an
+        overlay entry; ``tags`` included for roadmap-item-5-aware
+        patterns, e.g. every overlay segment's auto-applied ``"overlay"``
+        tag).
+
+        ``bm`` defaulting to ``0`` (rather than being omitted) matters:
+        WLED only updates the fields present in an outgoing diff, so a
+        segment id that previously carried a non-default blend mode from
+        a different, overlay-using layout would otherwise silently keep
+        it after switching to a layout whose generated config never
+        mentions ``bm`` at all -- confirmed against real hardware
+        (2026-08-23). Pass ``bm=None`` explicitly to opt back out and omit
+        the field entirely, if some future caller genuinely needs to.
 
         When ``tags`` is non-empty, renders a 3rd tuple element -- e.g.
         ``("name", Segment(...), {"overlay"})`` -- which
@@ -730,9 +741,16 @@ class Installation:
         ``self.layouts[ctr_name][layout_name]``/``set_layout()`` expect;
         those only ever get built from the pasted, hand-reviewed CFG this
         generator's printed text produces (see ``print_basic_layouts()``).
-        ``tags`` is an empty set for every plain/primary segment, and
-        ``{"overlay"}`` for every overlay segment this generator creates
-        (roadmap item 5).
+        ``tags`` is ``{"primary"}`` for every plain/non-overlay segment,
+        and ``{"overlay"}`` for every overlay segment this generator
+        creates (roadmap item 5) -- every primary entry also explicitly
+        carries ``bm=0``, for the same reason ``_format_segment_record()``
+        now defaults ``bm`` to ``0`` rather than omitting it (see that
+        method's docstring): a layout switch whose generated config never
+        mentions ``bm`` at all must not silently inherit whatever blend
+        mode a previous, overlay-using layout left on that segment id --
+        confirmed against real hardware (2026-08-23) that WLED does
+        exactly that when ``bm`` is left off a diff.
 
         - ``"string"``: one segment per bus, always its full
           ``bus_start``->``bus_end`` range, regardless of any interior
