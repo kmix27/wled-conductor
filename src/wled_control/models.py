@@ -33,7 +33,7 @@ from __future__ import annotations
 import warnings
 from dataclasses import asdict, dataclass, field
 from dataclasses import fields as dataclass_fields
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 
 def _known_field_names(cls) -> set[str]:
@@ -131,14 +131,14 @@ class Segment:
     of: Optional[int] = field(default=None)
     on: Optional[bool] = field(default=None)
     frz: Optional[bool] = field(default=None)
-    bri: Optional[int] = field(default=None)
+    bri: Optional[Union[int, str]] = field(default=None)  # int, or "~"/"~-"/"w~N" to step
     cct: Optional[int] = field(default=None)
     set: Optional[int] = field(default=None)
     col: Optional[list] = field(default=None)
-    fx: Optional[int] = field(default=None)
-    sx: Optional[int] = field(default=None)
-    ix: Optional[int] = field(default=None)
-    pal: Optional[int] = field(default=None)
+    fx: Optional[Union[int, str]] = field(default=None)  # int, or "~"/"~-"/"r"
+    sx: Optional[Union[int, str]] = field(default=None)  # int, or "~"/"~-" to step
+    ix: Optional[Union[int, str]] = field(default=None)  # int, or "~"/"~-" to step
+    pal: Optional[Union[int, str]] = field(default=None)  # int, or "~"/"~-"/"r"
     c1: Optional[int] = field(default=None)
     c2: Optional[int] = field(default=None)
     c3: Optional[int] = field(default=None)
@@ -339,9 +339,19 @@ class State:
         """Build a State from a raw WLED ``/json`` or ``/json/state`` response.
         Fields the installed firmware sends that this package doesn't model
         yet are dropped (with a warning) instead of raising -- see the module
-        docstring for why this matters across firmware upgrades."""
+        docstring for why this matters across firmware upgrades.
+
+        WLED represents "no preset/playlist active" as the literal integer
+        ``-1`` for both ``ps`` and ``pl``, rather than omitting the field.
+        Normalized to ``None`` here so "not active" and "field not present"
+        are distinguishable without every caller needing to know the magic
+        number."""
         recognized, unknown = _split_known_unknown(cls, data)
         obj = cls(**recognized)
+        if obj.ps == -1:
+            obj.ps = None
+        if obj.pl == -1:
+            obj.pl = None
         if unknown:
             obj._unknown = unknown
             _warn_unknown(cls, unknown)
@@ -430,7 +440,7 @@ class State:
         return self.playlist is not None
 
 
-@dataclass
+@dataclass(frozen=True)
 class Bus:
     """One physical LED output/bus, as configured on WLED's
     ``/settings/leds`` UI page and reported by ``GET /json/cfg`` under
