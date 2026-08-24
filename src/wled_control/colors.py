@@ -13,11 +13,29 @@ fixed along the way:
 from __future__ import annotations
 
 from enum import Enum
-
+from typing import Optional
 import numpy as np
 from itertools import pairwise
+import colorsys
 
-
+class ColorConstants: 
+    WHITE_EFFICIENCY = 0.45
+    RGB_HEADROOM = 1.0- WHITE_EFFICIENCY
+    MIN_FLOAT_VALUE = 0.0 
+    MAX_FLOAT_VALUE = 1.0
+    MIN_INT_VALUE = 0
+    MAX_INT_VALUE = 255
+    R_RGB_LUM = 0.299
+    R_RGBW_LUM = 0.1645
+    R_X_WEIGHT = 0.4124564
+    R_Y_WEIGHT = 0.2126729
+    R_Z_WEIGHT = 0.0193339
+    G_RGB_LUM = 0.587
+    G_RGBW_LUM = 0.3229
+    G_X_WEIGHT = 0.3575761
+    G_Y_WEIGHT = 0.7151522
+    G_Z_WEIGHT = 0.1191920
+    
 class CTemp(Enum):
     """Warm/cool/neutral bias used by :meth:`LEDUtils.tinted_white`."""
 
@@ -25,72 +43,184 @@ class CTemp(Enum):
     COOL = 1
     NEUTRAL = 2
 
+class ColorComponent(Enum):
+    """RGB channel identity plus its luminance coefficient (Rec. 601), and XYZ conversion weight."""
 
-class RGB(Enum):
-    """RGB channel identity plus its luminance coefficient (Rec. 601)."""
-
-    R = (0, 0.299)
-    G = (1, 0.587)
-    B = (2, 0.114)
+    # ToDo - handle rgbw 
+    R = (0, 'R', 0.299, 0.1645, 0.4124564, 0.2126729, 0.0193339)
+    G = (1, 'G', 0.587, 0.3229,0.3575761, 0.7151522, 0.1191920 )
+    B = (2, 'B', 0.114, .0627, 0.1804375, 0.0721750, 0.9503041 )
+    W = (3, 'W', 1.0, 0.45, 0.95047 * ColorConstants.WHITE_EFFICIENCY, 1.0 * ColorConstants.WHITE_EFFICIENCY, 1.08883 * ColorConstants.WHITE_EFFICIENCY)
 
     def __init__(self, *args):
         self._value_ = args[0]
-        self.lc = args[1]
         self.idx = args[0]
+        self.channel_name = args[1]
+        # luminosity coef
+        self.rgb_lc = args[2]
+        self.rgbw_lc = args[3]
+        # weights for matrix transform
+        self.wx =  args[4] 
+        self.wy = args[5]
+        self.wz = args[6]
 
 
-class CVal(int):
-    """A single 0-255 color channel value, validated on construction."""
+class CVal:
+    """A single color channel value, 
+    int bounded 0-255
+    float bounded 0.0-1.0
+    validated on construction."""
 
-    def __init__(self, value):
-        MIN_VALUE = 0
-        MAX_VALUE = 255
-        if not (MIN_VALUE <= value <= MAX_VALUE):
-            raise ValueError(f"RGB components must be between 0 and 255. Got {value}")
-        self.value = value
-        self.v = value
+    def __init__(self, value : int|float, channel: "ColorComponent" , is_rgbw = False):
+   
+        
+        if isinstance(value, float):
+            if not (ColorConstants.MIN_FLOAT_VALUE <= value <= ColorConstants.MAX_FLOAT_VALUE):
+                raise ValueError(f"RGB float components must be between 0.0 and 1.0. got {value}")
+            self.normalized_value = self.nv = value
+            self.value = self.v = round(value * 255)
+        elif isinstance(value, int): 
+            if not (ColorConstants.MIN_INT_VALUE <= value <= ColorConstants.MAX_INT_VALUE):
+                raise ValueError(f"RGB int components must be between 0 and 255. Got {value}")
+            self.value = self.v = value
+            self.normalized_value = self.nv = value / 255 
+        else:
+            raise TypeError(f"Unable to convert type {type(value)} to CVal, pass int | float")
+        self.linearized_value = self.lv =  self.nv ** 2.2
+        self.channel = channel
+        self.is_rgbw= is_rgbw
+        self.lcv = self.value * (self.channel.rgbw_lc if self.is_rgbw else self.channel.rgb_lc)
+    def __repr__(self) -> str: 
+        return f"<CVal(value={self.value}, channel=ColorComponent.{self.channel.channel_name}, is_rgbw={self.is_rgbw} )>"
+
+    
+    def d65mt(self): 
+        """
+        to CIE XYZ (Using standard D65 matrix transformation)
+        return Tuple (x,y,z) 
+
+        """
+        if self.is_rgbw and self.channel.value != 3: # white channel weights are pre-scaled 
+            return self.lv * self.channel.wx * ColorConstants.RGB_HEADROOM,  self.lv * self.channel.wy * ColorConstants.RGB_HEADROOM, self.lv * self.channel.wz * ColorConstants.RGB_HEADROOM
+        return self.lv * self.channel.wx,  self.lv * self.channel.wy, self.lv * self.channel.wz
+        
 
 
 class Color:
     """An RGB color with convenience accessors for the shapes WLED expects."""
 
     def __init__(self, *args):
-        if len(args) != 3:
-            raise ValueError("Color needs three values")
-        self.r = CVal(args[0]).v
-        self.g = CVal(args[1]).v
-        self.b = CVal(args[2]).v
-        self.red = self.r
-        self.green = self.g
-        self.blue = self.b
+        # if len(args) != 3|4:
+        #     raise ValueError("Color needs three values")
+        self.is_rgbw = len(args) == 4
+        self._r = CVal(args[0], ColorComponent.R, self.is_rgbw)
+        self._g = CVal(args[1], ColorComponent.G, self.is_rgbw )
+        self._b = CVal(args[2], ColorComponent.B,  self.is_rgbw)
+        
+        # unscaled 0-255 rgb values
+        self.red = self.r = self._r.v
+        self.green = self.g = self._g.v
+        self.blue = self.b = self._b.v
+        # self.white = None if not self.is_rgbw else self._w.v
+        # scaled 0-1 rgb values
+        self.sr = self._r.nv
+        self.sg = self._g.nv
+        self.sb = self._b.nv
+        # self.sw = None if self.is_rgbw else self._w.nv
+        if self.is_rgbw:
+            self._w = CVal(args[3], ColorComponent.W, True )
+            self.sw = self._w.nv
+            self.white = self._w.v
+
+
         self.name = None
 
     @property
     def hex(self) -> str:
+        # ToDo - handle rgbw 
         return f"#{self.red:02x}{self.green:02x}{self.blue:02x}"
+    
+    @property
+    def _hls(self) -> list:
+        # ToDo - handle rgbw 
+        h, l, s = colorsys.rgb_to_hls(self.sr, self.sg, self.sb)
+        return [h,l,s]
+    
+    @property
+    def hue_degrees(self) -> int:
+        # ToDo - handle rgbw 
+        return round(self._hls[0] *360)
+    
+    @property
+    def lightness_percent(self) -> int:
+        # ToDo - handle rgbw 
+        return round(self._hls[1] *100)
+    
+    @property
+    def saturation_percent(self) -> int:
+        # ToDo - handle rgbw 
+        return round(self._hls[2] *100)
 
     @property
     def tuple(self) -> tuple:
-        return (self.red, self.green, self.blue)
+        if not self.is_rgbw:
+            return (self.red, self.green, self.blue)
+        return (self.red, self.green, self.blue, self.white)
+    
+    @property
+    def ctuple(self) -> tuple:
+        if not self.is_rgbw:
+            return (self._r, self._g, self._b)
+        return (self._r, self._g, self._b, self._w)
 
     @property
     def list(self) -> list:
-        return [self.red, self.green, self.blue]
+        if not self.is_rgbw:
+            return [self.red, self.green, self.blue]
+        return [self.red, self.green, self.blue, self.white]
+    
+    @property 
+    def clist(self) -> list:
+        if not self.is_rgbw:
+            return [self._r, self._g, self._b]
+        return [self._r, self._g, self._b, self._w]
 
     @property
     def lum(self) -> int:
         """Perceived luminance (Rec. 601 weights)."""
-        return round((self.r * 0.299) + (self.g * 0.587) + (self.b * 0.114))
+        return sum([round(chan.lcv) for chan in self.clist] )
+    
+    def to_lab(self): 
+        return ColorUtils.rgb_to_lab(*self.clist)
+    
+    def delta_e(self, other:Color) -> float:
+        return ColorUtils.delta_e_cie76(self, other)
 
     def __str__(self) -> str:
         return self.hex
 
     def __repr__(self) -> str:
+        if self.is_rgbw:
+            return f"Color(red={self.red}, green={self.green}, blue={self.blue}, white={self.white} )"
         return f"Color(red={self.red}, green={self.green}, blue={self.blue})"
 
     def _set_name(self, name):
         self.name = name
         return self
+
+class PaletteColor(Color):
+    """
+    Palette colors include a gradient position as the first element of a  
+    """
+    # ToDo - research/test how controllers driving rgbw lights define their palettes
+    def __init__(self, *args):
+        # if len(args) != 4|5:
+        #     raise ValueError("PaletteColor needs four or five values, got {len(args)}")
+        self.position = self.pos = args[0]
+        self.normalized_position = self.npos = args[0]/ 255
+        super().__init__(*args[1:])
+
+
 
 
 class Colors(Enum):
@@ -106,12 +236,82 @@ class Colors(Enum):
         self.value._set_name(self.name)
 
 
+class ColorUtils:
+
+    def __init__():
+        pass 
+
+    @staticmethod
+    def rgb_to_lab(r: int|CVal, g: int|CVal, b: int|CVal, w: Optional[int|CVal]=None ) -> tuple[float, float, float]:
+        """Converts 0-255 sRGB values to CIE LAB color space.
+        returns (L,A,B)
+        """
+        # enforce CVal conversion
+        is_rgbw = True if w is not None else False 
+        r = r if isinstance(r, CVal) else CVal(r, CC.R, is_rgbw )
+        g = g if isinstance(g, CVal) else CVal(g, CC.G, is_rgbw )
+        b = b if isinstance(b, CVal) else CVal(b, CC.B, is_rgbw) 
+        w_transforms = (0.0,0.0,0.0)
+        if is_rgbw: 
+            w = w if isinstance(w, CVal) else CVal(b, CC.W, True)
+            w_transforms = w.d65mt()
+        transforms = [
+            r.d65mt(),
+            g.d65mt(), 
+            b.d65mt(),
+            w_transforms
+        ]
+        # apply D65 matrix transform to linierized rgb vals for xyz conversion
+        x = sum([i[0] for i in transforms])
+        y = sum([i[1] for i in transforms])
+        z = sum([i[2] for i in transforms])
+        # Normalize for D65 White Point Reference (X=95.047, Y=100.000, Z=108.883)
+        x /= 0.95047
+        y /= 1.00000
+        z /= 1.08883
+        # Apply the non-linear transformation function for LAB space
+        fx = x ** (1/3) if x > 0.008856 else (7.787 * x) + (16 / 116)
+        fy = y ** (1/3) if y > 0.008856 else (7.787 * y) + (16 / 116)
+        fz = z ** (1/3) if z > 0.008856 else (7.787 * z) + (16 / 116)
+        # Compute final L*, a*, b* values
+        l_val = (116 * fy) - 16
+        a_val = 500 * (fx - fy)
+        b_val = 200 * (fy - fz)
+
+        return l_val, a_val, b_val
+    
+    @staticmethod
+    def euclidian_distance(t1:tuple[float, float,float], t2:tuple[float, float,float] ) -> float:
+        l1, a1, b1 = t1
+        l2, a2, b2 = t2
+        return ((l1 - l2) ** 2 + (a1 - a2) ** 2 + (b1 - b2) ** 2) ** 0.5
+    
+    @staticmethod
+    def delta_e_cie76(rgb1: Color|tuple[int, int, int], rgb2: Color|tuple[int, int, int]|tuple[float, float,float]) -> float:
+        """
+        Calculates the CIE76 Delta E color distance between two RGB colors.
+        Which is the euclidian distance in LAB color space
+        """
+        if not isinstance(rgb1, Color):
+            rgb1 = Color(*rgb1) 
+        if not isinstance(rgb2, Color):
+            rgb2= Color(*rgb2) 
+        return ColorUtils.euclidian_distance(rgb1.to_lab(), rgb2.to_lab())
+    
+    
+    @staticmethod
+    def mean_lab_lum(colors:list[Color]) -> float:
+        from  statistics import mean 
+        return mean([c.to_lab()[0] for c in colors])
+
+        
+
 class LEDUtils:
     """Standalone helpers that don't belong to a single Device/Installation."""
 
     @staticmethod
     def tinted_white(
-        bias: RGB,
+        bias: ColorComponent,
         temp: CTemp,
         lum: CVal,
         width: CVal,
@@ -127,13 +327,13 @@ class LEDUtils:
         rand_lum = np.random.randint(lum - width, width + lum)
         base = [rand_lum, rand_lum, rand_lum]
         if temp == CTemp.COOL:
-            base[RGB.R.idx] -= temp_comp
-            base[RGB.G.idx] -= temp_comp
-            base[RGB.B.idx] += temp_shift
+            base[ColorComponent.R.idx] -= temp_comp
+            base[ColorComponent.G.idx] -= temp_comp
+            base[ColorComponent.B.idx] += temp_shift
         elif temp == CTemp.WARM:
-            base[RGB.R.idx] += temp_comp
-            base[RGB.G.idx] += temp_comp
-            base[RGB.B.idx] -= temp_shift
+            base[ColorComponent.R.idx] += temp_comp
+            base[ColorComponent.G.idx] += temp_comp
+            base[ColorComponent.B.idx] -= temp_shift
         color = [
             int(v + bias_shift) if i == bias.idx else int(v - bias_comp)
             for i, v in enumerate(base)
