@@ -162,6 +162,9 @@ class Device:
         """Page through ``/json/palx`` and return ``{palette_id: raw_gradient_stops}``
         for every custom and usermod palette this controller has.
 
+        This is a less stable hack because WLED doesn't support pagination.
+        https://github.com/frenck/python-wled/issues/2097
+
         The plain ``/json`` response's top-level ``"palettes"`` array (what
         populates ``self.palettes``) is a hardcoded, compile-time list of
         *built-in* palette names only -- WLED has never generated it from the
@@ -179,18 +182,36 @@ class Device:
         the gradient stops this returns against your original palette
         upload files to confirm which id is which before re-saving presets.
         """
-        handler = WLED(self.ip)
+        import aiohttp
+        from yarl import URL
+        import json
+        # handler = WLED(self.ip)
+        session = aiohttp.ClientSession()
+        headers = {
+            "Accept": "application/json, text/plain, */*",
+        }
         page = 0
         max_page = None
         out: dict[int, list] = {}
         try:
             while max_page is None or page <= max_page:
-                resp = await handler.request(uri=f"/json/palx?page={page}", method="GET")
-                max_page = resp["m"]
-                out.update({int(pid): data for pid, data in resp.get("p", {}).items()})
+                url = URL.build(scheme="http", host=self.ip, port=80, path="/json/palx", query={"page":page})
+                # resp = await handler.request(uri=f"/json/palx?page={page}", method="GET")
+                response = await session.request(
+                    "GET",
+                    url,
+                    headers=headers
+                )
+                contents = await response.read()
+                contents = contents.decode("utf-8")
+                contents = json.loads(contents)
+                response.close()
+                max_page = contents["m"]
+                out.update({int(pid): data for pid, data in contents.get("p", {}).items()})
                 page += 1
         finally:
-            await handler.close()
+            # await handler.close()
+            await session.close()
         return out
 
     async def post_state(self, data=None):
