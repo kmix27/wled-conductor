@@ -227,7 +227,15 @@ class Device:
         been awaited at least once.
         """
         self.palette_data = await self.fetch_custom_palette_data()
-        self.palettes = DevicePalettes(self.palette_names, self.palette_data)
+        # `info=self.info` makes classification version-aware (see
+        # DevicePalettes.__init__/_classify_mutable_palette_ids in
+        # models.py) -- self.info is already fetched as part of Device
+        # creation, so this is zero extra network cost. Pre-16 firmware
+        # counts custom palettes down from 255, not 200, and has no
+        # separate usermod id range at all; confirmed against real
+        # hardware, see
+        # wled-journal-2026-08-25-baseline-compat-fixes-designed.md.
+        self.palettes = DevicePalettes(self.palette_names, self.palette_data, info=self.info)
         return self.palettes
 
     async def post_state(self, data=None):

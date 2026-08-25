@@ -8,17 +8,20 @@ retry/propagation logic itself, independent of Device.
 from __future__ import annotations
 
 import pytest
-from wled import WLEDConnectionError
+from wled import WLEDConnectionError, WLEDError, WLEDInvalidResponseError
 
 from wled_control._async import _fetch_concurrent
 
 
 class _FakeHandler:
     """Records every request() call. Raises WLEDConnectionError for any uri
-    listed in `fail_once` (and consumes that entry so a retry succeeds), or
-    the configured exception for any uri listed in `fail_always`."""
+    listed in `fail_once` (and consumes that entry so a retry succeeds), the
+    configured exception for any uri listed in `fail_always`, or the
+    configured exception for any uri listed in `fail_once_with` (consumed
+    after one raise, like `fail_once` but with a caller-chosen exception)."""
 
     fail_once: set[str] = set()
+    fail_once_with: dict[str, Exception] = {}
     fail_always: dict[str, Exception] = {}
     calls: list[str] = []
 
@@ -32,6 +35,8 @@ class _FakeHandler:
         if uri in _FakeHandler.fail_once:
             _FakeHandler.fail_once.discard(uri)
             raise WLEDConnectionError(f"simulated connection failure for {uri}")
+        if uri in _FakeHandler.fail_once_with:
+            raise _FakeHandler.fail_once_with.pop(uri)
         return f"result:{uri}"
 
     async def close(self):
@@ -40,6 +45,7 @@ class _FakeHandler:
     @classmethod
     def reset(cls):
         cls.fail_once = set()
+        cls.fail_once_with = {}
         cls.fail_always = {}
         cls.calls = []
 
@@ -106,3 +112,69 @@ async def test_fetch_concurrent_raises_if_retry_also_fails(fake_handler):
     with pytest.warns(RuntimeWarning):
         with pytest.raises(WLEDConnectionError, match="still unreachable"):
             await _fetch_concurrent("10.0.0.1", ["/a", "/b", "/c"])
+
+
+# --- 2026-08-25: WLED serializes ALL /json* access through one buffer per
+# device (confirmed via firmware source -- see
+# wled-journal-2026-08-25-baseline-compat-fixes-designed.md). Real fleet
+# data showed this surfacing as two failure shapes _fetch_concurrent didn't
+# previously recognize as the same "retry sequentially" case: ESP8266's
+# immediate WLEDError(503, {"error": 3}) (100% reproduction, 3/3 real
+# controllers) and ESP32's sporadic WLEDInvalidResponseError (a pre-existing
+# open item). Both should now trigger the same sequential-retry fallback
+# WLEDConnectionError already gets.
+
+async def test_fetch_concurrent_retries_sequentially_after_json_buffer_busy_error(fake_handler):
+    # Regression test for the real ESP8266 failure mode: WLED's ERR_NOBUF
+    # (503, {"error": 3}) -- "JSON buffer was not released in time" --
+    # confirmed via firmware source and reproduced on all 3 of the user's
+    # real ESP8266 controllers. Must be treated the same as
+    # WLEDConnectionError: retry sequentially, don't raise.
+    fake_handler.fail_once_with = {"/b": WLEDError(503, {"error": 3})}
+
+    with pytest.warns(RuntimeWarning, match=r"1/3 concurrent requests failed"):
+        results = await _fetch_concurrent("10.0.0.1", ["/a", "/b", "/c"])
+
+    assert results == ["result:/a", "result:/b", "result:/c"]
+    assert fake_handler.calls.count("/b") == 2
+
+
+async def test_fetch_concurrent_retries_sequentially_after_invalid_response_error(fake_handler):
+    # Regression test for the pre-existing, previously-unaddressed ESP32
+    # open item: sporadic truncated/malformed JSON during concurrent
+    # fetches. Now recognized as the same underlying buffer-contention
+    # class as WLEDConnectionError, not left to fail the whole
+    # Device.create() call.
+    fake_handler.fail_once_with = {"/b": WLEDInvalidResponseError("truncated JSON body")}
+
+    with pytest.warns(RuntimeWarning, match=r"1/3 concurrent requests failed"):
+        results = await _fetch_concurrent("10.0.0.1", ["/a", "/b", "/c"])
+
+    assert results == ["result:/a", "result:/b", "result:/c"]
+    assert fake_handler.calls.count("/b") == 2
+
+
+async def test_fetch_concurrent_does_not_retry_unrelated_wled_error(fake_handler):
+    # Not every WLEDError is buffer contention -- e.g. a 401 (settings PIN
+    # required) or a 503 with a DIFFERENT error code than ERR_NOBUF (3)
+    # must still propagate immediately, not be silently retried/swallowed
+    # as if it were a concurrency artifact.
+    fake_handler.fail_always = {"/b": WLEDError(401, {"error": "denied"})}
+
+    with pytest.raises(WLEDError):
+        await _fetch_concurrent("10.0.0.1", ["/a", "/b", "/c"])
+
+    # No retry attempted -- this isn't the buffer-contention failure shape.
+    assert fake_handler.calls.count("/b") == 1
+
+
+async def test_fetch_concurrent_does_not_retry_503_with_different_error_code(fake_handler):
+    # Same status code as the real ERR_NOBUF case, but a different error
+    # body -- must not be misclassified as buffer contention just because
+    # the status happens to match.
+    fake_handler.fail_always = {"/b": WLEDError(503, {"error": 8})}  # ERR_NORAM, unrelated
+
+    with pytest.raises(WLEDError):
+        await _fetch_concurrent("10.0.0.1", ["/a", "/b", "/c"])
+
+    assert fake_handler.calls.count("/b") == 1

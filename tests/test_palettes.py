@@ -11,7 +11,14 @@ import warnings
 
 import pytest
 
-from wled_control.models import DevicePalettes, Palette, StateDefinedPalette
+from wled_control.models import (
+    DevicePalettes,
+    Palette,
+    StateDefinedPalette,
+    _classify_mutable_palette_ids,
+    _is_v16_plus,
+    _parse_wled_version,
+)
 
 
 CUSTOM_A = [[0, 255, 0, 0], [128, 0, 255, 0], [255, 0, 0, 255]]  # id 200
@@ -310,3 +317,131 @@ def test_distance_data_predefined_before_build():
     dp = _make_device_palettes(3)
     assert dp.distance_data == {}
     assert dp.nearest("anything") == []
+
+
+# ---------------------------------------------------------------------------
+# 2026-08-25: version-aware custom/usermod palette id classification.
+#
+# Corrects a previously-stated "confirmed fact" (only ever checked against
+# a single v16.0.1 device) that custom palettes always count down from
+# id 200 -- pre-16.0.0 firmware counts down from 255 instead, and has no
+# separate usermod id range at all. Confirmed via firmware/python-wled
+# source and empirically validated against 5 real controllers (5/5 exact
+# id matches) -- see
+# wled-journal-2026-08-25-baseline-compat-fixes-designed.md.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "ver,expected",
+    [
+        ("16.0.1", (16, 0, 1)),
+        ("0.14.0", (0, 14, 0)),
+        ("14.0.0", (14, 0, 0)),
+        ("16.0.0-b1", (16, 0, 0)),
+        ("16", (16, 0, 0)),
+        (None, None),
+        ("", None),
+        ("not-a-version", None),
+    ],
+)
+def test_parse_wled_version(ver, expected):
+    assert _parse_wled_version(ver) == expected
+
+
+@pytest.mark.parametrize(
+    "version,expected",
+    [
+        (None, True),  # unknown -> default to the modern (16+) layout
+        ((16, 0, 0), True),
+        ((16, 0, 1), True),
+        ((17, 0, 0), True),
+        ((15, 0, 0), False),
+        ((0, 14, 0), False),
+    ],
+)
+def test_is_v16_plus(version, expected):
+    assert _is_v16_plus(version) is expected
+
+
+def test_classify_mutable_palette_ids_v16_plus_has_separate_usermod_range():
+    ids = _classify_mutable_palette_ids(cpalcount=2, umpalcount=1, version=(16, 0, 1))
+    assert ids == {200: "custom", 199: "custom", 255: "usermod"}
+
+
+def test_classify_mutable_palette_ids_pre_v16_counts_down_from_255():
+    # The actual regression this closes: pre-16 customs are NOT at 200-down.
+    ids = _classify_mutable_palette_ids(cpalcount=3, umpalcount=5, version=(14, 0, 0))
+    assert ids == {255: "custom", 254: "custom", 253: "custom"}
+
+
+def test_classify_mutable_palette_ids_pre_v16_ignores_umpalcount():
+    # No separate usermod range exists at all before 16.0.0 -- umpalcount
+    # is simply not applicable, not "zero usermod palettes."
+    ids = _classify_mutable_palette_ids(cpalcount=0, umpalcount=10, version=(15, 0, 0))
+    assert ids == {}
+
+
+def test_classify_mutable_palette_ids_usermod_capped_at_55():
+    ids = _classify_mutable_palette_ids(cpalcount=0, umpalcount=999, version=(16, 0, 0))
+    usermod_ids = {pid for pid, ptype in ids.items() if ptype == "usermod"}
+    assert len(usermod_ids) == 55
+    assert usermod_ids == set(range(201, 256))
+
+
+def test_classify_mutable_palette_ids_unknown_version_defaults_to_v16_layout():
+    ids = _classify_mutable_palette_ids(cpalcount=1, umpalcount=1, version=None)
+    assert ids == {200: "custom", 255: "usermod"}
+
+
+def test_palette_accepts_explicit_ptype_and_custom_base():
+    # DevicePalettes (the only real caller) passes these through once it
+    # knows the device's firmware version -- confirm Palette itself trusts
+    # them over the id-range guess.
+    p = Palette(255, "", CUSTOM_A, ptype="custom", custom_base=255)
+    assert p.ptype == "custom"
+    assert p.name == "custom_0"
+
+
+def test_device_palettes_v16_device_matches_old_default_behavior():
+    """A v16+ device (or a device with no version info at all) must keep
+    behaving exactly like before this change -- customs at 200-down."""
+    info = {"ver": "16.0.1", "cpalcount": 2, "umpalcount": 1}
+    dp = DevicePalettes([], {200: CUSTOM_A, 199: CUSTOM_B, 255: CUSTOM_A}, info=info)
+    assert dp._pal[200].ptype == "custom" and dp._pal[200].name == "custom_0"
+    assert dp._pal[199].ptype == "custom" and dp._pal[199].name == "custom_1"
+    assert dp._pal[255].ptype == "usermod" and dp._pal[255].name == "usermod_255"
+
+
+def test_device_palettes_pre_v16_device_classifies_high_id_as_custom():
+    """The actual regression test: on pre-16 firmware, a custom palette
+    living at a high id (255-down, not 200-down) must be classified as
+    'custom', not misread as a nonexistent/usermod id. This must FAIL
+    against the pre-fix code, which always assumed 200-down customs and
+    201+ usermod regardless of firmware version."""
+    info = {"ver": "14.0.0", "cpalcount": 2, "umpalcount": 0}
+    dp = DevicePalettes([], {255: CUSTOM_A, 254: CUSTOM_B}, info=info)
+    assert dp._pal[255].ptype == "custom"
+    assert dp._pal[255].name == "custom_0"
+    assert dp._pal[254].ptype == "custom"
+    assert dp._pal[254].name == "custom_1"
+
+
+def test_device_palettes_no_info_falls_back_to_old_id_range_guess():
+    """Backward compatibility: callers that don't pass `info` at all (the
+    only shape that existed before this change) get exactly the old,
+    version-blind id-range guess -- unchanged behavior."""
+    dp = DevicePalettes(["Default"], {200: CUSTOM_A, 201: CUSTOM_B})
+    assert dp._pal[200].name == "custom_0"
+    assert dp._pal[201].name == "usermod_201"
+
+
+def test_device_palettes_unclassified_id_warns_and_falls_back():
+    """A palx id the firmware-reported counts didn't predict (counts and
+    palx data disagreeing) shouldn't be dropped -- fall back to the old
+    id-range guess and surface the anomaly via a warning."""
+    info = {"ver": "16.0.1", "cpalcount": 0, "umpalcount": 0}
+    with pytest.warns(RuntimeWarning, match="wasn't predicted"):
+        dp = DevicePalettes([], {200: CUSTOM_A}, info=info)
+    assert dp._pal[200].ptype == "custom"
+    assert dp._pal[200].name == "custom_0"

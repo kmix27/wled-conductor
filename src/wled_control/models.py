@@ -38,6 +38,83 @@ from typing import Any, Optional, Union
 from wled_control.colors import ColorUtils, PaletteColor
 
 
+# --- 2026-08-25: version-aware custom/usermod palette id classification.
+#
+# Confirmed via WLED firmware source + python-wled's own implementation
+# (wled/models.py, wled/const.py) and empirically validated against 5 real
+# controllers spanning 2 pre-16 minor versions and 2 chip families (5/5
+# exact id matches) -- see
+# wled-journal-2026-08-25-baseline-compat-fixes-designed.md for the full
+# derivation and confirmation data.
+#
+# Corrects a previously-stated "confirmed fact" (only ever checked against
+# a single v16.0.1 device) that custom palettes always count down from
+# id 200: pre-16.0.0 firmware counts custom palettes down from 255 instead,
+# and has no separate usermod id range at all -- everything beyond the
+# built-ins is lumped together as "custom".
+CUSTOM_PALETTE_ID_CHANGE_VERSION = (16, 0, 0)
+WLED_CUSTOM_PALETTE_ID_BASE = 200
+WLED_CUSTOM_PALETTE_ID_BASE_LEGACY = 255
+WLED_USERMOD_PALETTE_ID_BASE = 255
+WLED_USERMOD_PALETTE_MAX_COUNT = WLED_USERMOD_PALETTE_ID_BASE - WLED_CUSTOM_PALETTE_ID_BASE  # 55
+
+
+def _parse_wled_version(ver: Optional[str]) -> Optional[tuple[int, int, int]]:
+    """Parse ``info.ver`` (e.g. ``"0.14.0"``, ``"16.0.1"``, or a
+    ``"-b1"``-suffixed build) into a comparable ``(major, minor, patch)``
+    tuple, or ``None`` if missing/unparseable. Same parsing rule as
+    ``wled_fleet_probe.py``'s ``_parse_wled_version`` (kept in sync
+    deliberately -- that copy is what this algorithm was validated
+    against on real hardware)."""
+    if not ver:
+        return None
+    try:
+        parts = [int(p) for p in ver.split("-")[0].split(".")[:3]]
+    except ValueError:
+        return None
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts[:3])
+
+
+def _is_v16_plus(version: Optional[tuple[int, int, int]]) -> bool:
+    """True if `version` is confirmed WLED 16.0.0+, OR the version is
+    unknown. An untagged/unparseable version defaults to the modern (16+)
+    id layout -- matching this package's previous, version-blind
+    behavior (customs always at 200-down) -- rather than silently
+    reinterpreting a device we know nothing about as legacy just because
+    `info.ver` happened to be missing from a particular `/json` response
+    or test fixture."""
+    return version is None or version >= CUSTOM_PALETTE_ID_CHANGE_VERSION
+
+
+def _classify_mutable_palette_ids(
+    cpalcount: Optional[int],
+    umpalcount: Optional[int],
+    version: Optional[tuple[int, int, int]],
+) -> dict[int, str]:
+    """``{palette_id: ptype}`` for every custom/usermod palette id this
+    device's firmware actually has, derived from the counts ``/json``
+    already reports (``info.cpalcount``/``info.umpalcount``) plus the
+    parsed firmware version -- mirrors ``python-wled``'s own
+    ``_build_custom_palettes``/``_build_usermod_palettes``
+    (``wled/models.py``).
+
+    Pre-16.0.0: custom palettes count down from 255 -- there's no separate
+    usermod range at all; everything beyond the built-ins is "custom".
+    16.0.0+ (or unknown version, see ``_is_v16_plus``): custom palettes
+    count down from 200; usermod palettes separately count down from 255,
+    capped at 55 (255 - 200) regardless of what ``umpalcount`` itself
+    claims (matching ``python-wled``'s own safety cap)."""
+    is_v16_plus = _is_v16_plus(version)
+    custom_base = WLED_CUSTOM_PALETTE_ID_BASE if is_v16_plus else WLED_CUSTOM_PALETTE_ID_BASE_LEGACY
+    ids: dict[int, str] = {custom_base - i: "custom" for i in range(cpalcount or 0)}
+    if is_v16_plus:
+        for i in range(min(umpalcount or 0, WLED_USERMOD_PALETTE_MAX_COUNT)):
+            ids[WLED_USERMOD_PALETTE_ID_BASE - i] = "usermod"
+    return ids
+
+
 def _known_field_names(cls) -> set[str]:
     return {f.name for f in dataclass_fields(cls)}
 
@@ -554,14 +631,35 @@ class Palette:
     `StateDefinedPalette` for those; `Palette.create()` routes to the
     right type automatically)."""
 
-    def __init__(self, id: int, name: str = "", data: Optional[list] = None):
+    def __init__(
+        self,
+        id: int,
+        name: str = "",
+        data: Optional[list] = None,
+        ptype: Optional[str] = None,
+        custom_base: int = WLED_CUSTOM_PALETTE_ID_BASE,
+    ):
         self.id = id
         self._raw = data if data is not None else []
         self._name = name
         self.ui_name = name
         self.n_colors = len(self._raw)
         self.neighbors = []
-        if 201 > self.id > 71:
+        # `custom_base` is the id a version-16+ device's customs count down
+        # from (200) vs. a pre-16 device's (255) -- see
+        # `_classify_mutable_palette_ids()`. Only matters for the
+        # `custom_<n>` name fallback below; kept as a constructor param
+        # (not derived from `ptype`/`id` here) so `DevicePalettes` -- the
+        # only caller that actually knows the device's firmware version --
+        # can pass the right one through per-device.
+        self._custom_base = custom_base
+        if ptype is not None:
+            # Caller (DevicePalettes, version-aware) already knows which
+            # this is -- trust it over the id-range guess below, which
+            # can't distinguish pre-16's 255-down customs from usermod ids
+            # without knowing the firmware version.
+            self.ptype = ptype
+        elif 201 > self.id > 71:
             self.ptype = "custom"
         elif self.id >= 201:
             self.ptype = "usermod"
@@ -577,15 +675,23 @@ class Palette:
             setattr(self, f"c{i}", c)
 
     @staticmethod
-    def create(id: int, name: str = "", data: Optional[list] = None) -> "Palette | StateDefinedPalette":
+    def create(
+        id: int,
+        name: str = "",
+        data: Optional[list] = None,
+        ptype: Optional[str] = None,
+        custom_base: int = WLED_CUSTOM_PALETTE_ID_BASE,
+    ) -> "Palette | StateDefinedPalette":
         """Build whichever type fits a raw `{palette_id: raw_gradient_stops}`
         entry -- a `StateDefinedPalette` for ids 0-5 (`data` is ignored,
         there's nothing to parse), a `Palette` otherwise. Prefer this over
         constructing either class directly when you don't already know
-        which one an id needs -- e.g. every entry `DevicePalettes` sees."""
+        which one an id needs -- e.g. every entry `DevicePalettes` sees.
+        `ptype`/`custom_base` are passed straight through to `Palette` --
+        see its docstring/`__init__`."""
         if id <= 5:
             return StateDefinedPalette(id, name)
-        return Palette(id, name, data)
+        return Palette(id, name, data, ptype=ptype, custom_base=custom_base)
 
     def __str__(self) -> str:
         return str(self.id)
@@ -596,7 +702,7 @@ class Palette:
     @property
     def name(self):
         if self._name == "" and self.ptype == "custom":
-            return f"custom_{200 - self.id}"
+            return f"custom_{self._custom_base - self.id}"
         if self._name == "" and self.ptype == "usermod":
             return f"usermod_{self.id}"
         return self._name.lower().replace(" ", "_").replace("&", "and")
@@ -697,13 +803,32 @@ class DevicePalettes:
     discarded either.
     """
 
-    def __init__(self, names: list[str], data: dict[int, list]):
+    def __init__(self, names: list[str], data: dict[int, list], info: Optional[dict] = None):
         self._pal: dict[int, Palette] = {}
         self.state_defined: dict[int, StateDefinedPalette] = {}
         # Pre-defined so a caller that hasn't called build_distance_data()
         # yet gets an empty result instead of an AttributeError -- same
         # reasoning as Device.palettes being pre-defined None in __init__.
         self.distance_data: dict[str, list[dict]] = {}
+
+        # `info` (this device's raw `/json` "info" object -- already
+        # fetched, zero extra cost) is what makes classification
+        # version-aware. Optional and defaulted to None so existing
+        # callers/tests that only ever cared about the id data itself
+        # keep working unchanged, falling back to the old (pre-16-blind)
+        # id-range guess in Palette.__init__. See
+        # _classify_mutable_palette_ids()'s docstring for why this
+        # matters -- pre-16 customs count down from 255, not 200, and
+        # there's no separate usermod range at all before 16.0.0.
+        version = _parse_wled_version((info or {}).get("ver")) if info else None
+        is_v16_plus = _is_v16_plus(version)
+        custom_base = WLED_CUSTOM_PALETTE_ID_BASE if is_v16_plus else WLED_CUSTOM_PALETTE_ID_BASE_LEGACY
+        id_ptypes: dict[int, str] = {}
+        if info is not None:
+            id_ptypes = _classify_mutable_palette_ids(
+                info.get("cpalcount"), info.get("umpalcount"), version
+            )
+
         for id, raw in data.items():
             try:
                 name = names[id]
@@ -714,7 +839,23 @@ class DevicePalettes:
                 # Palette.name's ptype-specific fallback (custom_<n>/
                 # usermod_<id>) takes over from here.
                 name = ""
-            pal = Palette.create(id, name, raw)
+            ptype = id_ptypes.get(id) if info is not None else None
+            if info is not None and id > 5 and id not in id_ptypes:
+                # The firmware-reported counts (cpalcount/umpalcount)
+                # didn't predict this id -- an unseen firmware version, or
+                # a race between the /json and /json/palx fetches. Don't
+                # drop the palette; fall back to the old id-range guess
+                # (same as when info isn't supplied at all) and warn,
+                # since it means the two data sources disagree.
+                warnings.warn(
+                    f"DevicePalettes: palette id {id} wasn't predicted by "
+                    f"info.cpalcount/umpalcount for firmware version "
+                    f"{(info or {}).get('ver')!r} -- falling back to a "
+                    f"guess from its id range. See "
+                    f"wled-journal-2026-08-25-baseline-compat-fixes-designed.md.",
+                    RuntimeWarning,
+                )
+            pal = Palette.create(id, name, raw, ptype=ptype, custom_base=custom_base)
             if isinstance(pal, StateDefinedPalette):
                 self.state_defined[id] = pal
                 continue

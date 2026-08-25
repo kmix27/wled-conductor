@@ -149,6 +149,31 @@ async def test_build_palettes_wires_up_device_palettes(fake_wled):
     assert d.palettes._pal[200].name == "custom_0"
 
 
+async def test_build_palettes_is_version_aware_for_pre_v16_firmware(fake_wled):
+    """Integration coverage for the 2026-08-25 fix, end to end through
+    Device.build_palettes() (not just DevicePalettes directly): on pre-16
+    firmware, a custom palette sitting at a high id (255-down, not
+    200-down) must still classify as 'custom' -- confirmed against real
+    ESP8266/ESP32 hardware running pre-16 firmware, see
+    wled-journal-2026-08-25-baseline-compat-fixes-designed.md. Must FAIL
+    against the pre-fix code, which assumed 200-down customs / 201+
+    usermod regardless of the firmware's actual version."""
+    ip = "10.0.0.92"
+    fake_wled._blobs[ip] = make_json_blob(ip)
+    fake_wled._blobs[ip]["info"]["ver"] = "14.0.0"
+    fake_wled._blobs[ip]["info"]["cpalcount"] = 2
+    fake_wled._blobs[ip]["info"]["umpalcount"] = 0
+    fake_wled._blobs[ip]["_palx_entries"] = {255: [[0, 255, 0, 0]], 254: [[0, 0, 255, 0]]}
+
+    d = await Device.create(ip)
+    await d.build_palettes()
+
+    assert d.palettes._pal[255].ptype == "custom"
+    assert d.palettes._pal[255].name == "custom_0"
+    assert d.palettes._pal[254].ptype == "custom"
+    assert d.palettes._pal[254].name == "custom_1"
+
+
 async def test_create_fetches_eff_fxdata_and_presets(fake_wled):
     # Device.create() now fetches /json/eff, /json/fxdata, and /presets.json
     # alongside /json, concurrently via _fetch_concurrent -- regression
