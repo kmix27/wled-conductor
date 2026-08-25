@@ -18,17 +18,19 @@ the full list):
 
 ``fetch_custom_palette_data()`` (added 2026-08-13) is new, not a port: the
 prototype never had a way to see custom/usermod palettes at all, since
-``self.palettes`` only ever reflects WLED's hardcoded built-in palette name
-list. See its docstring for why that distinction matters for presets saved
-before WLED 0.16 renumbered custom palettes.
+``self.palette_names`` only ever reflects WLED's hardcoded built-in palette
+name list. See its docstring for why that distinction matters for presets
+saved before WLED 0.16 renumbered custom palettes.
 """
 
 from __future__ import annotations
 
 from typing import Optional
 
+import aiohttp
 import numpy as np
 from wled import WLED
+from yarl import URL
 
 from wled_control.colors import Color
 from wled_control.models import Bus, Segment, State, Palette, DevicePalettes
@@ -95,6 +97,12 @@ class Device:
         self._raw_presets = kwargs['_presets']
         self.presets = State.presets_from_json(self._raw_presets)
         self.buses: Optional[list[Bus]] = None
+        # Populated by build_palettes() (an extra /json/palx round trip,
+        # so it's opt-in, not part of create() -- see that method).
+        # Pre-defined here so reading .palettes before that's been called
+        # is a clear None, not an AttributeError.
+        self.palette_data: Optional[dict[int, list]] = None
+        self.palettes: Optional[DevicePalettes] = None
 
 
     def __repr__(self) -> str:
@@ -166,9 +174,9 @@ class Device:
         https://github.com/frenck/python-wled/issues/2097
 
         The plain ``/json`` response's top-level ``"palettes"`` array (what
-        populates ``self.palettes``) is a hardcoded, compile-time list of
-        *built-in* palette names only -- WLED has never generated it from the
-        device's actual palette list, at any version, so custom/usermod
+        populates ``self.palette_names``) is a hardcoded, compile-time list
+        of *built-in* palette names only -- WLED has never generated it from
+        the device's actual palette list, at any version, so custom/usermod
         palettes never show up there. They only exist behind this separate,
         paginated endpoint, and only as raw gradient color-stop data (the
         same shape as a ``palette0.json``-style upload) -- custom palettes
@@ -182,41 +190,45 @@ class Device:
         the gradient stops this returns against your original palette
         upload files to confirm which id is which before re-saving presets.
         """
-        import aiohttp
-        from yarl import URL
-        import json
-        # handler = WLED(self.ip)
-        session = aiohttp.ClientSession()
-        headers = {
-            "Accept": "application/json, text/plain, */*",
-        }
         page = 0
         max_page = None
         out: dict[int, list] = {}
-        try:
-            while max_page is None or page <= max_page:
-                url = URL.build(scheme="http", host=self.ip, port=80, path="/json/palx", query={"page":page})
-                # resp = await handler.request(uri=f"/json/palx?page={page}", method="GET")
-                response = await session.request(
-                    "GET",
-                    url,
-                    headers=headers
-                )
-                contents = await response.read()
-                contents = contents.decode("utf-8")
-                contents = json.loads(contents)
-                response.close()
-                max_page = contents["m"]
-                out.update({int(pid): data for pid, data in contents.get("p", {}).items()})
-                page += 1
-        finally:
-            # await handler.close()
-            await session.close()
+        while max_page is None or page <= max_page:
+            contents = await self._fetch_palx_page(page)
+            max_page = contents["m"]
+            out.update({int(pid): data for pid, data in contents.get("p", {}).items()})
+            page += 1
         return out
-    
-    async def build_palettes(self):
+
+    async def _fetch_palx_page(self, page: int) -> dict:
+        """One page of ``GET /json/palx?page=<page>`` via raw ``aiohttp``,
+        bypassing the ``wled`` client -- see ``fetch_custom_palette_data()``'s
+        docstring for why. Split out from the paging loop above so the one
+        actual network call is a single, easily-substituted seam: tests
+        monkeypatch this method directly (see ``tests/conftest.py``'s
+        ``fake_wled`` fixture) instead of needing a real controller or a
+        full aiohttp mock, the same way the rest of this class's I/O gets
+        faked out by monkeypatching the ``WLED`` name.
+        """
+        url = URL.build(scheme="http", host=self.ip, port=80, path="/json/palx", query={"page": page})
+        async with aiohttp.ClientSession() as session:
+            async with session.request(
+                "GET", url, headers={"Accept": "application/json, text/plain, */*"}
+            ) as response:
+                return await response.json(content_type=None)
+
+    async def build_palettes(self) -> "DevicePalettes":
+        """Fetch and parse this device's custom/usermod palette data into
+        ``self.palettes``. Not part of ``create()`` -- it's an extra
+        ``/json/palx`` round trip (itself potentially several requests, one
+        per page, via the pagination hack above) that most callers won't
+        need every time a ``Device`` is built, so it stays opt-in.
+        ``self.palettes``/``self.palette_data`` are ``None`` until this has
+        been awaited at least once.
+        """
         self.palette_data = await self.fetch_custom_palette_data()
         self.palettes = DevicePalettes(self.palette_names, self.palette_data)
+        return self.palettes
 
     async def post_state(self, data=None):
         new_state = await self.post(uri=self.state_uri, data=data)

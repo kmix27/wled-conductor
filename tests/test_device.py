@@ -2,7 +2,7 @@ import pytest
 
 from wled_control.colors import Color, Colors
 from wled_control.device import Device
-from wled_control.models import Segment
+from wled_control.models import DevicePalettes, Segment
 
 from conftest import make_json_blob
 
@@ -97,7 +97,7 @@ async def test_set_all_black(fake_wled):
 
 
 async def test_fetch_custom_palette_data_pages_through_palx(fake_wled):
-    # device.palettes (from the plain /json response) is a hardcoded
+    # device.palette_names (from the plain /json response) is a hardcoded
     # built-in-only list and never includes custom palettes -- this is the
     # only way to see them, and it's paginated, so exercise >1 page.
     ip = "10.0.0.60"
@@ -122,6 +122,31 @@ async def test_fetch_custom_palette_data_handles_no_custom_palettes(fake_wled):
     d = await make_device(fake_wled)  # no _palx_entries seeded
     data = await d.fetch_custom_palette_data()
     assert data == {}
+
+
+async def test_palettes_predefined_none_before_build_palettes(fake_wled):
+    """Regression: .palettes used to not exist at all until build_palettes()
+    was called (AttributeError, not None) -- build_palettes() is
+    deliberately not part of create() (it's an extra /json/palx round
+    trip), so .palettes/.palette_data need to be safe to read right after
+    create(), before build_palettes() has ever run."""
+    d = await make_device(fake_wled)
+    assert d.palettes is None
+    assert d.palette_data is None
+
+
+async def test_build_palettes_wires_up_device_palettes(fake_wled):
+    ip = "10.0.0.91"
+    fake_wled._blobs[ip] = make_json_blob(ip)
+    fake_wled._blobs[ip]["_palx_entries"] = {200: [[0, 255, 0, 0], [255, 0, 0, 255]]}
+
+    d = await Device.create(ip)
+    result = await d.build_palettes()
+
+    assert isinstance(d.palettes, DevicePalettes)
+    assert result is d.palettes
+    assert d.palette_data == {200: [[0, 255, 0, 0], [255, 0, 0, 255]]}
+    assert d.palettes._pal[200].name == "custom_0"
 
 
 async def test_create_fetches_eff_fxdata_and_presets(fake_wled):

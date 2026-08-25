@@ -133,6 +133,42 @@ def make_json_blob(
     }
 
 
+def _build_palx_page(blob: dict, page: int) -> dict:
+    """Simulated /json/palx?page=N response for one page: {"m": max_page,
+    "p": {"<id>": <raw gradient stop data>, ...}}. Shared by
+    FakeWLEDClient._palx_page (parses `page` from a request uri, for
+    anything still going through FakeWLEDClient.request()) and
+    _fake_fetch_palx_page (Device._fetch_palx_page's test stand-in, which
+    gets `page` directly -- see the fake_wled fixture below for why
+    fetch_custom_palette_data() needs its own separate patch point).
+    Seed a blob's custom/usermod palette data for a test via
+    blob["_palx_entries"] = {200: [...], 199: [...], ...} and, optionally,
+    blob["_palx_per_page"] to force multiple pages.
+    """
+    entries: dict[int, list] = blob.get("_palx_entries", {})
+    per_page = blob.get("_palx_per_page", 8)
+    ids = sorted(entries.keys(), reverse=True)
+    max_page = max(0, (len(ids) - 1) // per_page) if ids else 0
+    page = min(page, max_page)
+    start = page * per_page
+    page_ids = ids[start : start + per_page]
+    return {"m": max_page, "p": {str(i): entries[i] for i in page_ids}}
+
+
+async def _fake_fetch_palx_page(self, page: int) -> dict:
+    """Monkeypatched over Device._fetch_palx_page by the fake_wled fixture.
+
+    fetch_custom_palette_data() talks to /json/palx via raw aiohttp
+    instead of the wled client, to work around an upstream pagination bug
+    (see that method's docstring) -- which means it doesn't go through the
+    `WLED` name FakeWLEDClient normally substitutes for, and needs its own
+    patch point instead. Device._fetch_palx_page(page) is that point: it's
+    the one place fetch_custom_palette_data() actually touches the
+    network, split out for exactly this reason.
+    """
+    return _build_palx_page(FakeWLEDClient._blobs[self.ip], page)
+
+
 class FakeWLEDClient:
     """Drop-in stand-in for wled.WLED that mutates an in-memory blob instead
     of talking to a real controller over HTTP."""
@@ -190,14 +226,7 @@ class FakeWLEDClient:
             query = uri.split("?", 1)[1]
             params = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
             page = int(params.get("page", 0))
-        entries: dict[int, list] = blob.get("_palx_entries", {})
-        per_page = blob.get("_palx_per_page", 8)
-        ids = sorted(entries.keys(), reverse=True)
-        max_page = max(0, (len(ids) - 1) // per_page) if ids else 0
-        page = min(page, max_page)
-        start = page * per_page
-        page_ids = ids[start : start + per_page]
-        return {"m": max_page, "p": {str(i): entries[i] for i in page_ids}}
+        return _build_palx_page(blob, page)
 
     def _apply_state_patch(self, state: dict, data: dict):
         seg_patch = data.get("seg")
@@ -289,5 +318,8 @@ def fake_wled(monkeypatch):
     # or _fetch_concurrent silently talks to the real network.
     monkeypatch.setattr("wled_control.device.WLED", FakeWLEDClient)
     monkeypatch.setattr("wled_control._async.WLED", FakeWLEDClient)
+    # fetch_custom_palette_data() doesn't go through WLED/FakeWLEDClient at
+    # all (see _fake_fetch_palx_page's docstring) -- patch its own seam too.
+    monkeypatch.setattr("wled_control.device.Device._fetch_palx_page", _fake_fetch_palx_page)
     yield FakeWLEDClient
     FakeWLEDClient.reset()

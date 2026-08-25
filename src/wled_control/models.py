@@ -33,6 +33,7 @@ from __future__ import annotations
 import warnings
 from dataclasses import asdict, dataclass, field
 from dataclasses import fields as dataclass_fields
+from itertools import combinations
 from typing import Any, Optional, Union
 from wled_control.colors import ColorUtils, PaletteColor
 
@@ -512,124 +513,298 @@ class Bus:
         return self.start is not None and self.len is not None and self.start <= global_index < self.start + self.len
     
 
-class Palette: 
-    def __init__(self, id:int, name:str='', data:dict[int, list]={}):
+class StateDefinedPalette:
+    """WLED palette ids 0-5 ("Default", "* Random Cycle", "* Color 1",
+    "* Colors 1&2", "* Color Gradient", "* Colors Only") mirror the
+    controller's *current* live state -- the active solid color(s), a
+    live color-1/color-2 gradient -- rather than a fixed set of gradient
+    stops. There's no static color data to fetch or parse for these, ever,
+    so they get their own small type instead of being a `Palette` with a
+    `ptype == "state_defined"` guard threaded through every gradient-
+    related method. A `StateDefinedPalette` simply doesn't have
+    `.cstart`/`.distance()`/`.to_lab()` etc. at all -- calling one of those
+    on it is a plain, clear `AttributeError` pointing at the right class,
+    not a `TypeError` several calls deep from a guard that returned
+    `None`. Use `Palette.create()` rather than choosing between this and
+    `Palette` by hand.
+    """
+
+    ptype = "state_defined"
+
+    def __init__(self, id: int, name: str = ""):
         self.id = id
-        self._raw = data
+        self._name = name
+
+    def __str__(self) -> str:
+        return str(self.id)
+
+    def __repr__(self) -> str:
+        return f"<StateDefinedPalette(id={self.id}, name={self.name!r})>"
+
+    @property
+    def name(self) -> str:
+        if self._name:
+            return self._name.lower().replace(" ", "_")
+        return f"state_defined_{self.id}"
+
+
+class Palette:
+    """One WLED palette id's gradient-stop color data -- built-in, custom,
+    or usermod, never one of the six state-defined ids (see
+    `StateDefinedPalette` for those; `Palette.create()` routes to the
+    right type automatically)."""
+
+    def __init__(self, id: int, name: str = "", data: Optional[list] = None):
+        self.id = id
+        self._raw = data if data is not None else []
         self._name = name
         self.ui_name = name
         self.n_colors = len(self._raw)
+        self.neighbors = []
         if 201 > self.id > 71:
             self.ptype = "custom"
         elif self.id >= 201:
             self.ptype = "usermod"
-        elif self.id <= 5: 
-            self.ptype = 'state_defined'
-            # these all change according to the present state of the controller, and are not formatted as 
-            # lists of 4 element values; [pos,r,g,b]
         else:
-            self.ptype = 'builtin'
-        if self.ptype != 'state_defined':
-            for  i,c in enumerate(self._parsed_data):
-                setattr(self, f"c{i}", c)
+            self.ptype = "builtin"
+        # Parsed once, here, rather than on every access -- this used to
+        # be a property that reparsed `self._raw` into fresh PaletteColor
+        # objects on every single call (including from inside __init__
+        # itself), which mattered once DevicePalettes.build_distance_data()
+        # started calling into cstart/cend/etc. O(n^2) times.
+        self._colors: list[PaletteColor] = [PaletteColor(*c) for c in self._raw]
+        for i, c in enumerate(self._colors):
+            setattr(self, f"c{i}", c)
+
+    @staticmethod
+    def create(id: int, name: str = "", data: Optional[list] = None) -> "Palette | StateDefinedPalette":
+        """Build whichever type fits a raw `{palette_id: raw_gradient_stops}`
+        entry -- a `StateDefinedPalette` for ids 0-5 (`data` is ignored,
+        there's nothing to parse), a `Palette` otherwise. Prefer this over
+        constructing either class directly when you don't already know
+        which one an id needs -- e.g. every entry `DevicePalettes` sees."""
+        if id <= 5:
+            return StateDefinedPalette(id, name)
+        return Palette(id, name, data)
 
     def __str__(self) -> str:
         return str(self.id)
-    
-    def __repr__(self)->str:
-        return f"Pallet {self.name} "
-            
+
+    def __repr__(self) -> str:
+        return f"<Palette(id={self.id}, name={self.name!r}, ptype={self.ptype!r})>"
+
     @property
     def name(self):
-        if self._name == '' and self.ptype=='custom':
-            return f"custom_{200-self.id}"
-        return self._name.lower().replace(' ', '_')
+        if self._name == "" and self.ptype == "custom":
+            return f"custom_{200 - self.id}"
+        if self._name == "" and self.ptype == "usermod":
+            return f"usermod_{self.id}"
+        return self._name.lower().replace(" ", "_").replace("&", "and")
 
-    @property    
-    def _parsed_data(self) -> list["PaletteColor"]: 
-        if self.ptype ==  "state_defined":
-            return None
-        return [PaletteColor(*i) for i in self._raw]
-    
     @property
     def cstart(self):
-        start_color = self._parsed_data[0]
-        return start_color
-    
-    @property 
-    def cend(self):
-        end_color = self._parsed_data[-1]
-        return end_color
-    
+        return self._colors[0]
+
     @property
-    def start_lab(self)-> tuple[float, float, float]:
+    def cend(self):
+        return self._colors[-1]
+
+    @property
+    def start_lab(self) -> tuple[float, float, float]:
         return self.cstart.to_lab()
-    
-    @property 
+
+    @property
     def end_lab(self) -> tuple[float, float, float]:
         return self.cend.to_lab()
-    
-    def lab_colors(self): 
-        return [i.to_lab() for i in self._parsed_data]
+
+    def lab_colors(self):
+        return [c.to_lab() for c in self._colors]
 
     def mean_lab_lum(self):
-        return ColorUtils.mean_lab_lum(self._parsed_data)
-    
-    def distance(self, other: Palette) -> dict[str, float]:
-        if self.ptype == "state_defined" or other.ptype == "state_defined":
-            return {}
+        return ColorUtils.mean_lab_lum(self._colors)
+
+    def _set_neighbors(self, neighbors:list):
+        self.neighbors = neighbors 
+
+    def distance(self, other: Palette ) -> dict[str, dict]:
+        """Delta-E (CIE76) distance for all 4 ways two palettes' gradients
+        could be run adjacent to each other (either can be reversed via a
+        segment's own `rev` flag), keyed by which orientation: `default`
+        (self as-is into other as-is), `rev_b` (self as-is into other
+        reversed), `rev_a` (self reversed into other as-is), `rev_ab`
+        (both reversed). Each value is `{"d": <delta-E>, "merge_point":
+        ..., "name": ...}`.
+
+        The 4 `d` values are the same 4 numbers regardless of which
+        palette calls this -- `other.distance(self)` returns the same
+        distances `self.distance(other)` does. But the orientation
+        *labels* are not interchangeable between the two calls: they
+        describe which rev flag(s) to set on the assumption that `self`
+        sits on the first (upstream) segment and `other` on the second.
+        Placing `other` first and `self` second instead needs `other.
+        distance(self)`'s own labels, not `self.distance(other)`'s
+        reused -- see `DevicePalettes.build_distance_data()`, which calls
+        both directions for exactly this reason.
+        """
         a_start = self.start_lab
-        a_end = self.end_lab 
+        a_end = self.end_lab
         b_start = other.start_lab
-        b_end = other.end_lab 
+        b_end = other.end_lab
         a_name = self.name
         b_name = other.name
+        def build_command(pal_a=self,pal_b=other, rev_a=False, rev_b=False):
+            return f".seg(seg_tags=[], seg_kwd='', pal={pal_a.id}, rev={rev_a}).seg(seg_tags=[], seg_kwd='', pal={pal_b.id}, rev={rev_b}).sync()"
+        
         return {
-            "default": {"d":ColorUtils.euclidian_distance(a_end, b_start),
-                        "merge_point":"a_end->b_start", 
-                        "name": f"{a_name}->{b_name}"
-                               },
-            "rev_b": {"d": ColorUtils.euclidian_distance(a_end, b_end),
-                             "merge_point": "a_end->b_end", 
-                             "name": f"{a_name}->rev({b_name})",
-                             },                   
-            "rev_a":{"d": ColorUtils.euclidian_distance(a_start, b_start),
-                                "merge_point": "a_start->b_start",
-                                "name":f"rev({a_name})->{b_name}",
-                                },
-            "rev_ab": {"d": ColorUtils.euclidian_distance(a_start, b_end), 
-                               "merge_point":"a_start->b_end",
-                               "name":f"rev({a_name})->rev({b_name})",
-                               }
+            "default": {
+                "d": ColorUtils.euclidian_distance(a_end, b_start),
+                "merge_point": "a_end->b_start",
+                "name": b_name,
+                "description": f"{a_name}->{b_name}",
+                "command": build_command()
+            },
+            "rev_b": {
+                "d": ColorUtils.euclidian_distance(a_end, b_end),
+                "merge_point": "a_end->b_end",
+                "name": b_name,
+                "description": f"{a_name}->rev({b_name})",
+                "command": build_command(rev_b=True)
+            },
+            "rev_a": {
+                "d": ColorUtils.euclidian_distance(a_start, b_start),
+                "merge_point": "a_start->b_start",
+                "name": b_name,
+                "description": f"rev({a_name})->{b_name}",
+                "command": build_command(rev_a=True)
+            },
+            "rev_ab": {
+                "d": ColorUtils.euclidian_distance(a_start, b_end),
+                "merge_point": "a_start->b_end",
+                "name": b_name,
+                "description": f"rev({a_name})->rev({b_name})",
+                "command": build_command(rev_a=True, rev_b=True)
+            },
         }
 
 
 class DevicePalettes:
+    """Every gradient-having palette (`Palette`) a device reports, keyed by
+    name for convenience (``installation.palettes.fire``) and by id in
+    ``._pal`` for anything that needs to be exact about which id it means.
+    State-defined ids (0-5, see `StateDefinedPalette`) are kept separately
+    in ``.state_defined`` -- they have no gradient data, so they never
+    participate in name lookup or distance search, but they aren't
+    discarded either.
+    """
+
     def __init__(self, names: list[str], data: dict[int, list]):
-        self._pal = {}
-        for id, p in data.items():
+        self._pal: dict[int, Palette] = {}
+        self.state_defined: dict[int, StateDefinedPalette] = {}
+        # Pre-defined so a caller that hasn't called build_distance_data()
+        # yet gets an empty result instead of an AttributeError -- same
+        # reasoning as Device.palettes being pre-defined None in __init__.
+        self.distance_data: dict[str, list[dict]] = {}
+        for id, raw in data.items():
             try:
                 name = names[id]
-            except:
-                name = ''
-            self._tmp_pal = Palette(id, name , p )
-            if self._tmp_pal.ptype == 'state_defined':
+            except IndexError:
+                # `names` is WLED's built-in-only palette list -- every
+                # custom (id <= 200) and usermod (id >= 201) palette is
+                # out of its range by construction, not a data error.
+                # Palette.name's ptype-specific fallback (custom_<n>/
+                # usermod_<id>) takes over from here.
+                name = ""
+            pal = Palette.create(id, name, raw)
+            if isinstance(pal, StateDefinedPalette):
+                self.state_defined[id] = pal
                 continue
-            self._pal[id] = self._tmp_pal
-        for _, pal in self._pal.items():
-            self._tmp_pal = pal
-            setattr(self,self._tmp_pal.name, self._tmp_pal)
-        delattr(self, '_tmp_pal')
+            self._pal[id] = pal
+        for pal in self._pal.values():
+            attr_name = pal.name
+            if hasattr(self, attr_name):
+                # Two palettes resolved to the same name (a duplicate
+                # WLED-supplied name, or two fallback names colliding) --
+                # keep the first one reachable by attribute, warn instead
+                # of silently overwriting it. Both stay reachable via
+                # ._pal by id either way.
+                warnings.warn(
+                    f"DevicePalettes: name collision on {attr_name!r} "
+                    f"(palette id {pal.id}) -- keeping the first palette "
+                    f"seen with this name; reach this one via "
+                    f"._pal[{pal.id}] instead.",
+                    RuntimeWarning,
+                )
+                continue
+            setattr(self, attr_name, pal)
+
+    def __repr__(self) -> str:
+        return (
+            f"<DevicePalettes({len(self._pal)} palettes, "
+            f"{len(self.state_defined)} state-defined)>"
+        )
+
+    def build_distance_data(self, top_n: int = 10, update_neighbors:bool = True) -> dict[str, list[dict]]:
+        """For every ordered pair of gradient palettes, keep only the
+        closest of `Palette.distance()`'s 4 possible merge orientations,
+        then keep each palette's `top_n` nearest neighbors by that
+        distance.
+
+        This exists to answer "I set palette X on the first segment --
+        what are my options for the segment next to it," for *any*
+        palette as the one set first. That requires genuinely symmetric
+        data: `a.distance(b)`'s best orientation gives the right rev
+        flag(s) when `a` is first and `b` is second, but not the reverse
+        placement -- the `d` value carries over, the orientation label
+        doesn't (see `Palette.distance()`'s docstring). So each
+        palette's neighbor list is built from its own `.distance()` call
+        against every other palette, not derived by copying the other's
+        -- `.distance()` runs `n*(n-1)` times (both directions of every
+        pair) rather than `n*(n-1)/2`. That's a deliberate trade: this
+        only runs once per "what would blend here" lookup, so the extra
+        compute is worth it for every palette to get correctly-labeled
+        options, without a caller needing to know to flip labels by hand.
+        """
+        ids = list(self._pal)
+        neighbors: dict[int, list[dict]] = {pid: [] for pid in ids}
+        for a_id, b_id in combinations(ids, 2):
+            a, b = self._pal[a_id], self._pal[b_id]
+            best_ab = min(a.distance(b).values(), key=lambda o: o["d"])
+            best_ba = min(b.distance(a).values(), key=lambda o: o["d"])
+            neighbors[a_id].append({"id": b_id, "name": b.name, **best_ab})
+            neighbors[b_id].append({"id": a_id, "name": a.name, **best_ba})
+
+        self.distance_data = {
+            self._pal[pid].name: sorted(entries, key=lambda e: e["d"])[:top_n]
+            for pid, entries in neighbors.items()
+        }
+        if update_neighbors:
+            for pname, neighbor_array in self.distance_data.items(): 
+                if hasattr(self, pname):
+                    pal_obj = getattr(self,pname) 
+                    pal_obj._set_neighbors(neighbor_array)
+        # return self.distance_data
+
+    def nearest(self, name: str, n: Optional[int] = None) -> list[dict]:
+        """The closest palettes to `name`, from the last `build_distance_data()`
+        call (call that first -- this doesn't build anything itself). `n`
+        defaults to however many `build_distance_data(top_n=...)` kept;
+        pass a smaller `n` to narrow further."""
+        entries = self.distance_data.get(name, [])
+        return entries[:n] if n is not None else entries
     
-    def build_distance_data(self):
-        data = {} 
-        for pal_a in self._pal.values():
-            for pal_b in self._pal.values():
-                if pal_a.name == pal_b.name:
-                    continue
-                if pal_a.name not in data.keys():
-                    data[pal_a.name] = {}
-                data[pal_a.name][pal_b.name] = pal_a.distance(pal_b)
-        self.distance_data = data
-        return data
+    def display_nearest_commands(self,name:str, n:Optional[int] = None) -> None:
+        from IPython.display import display, Markdown
+        commands = []
+        neighbors = self.nearest(name=name, n=n)
+        for n in neighbors:
+            _c = '.'+'\\\n.'.join(n['command'][1:].split('.'))
+            commands.append(f"""### {n['description']} distance {n['d']:.4f}""")
+            commands.append(f"```python  ")
+            commands.append(_c)
+            commands.append("```  \n")
+        display(Markdown('\n'.join(commands)))
+
+
+
+                  
 
