@@ -5,3 +5,5 @@ __pycache__/
 .vscode/
 .ipynb_checkpoints
 /notebooks/
+wled_fleet_probe.py
+wled_fleet_report_*.json
