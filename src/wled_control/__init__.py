@@ -20,10 +20,10 @@ right controller + segment automatically.
 
 from ._async import gather_await
 from .boundary_finder import BoundaryIndexStore, DeviceIdentity
-from .colors import CTemp, CVal, Color, Colors, LEDUtils, RGB
+from .colors import CTemp, CVal, Color, Colors, LEDUtils, ColorUtils, PaletteColor, ColorComponent,ColorConstants
 from .device import Device
 from .installation import Installation
-from .models import Segment, State
+from .models import Segment, State,Palette,DevicePalettes
 
 __all__ = [
     "gather_await",
@@ -39,6 +39,12 @@ __all__ = [
     "Installation",
     "Segment",
     "State",
+    "ColorUtils", 
+    "PaletteColor", 
+    "ColorComponent"
+    "Palette", 
+    "DevicePalettes",
+    "ColorConstants"
 ]
 
 __version__ = "0.1.2"

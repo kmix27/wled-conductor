@@ -34,6 +34,7 @@ import warnings
 from dataclasses import asdict, dataclass, field
 from dataclasses import fields as dataclass_fields
 from typing import Any, Optional, Union
+from wled_control.colors import ColorUtils, PaletteColor
 
 
 def _known_field_names(cls) -> set[str]:
@@ -509,3 +510,126 @@ class Bus:
         space ``Segment.start``/``stop`` uses) falls within this bus's
         range."""
         return self.start is not None and self.len is not None and self.start <= global_index < self.start + self.len
+    
+
+class Palette: 
+    def __init__(self, id:int, name:str='', data:dict[int, list]={}):
+        self.id = id
+        self._raw = data
+        self._name = name
+        self.ui_name = name
+        self.n_colors = len(self._raw)
+        if 201 > self.id > 71:
+            self.ptype = "custom"
+        elif self.id >= 201:
+            self.ptype = "usermod"
+        elif self.id <= 5: 
+            self.ptype = 'state_defined'
+            # these all change according to the present state of the controller, and are not formatted as 
+            # lists of 4 element values; [pos,r,g,b]
+        else:
+            self.ptype = 'builtin'
+        if self.ptype != 'state_defined':
+            for  i,c in enumerate(self._parsed_data):
+                setattr(self, f"c{i}", c)
+
+    def __str__(self) -> str:
+        return str(self.id)
+    
+    def __repr__(self)->str:
+        return f"Pallet {self.name} "
+            
+    @property
+    def name(self):
+        if self._name == '' and self.ptype=='custom':
+            return f"custom_{200-self.id}"
+        return self._name.lower().replace(' ', '_')
+
+    @property    
+    def _parsed_data(self) -> list["PaletteColor"]: 
+        if self.ptype ==  "state_defined":
+            return None
+        return [PaletteColor(*i) for i in self._raw]
+    
+    @property
+    def cstart(self):
+        start_color = self._parsed_data[0]
+        return start_color
+    
+    @property 
+    def cend(self):
+        end_color = self._parsed_data[-1]
+        return end_color
+    
+    @property
+    def start_lab(self)-> tuple[float, float, float]:
+        return self.cstart.to_lab()
+    
+    @property 
+    def end_lab(self) -> tuple[float, float, float]:
+        return self.cend.to_lab()
+    
+    def lab_colors(self): 
+        return [i.to_lab() for i in self._parsed_data]
+
+    def mean_lab_lum(self):
+        return ColorUtils.mean_lab_lum(self._parsed_data)
+    
+    def distance(self, other: Palette) -> dict[str, float]:
+        if self.ptype == "state_defined" or other.ptype == "state_defined":
+            return {}
+        a_start = self.start_lab
+        a_end = self.end_lab 
+        b_start = other.start_lab
+        b_end = other.end_lab 
+        a_name = self.name
+        b_name = other.name
+        return {
+            "default": {"d":ColorUtils.euclidian_distance(a_end, b_start),
+                        "merge_point":"a_end->b_start", 
+                        "name": f"{a_name}->{b_name}"
+                               },
+            "rev_b": {"d": ColorUtils.euclidian_distance(a_end, b_end),
+                             "merge_point": "a_end->b_end", 
+                             "name": f"{a_name}->rev({b_name})",
+                             },                   
+            "rev_a":{"d": ColorUtils.euclidian_distance(a_start, b_start),
+                                "merge_point": "a_start->b_start",
+                                "name":f"rev({a_name})->{b_name}",
+                                },
+            "rev_ab": {"d": ColorUtils.euclidian_distance(a_start, b_end), 
+                               "merge_point":"a_start->b_end",
+                               "name":f"rev({a_name})->rev({b_name})",
+                               }
+        }
+
+
+class DevicePalettes:
+    def __init__(self, names: list[str], data: dict[int, list]):
+        self._pal = {}
+        for id, p in data.items():
+            try:
+                name = names[id]
+            except:
+                name = ''
+            self._tmp_pal = Palette(id, name , p )
+            if self._tmp_pal.ptype == 'state_defined':
+                continue
+            self._pal[id] = self._tmp_pal
+        for _, pal in self._pal.items():
+            self._tmp_pal = pal
+            setattr(self,self._tmp_pal.name, self._tmp_pal)
+        delattr(self, '_tmp_pal')
+    
+    def build_distance_data(self):
+        data = {} 
+        for pal_a in self._pal.values():
+            for pal_b in self._pal.values():
+                if pal_a.name == pal_b.name:
+                    continue
+                if pal_a.name not in data.keys():
+                    data[pal_a.name] = {}
+                data[pal_a.name][pal_b.name] = pal_a.distance(pal_b)
+        self.distance_data = data
+        return data
+

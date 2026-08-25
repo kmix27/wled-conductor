@@ -31,7 +31,7 @@ import numpy as np
 from wled import WLED
 
 from wled_control.colors import Color
-from wled_control.models import Bus, Segment, State
+from wled_control.models import Bus, Segment, State, Palette, DevicePalettes
 from wled_control.parse_effect_metadata import parse_effects
 from wled_control._async import _fetch_concurrent
 
@@ -68,7 +68,7 @@ class Device:
         self._initial_seg_state = self.state.seg
         self.info = self._base["info"]
         self.effects = self._base["effects"]
-        self.palettes = self._base["palettes"]
+        self.palette_names = self._base["palettes"]
         self.state_history = [self.state.todict()]
         self.n_seg = len(self.state.seg)
         self.state_uri = "/json/state"
@@ -213,6 +213,10 @@ class Device:
             # await handler.close()
             await session.close()
         return out
+    
+    async def build_palettes(self):
+        self.palette_data = await self.fetch_custom_palette_data()
+        self.palettes = DevicePalettes(self.palette_names, self.palette_data)
 
     async def post_state(self, data=None):
         new_state = await self.post(uri=self.state_uri, data=data)
@@ -223,7 +227,7 @@ class Device:
         self._base = await handler.request(uri="/json", method="GET")
         self.info = self._base["info"]
         self.effects = self._base["effects"]
-        self.palettes = self._base["palettes"]
+        self.palette_names = self._base["palettes"]
         self.state = State.from_json(self._base["state"])
         await handler.close()
         return self.state.todict()
