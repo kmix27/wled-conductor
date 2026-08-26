@@ -810,6 +810,10 @@ class DevicePalettes:
         # yet gets an empty result instead of an AttributeError -- same
         # reasoning as Device.palettes being pre-defined None in __init__.
         self.distance_data: dict[str, list[dict]] = {}
+        # Same idea, id-keyed and untrimmed -- what a PaletteIndexStore
+        # built-in/built-in (BB) cache is extracted from. See
+        # build_distance_data()'s `cached_bb` param docstring.
+        self.distance_data_by_id: dict[int, list[dict]] = {}
 
         # `info` (this device's raw `/json` "info" object -- already
         # fetched, zero extra cost) is what makes classification
@@ -840,13 +844,24 @@ class DevicePalettes:
                 # usermod_<id>) takes over from here.
                 name = ""
             ptype = id_ptypes.get(id) if info is not None else None
-            if info is not None and id > 5 and id not in id_ptypes:
-                # The firmware-reported counts (cpalcount/umpalcount)
-                # didn't predict this id -- an unseen firmware version, or
-                # a race between the /json and /json/palx fetches. Don't
-                # drop the palette; fall back to the old id-range guess
-                # (same as when info isn't supplied at all) and warn,
-                # since it means the two data sources disagree.
+            # Bugfix, 2026-08-25: this used to warn for every id > 5 not
+            # covered by id_ptypes, including every legitimate BUILT-IN id
+            # -- id_ptypes only ever maps custom/usermod ids (see
+            # _classify_mutable_palette_ids()), it was never supposed to
+            # predict built-ins in the first place, so this fired a
+            # RuntimeWarning for every single built-in palette on every
+            # DevicePalettes(..., info=...) call. Harmless until now (only
+            # noticed once Device.create() started building palettes
+            # unconditionally, at which point it became 65-72 warnings on
+            # every single connect). `names` (== device.palette_names) has
+            # exactly `static_count` entries -- id < len(names) means this
+            # id falls inside the known static (state_defined + built-in)
+            # block, where id_ptypes was never expected to have an
+            # opinion, so only warn for an id genuinely outside BOTH the
+            # known static range AND id_ptypes -- a real, unaccounted-for
+            # anomaly (unseen firmware version, or a race between the
+            # /json and /json/palx fetches).
+            if info is not None and id >= len(names) and id not in id_ptypes:
                 warnings.warn(
                     f"DevicePalettes: palette id {id} wasn't predicted by "
                     f"info.cpalcount/umpalcount for firmware version "
@@ -884,7 +899,12 @@ class DevicePalettes:
             f"{len(self.state_defined)} state-defined)>"
         )
 
-    def build_distance_data(self, top_n: int = 10, update_neighbors:bool = True) -> dict[str, list[dict]]:
+    def build_distance_data(
+        self,
+        top_n: int = 10,
+        update_neighbors: bool = True,
+        cached_bb: Optional[dict[int, list[dict]]] = None,
+    ) -> dict[str, list[dict]]:
         """For every ordered pair of gradient palettes, keep only the
         closest of `Palette.distance()`'s 4 possible merge orientations,
         then keep each palette's `top_n` nearest neighbors by that
@@ -904,24 +924,55 @@ class DevicePalettes:
         only runs once per "what would blend here" lookup, so the extra
         compute is worth it for every palette to get correctly-labeled
         options, without a caller needing to know to flip labels by hand.
+
+        `cached_bb` (added for the PaletteIndexStore built-in/mutable
+        split, 2026-08-25): an optional `{palette_id: [neighbor_entry,
+        ...]}` of PREVIOUSLY computed, full (unsorted, untrimmed by
+        `top_n`) neighbor lists for a set of ids -- normally the built-in
+        ids, which almost never change. When supplied, any pair where
+        BOTH ids are keys of `cached_bb` is skipped entirely (its cached
+        entries are reused as-is instead of re-calling `.distance()`),
+        so only pairs touching at least one id NOT in `cached_bb` (i.e.
+        the mutable custom/usermod palettes) actually get computed --
+        `Device.build_distance_data()` is what supplies this from a
+        `PaletteIndexStore`, see its docstring for the full BB/MM/BM
+        split this implements. Omit (the default, `None`) to compute
+        every pair fresh, exactly as before this parameter existed --
+        fully backward compatible for any caller that doesn't pass it.
         """
         ids = list(self._pal)
         neighbors: dict[int, list[dict]] = {pid: [] for pid in ids}
+        cached_ids = set(cached_bb) if cached_bb else set()
+        if cached_bb:
+            for pid, entries in cached_bb.items():
+                if pid in neighbors:
+                    neighbors[pid] = list(entries)
         for a_id, b_id in combinations(ids, 2):
+            if a_id in cached_ids and b_id in cached_ids:
+                # Both sides already have a full, cached neighbor entry
+                # for this pair (from a prior build against the same
+                # built-in data) -- nothing to recompute.
+                continue
             a, b = self._pal[a_id], self._pal[b_id]
             best_ab = min(a.distance(b).values(), key=lambda o: o["d"])
             best_ba = min(b.distance(a).values(), key=lambda o: o["d"])
             neighbors[a_id].append({"id": b_id, "name": b.name, **best_ab})
             neighbors[b_id].append({"id": a_id, "name": a.name, **best_ba})
 
+        # Full, unsorted, untrimmed per-id neighbor lists -- what a
+        # PaletteIndexStore built-in/built-in (BB) cache is built FROM
+        # (top_n trimming and sorting happen below, after any cached_bb
+        # merge, so a cache built at one top_n stays valid for a later
+        # build_distance_data() call with a different top_n).
+        self.distance_data_by_id = neighbors
         self.distance_data = {
             self._pal[pid].name: sorted(entries, key=lambda e: e["d"])[:top_n]
             for pid, entries in neighbors.items()
         }
         if update_neighbors:
-            for pname, neighbor_array in self.distance_data.items(): 
+            for pname, neighbor_array in self.distance_data.items():
                 if hasattr(self, pname):
-                    pal_obj = getattr(self,pname) 
+                    pal_obj = getattr(self,pname)
                     pal_obj._set_neighbors(neighbor_array)
         # return self.distance_data
 

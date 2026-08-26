@@ -32,8 +32,10 @@ import numpy as np
 from wled import WLED
 from yarl import URL
 
+from wled_control.boundary_finder import DeviceIdentity
 from wled_control.colors import Color
 from wled_control.models import Bus, Segment, State, Palette, DevicePalettes
+from wled_control.palette_index import PaletteIndexStore
 from wled_control.parse_effect_metadata import parse_effects
 from wled_control._async import _fetch_concurrent
 
@@ -97,10 +99,15 @@ class Device:
         self._raw_presets = kwargs['_presets']
         self.presets = State.presets_from_json(self._raw_presets)
         self.buses: Optional[list[Bus]] = None
-        # Populated by build_palettes() (an extra /json/palx round trip,
-        # so it's opt-in, not part of create() -- see that method).
-        # Pre-defined here so reading .palettes before that's been called
-        # is a clear None, not an AttributeError.
+        # Populated by update_palettes() (called unconditionally at
+        # the end of create(), 2026-08-25 -- see that method's docstring
+        # for why this is no longer opt-in the way the old build_palettes()
+        # was: the PaletteIndexStore fast path makes this cheap enough,
+        # typically one or two extra /json/palx page fetches, to pay on
+        # every connect). Still pre-defined None here so reading
+        # .palettes/.palette_data before create() has finished this step
+        # (or on a Device built by hand, not via create()) is a clear
+        # None, not an AttributeError.
         self.palette_data: Optional[dict[int, list]] = None
         self.palettes: Optional[DevicePalettes] = None
 
@@ -128,7 +135,37 @@ class Device:
         """
         return ((self.info or {}).get("leds") or {}).get("maxseg")
 
+    @property
+    def _static_count(self) -> int:
+        """``state_defined`` (6) + built-in count -- the number of
+        ``/json/palx`` entries that unconditionally precede every mutable
+        (custom/usermod) entry in pagination, regardless of firmware
+        version (66 built-ins on WLED 0.16+, 65 pre-0.16 -- confirmed
+        different firmware versions ship a different built-in palette
+        count, see the PaletteIndexStore design doc's STATUS section).
+        This is the same ``len(device.palette_names)`` value the design
+        doc calls ``static_count`` throughout -- see
+        ``palette_index.py``'s module docstring and
+        ``setup_palette_index()``/``update_palettes()`` below for
+        how it anchors page-position arithmetic despite the id-space gaps
+        between built-in and custom/usermod ids."""
+        return len(self.palette_names)
 
+    def _palette_identity(self) -> DeviceIdentity:
+        """Build a DeviceIdentity for this device, for use with
+        PaletteIndexStore -- mirrors Installation._identity_for(), but at
+        the Device level: `name` (the config-level ctr_name label) isn't
+        known here, which is fine, since DeviceIdentity.key falls back to
+        mac/ip regardless. This is what makes it possible to key palette
+        caching off a bare Device with no Installation in the loop at
+        all -- see the design doc's "Where identity gets built today"
+        section."""
+        info = self.info or {}
+        return DeviceIdentity(
+            mac=info.get("mac"),
+            ip=self.ip,
+            device_id=info.get("deviceId"),
+        )
 
     @classmethod
     async def create(cls, ip, **kwargs) -> "Device":
@@ -136,13 +173,26 @@ class Device:
             ip, ["/json", "/json/fxdata", "/presets.json"]
         )
         named_offsets = kwargs.get("named_offsets", None)
-        return cls(
+        self = cls(
             ip=ip,
             _base=async_base,
             named_offsets=named_offsets,
             _fxdata=async_fxdata,
             _presets=async_presets,
         )
+        # Palette data is now built unconditionally as part of create(),
+        # not opt-in the way the old build_palettes() was -- confirmed
+        # with the user 2026-08-25. update_palettes() (see its
+        # docstring) is cheap enough on a repeat connect (typically one or
+        # two extra /json/palx page fetches instead of a full walk) that
+        # paying it here, on every connect, is worth it -- this is what
+        # the design doc's "natively build this data on Device.create()"
+        # goal actually meant. Pass palette_index_store=<PaletteIndexStore
+        # instance> as a create() kwarg to use something other than the
+        # default `~/.wled_control/palette_index.json` store (tests do
+        # this to stay off the real filesystem -- see conftest.py).
+        await self.update_palettes(store=kwargs.get("palette_index_store"))
+        return self
 
     def _update_state_history(self):
         if self._pre_layout_snapshot is not None:
@@ -166,31 +216,46 @@ class Device:
         await handler.close()
         return resp
 
-    async def fetch_custom_palette_data(self) -> dict[int, list]:
-        """Page through ``/json/palx`` and return ``{palette_id: raw_gradient_stops}``
-        for every custom and usermod palette this controller has.
+    async def fetch_custom_palette_data(self, start_page: int = 0) -> dict[int, list]:
+        """Page through ``/json/palx`` (starting at ``start_page``, default
+        0) and return ``{palette_id: raw_gradient_stops}`` for every entry
+        found from that page onward -- despite the name, this is NOT
+        limited to custom/usermod palettes: ``/json/palx`` also serves
+        ``state_defined`` (ids 0-5) and built-in (ids 6 up to
+        ``static_count - 1``) entries on its early pages, which is exactly
+        what ``setup_palette_index()`` relies on to build the cached
+        built-in block in the first place. Called with the default
+        ``start_page=0`` this returns everything, same as before this
+        parameter existed. ``update_palettes()`` (the fast path)
+        is what actually uses a non-zero ``start_page`` -- resuming from a
+        cached ``first_mutable_page`` instead of re-walking pages known to
+        be pure static data.
 
         This is a less stable hack because WLED doesn't support pagination.
         https://github.com/frenck/python-wled/issues/2097
 
         The plain ``/json`` response's top-level ``"palettes"`` array (what
         populates ``self.palette_names``) is a hardcoded, compile-time list
-        of *built-in* palette names only -- WLED has never generated it from
-        the device's actual palette list, at any version, so custom/usermod
-        palettes never show up there. They only exist behind this separate,
-        paginated endpoint, and only as raw gradient color-stop data (the
-        same shape as a ``palette0.json``-style upload) -- custom palettes
-        have no name in the API at all.
+        of ``state_defined`` + built-in palette names only -- WLED has
+        never generated it from the device's actual full palette list, at
+        any version, so custom/usermod palettes never show up there. They
+        only exist behind this separate, paginated endpoint, and only as
+        raw gradient color-stop data (the same shape as a
+        ``palette0.json``-style upload) -- custom palettes have no name in
+        the API at all.
 
         This matters specifically since WLED 0.16 renumbered custom
         palettes to count down from id 200 (200, 199, 198, ...), with ids
-        201-255 reserved for usermod-generated palettes (e.g. AudioReactive).
-        Presets saved before that renumbering reference the *old* ids and
-        silently resolve to whatever built-in palette now sits there. Diff
-        the gradient stops this returns against your original palette
-        upload files to confirm which id is which before re-saving presets.
+        201-255 reserved for usermod-generated palettes (e.g. AudioReactive)
+        -- pre-16 firmware instead counts custom palettes down from id 255,
+        with no separate usermod range at all (see models.py's
+        ``_classify_mutable_palette_ids()``). Presets saved before that
+        renumbering reference the *old* ids and silently resolve to
+        whatever built-in palette now sits there. Diff the gradient stops
+        this returns against your original palette upload files to confirm
+        which id is which before re-saving presets.
         """
-        page = 0
+        page = start_page
         max_page = None
         out: dict[int, list] = {}
         while max_page is None or page <= max_page:
@@ -217,16 +282,61 @@ class Device:
             ) as response:
                 return await response.json(content_type=None)
 
-    async def build_palettes(self) -> "DevicePalettes":
-        """Fetch and parse this device's custom/usermod palette data into
-        ``self.palettes``. Not part of ``create()`` -- it's an extra
-        ``/json/palx`` round trip (itself potentially several requests, one
-        per page, via the pagination hack above) that most callers won't
-        need every time a ``Device`` is built, so it stays opt-in.
-        ``self.palettes``/``self.palette_data`` are ``None`` until this has
-        been awaited at least once.
+    async def setup_palette_index(self, store: Optional[PaletteIndexStore] = None) -> "DevicePalettes":
+        """Slow path -- "setup local index" (see the Claude Project "LED
+        installations" doc claude/wled-journal-2026-08-25-palette-index-
+        store-plan.md for the full design). Full ``/json/palx`` walk from
+        page 0 -- the same cost the old ``build_palettes()`` always paid,
+        every time -- but also records where the mutable (custom/usermod)
+        block starts and persists the static (``state_defined`` +
+        built-in) block to a local ``PaletteIndexStore``, so a later
+        ``update_palettes()`` call can skip re-fetching and
+        re-parsing all of it.
+
+        Always pays the full walk. Call this directly (instead of
+        ``update_palettes()``) to force a full refresh when you
+        know the cache can't be trusted for a reason
+        ``update_palettes()`` can't detect on its own -- an
+        in-place edit to an existing custom palette's colors (same count,
+        so ``info.palcount`` doesn't change), or a custom palette replaced
+        in a way that happens to keep the count identical. Both are
+        documented, accepted blind spots of the fast path -- see the
+        design doc's "known blind spot" notes -- not bugs.
+
+        Also establishes distance-neighbor data (``build_distance_data(
+        top_n=10)``) before returning -- every device gets populated
+        ``.neighbors`` starting from its very first ``create()``, not only
+        from a second connect onward. See ``build_distance_data()``'s
+        docstring for what gets cached (the built-in x built-in block
+        only) vs. what's a one-time result on this call's own
+        ``DevicePalettes`` instance (mutable-palette neighbor data).
         """
-        self.palette_data = await self.fetch_custom_palette_data()
+        store = store or PaletteIndexStore()
+        identity = self._palette_identity()
+        static_count = self._static_count
+
+        page = 0
+        max_page = None
+        out: dict[int, list] = {}
+        first_mutable_page: Optional[int] = None
+        while max_page is None or page <= max_page:
+            contents = await self._fetch_palx_page(page)
+            max_page = contents["m"]
+            for pid_str, raw in contents.get("p", {}).items():
+                pid = int(pid_str)
+                out[pid] = raw
+                if pid >= static_count and first_mutable_page is None:
+                    first_mutable_page = page
+            page += 1
+        if first_mutable_page is None:
+            # No mutable (custom/usermod) palettes exist at all -- every
+            # page fetched was pure static data. Point past the last page
+            # fetched, so a later update_palettes() call's page
+            # walk starts past the end and (correctly) finds nothing new
+            # until a custom palette actually gets added.
+            first_mutable_page = (max_page or 0) + 1
+
+        self.palette_data = out
         # `info=self.info` makes classification version-aware (see
         # DevicePalettes.__init__/_classify_mutable_palette_ids in
         # models.py) -- self.info is already fetched as part of Device
@@ -236,7 +346,189 @@ class Device:
         # hardware, see
         # wled-journal-2026-08-25-baseline-compat-fixes-designed.md.
         self.palettes = DevicePalettes(self.palette_names, self.palette_data, info=self.info)
+
+        builtin_data = {pid: raw for pid, raw in out.items() if 6 <= pid < static_count}
+        store.set_index(
+            identity,
+            static_count=static_count,
+            builtin_data=builtin_data,
+            first_mutable_page=first_mutable_page,
+            palcount=(self.info or {}).get("palcount"),
+            ver=(self.info or {}).get("ver"),
+        )
+        # 2026-08-25 (later still, per explicit user request): also
+        # establish distance-neighbor data here, not just the id/gradient
+        # index -- setup_palette_index() is already the "pay the full
+        # cost once" path, so folding build_distance_data()'s built-in x
+        # built-in (BB) computation in here means every device gets
+        # populated .neighbors from its very first create() onward, not
+        # only starting with a device's second connect. top_n=10 matches
+        # build_distance_data()'s own default. This also computes and
+        # populates neighbors for whatever mutable (custom/usermod)
+        # palettes exist AT SETUP TIME (this call's DevicePalettes
+        # instance sees everything -- it's the full slow-path walk), via
+        # the same call -- see build_distance_data()'s docstring; only the
+        # BB portion gets cached, the MM/BM portion is this instance's own
+        # one-time result, not persisted (those can change, unlike BB).
+        await self.build_distance_data(store=store, top_n=10)
         return self.palettes
+
+    async def update_palettes(self, store: Optional[PaletteIndexStore] = None) -> "DevicePalettes":
+        """Fast path -- "index mutable palettes". Reads the free
+        ``static_count``/``palcount`` signals and, if the cached built-in
+        block is still trustworthy (``PaletteIndexStore.is_stale()`` --
+        i.e. this device has been indexed before and its static block
+        hasn't shifted), fetches only the ``/json/palx`` pages needed to
+        cover the mutable (custom/usermod) range -- typically one or two
+        page fetches instead of a full walk from page 0 -- and merges them
+        with the cached built-in data. Falls back to the full
+        ``setup_palette_index()`` automatically the first time this device
+        is seen, or whenever the static block itself has shifted (a
+        firmware upgrade).
+
+        This is what ``Device.create()`` calls unconditionally -- see its
+        docstring for why that's no longer opt-in the way the old
+        ``build_palettes()`` was.
+
+        Also ends every call with ``await self.build_distance_data(
+        top_n=10)`` (2026-08-26, per explicit user request -- see the
+        Claude Project "LED installations" doc claude/wled-journal-2026-
+        08-25-palette-index-store-followup-fixes.md's follow-up), so the
+        returned ``DevicePalettes`` always comes back with EVERY palette's
+        ``.neighbors`` already populated -- built-in AND custom/usermod --
+        not just id/gradient data. The built-in x built-in (BB) block is
+        reused from the ``PaletteIndexStore`` cache (no LAB math, just
+        ``build_distance_data()``'s own ``cached_bb`` skip), but every
+        pair touching a mutable palette is genuinely recomputed fresh on
+        every single call -- a custom palette's neighbor list can't be
+        cached the way the built-in block can, since the mutable set
+        itself is exactly what might have changed since the last connect
+        (a palette added, edited, or removed). This means "fast path"
+        no longer means "skips distance computation" -- it means "skips
+        the things that provably never need recomputing" (the network
+        re-walk of already-known static data, and the built-in x built-in
+        distance math). The network fetch savings are real and large (one
+        or two page fetches instead of a full walk); spending an extra
+        second or two on the still-cheap-by-comparison MM/BM distance math
+        on every call buys back a `Device` object that's always
+        immediately complete and usable, with no second call a caller has
+        to remember to make to get something that visibly already exists
+        for every built-in palette.
+        """
+        store = store or PaletteIndexStore()
+        identity = self._palette_identity()
+        static_count = self._static_count
+
+        if store.is_stale(identity, static_count):
+            return await self.setup_palette_index(store)
+
+        entry = store.get(identity)
+        out: dict[int, list] = dict(entry["builtin_data"])
+        # Note: state_defined ids (0-5) are never included here, unlike a
+        # slow-path walk (which starts at page 0 and sees them for real).
+        # Their content is never used regardless (see StateDefinedPalette
+        # in models.py -- "nothing here ever needs to fetch, cache, or
+        # care about what these 6 entries actually contain"), so
+        # self.palettes.state_defined may end up empty on the fast path
+        # where a slow-path build would have (irrelevant) entries for it.
+        # Deliberately not worth reproducing -- see the design doc.
+        fetched = await self.fetch_custom_palette_data(start_page=entry["first_mutable_page"])
+        for pid, raw in fetched.items():
+            if pid < static_count:
+                # The page we resumed from can legitimately still contain
+                # a few static entries right before the first mutable one
+                # (first_mutable_page is a whole-page granularity anchor,
+                # not an exact offset) -- already have these from the
+                # cached builtin_data, discard the re-fetched copy.
+                continue
+            out[pid] = raw
+
+        self.palette_data = out
+        self.palettes = DevicePalettes(self.palette_names, self.palette_data, info=self.info)
+        await self.build_distance_data(store=store, top_n=10)
+        return self.palettes
+
+    async def build_palettes(self) -> "DevicePalettes":
+        """Backward-compatible alias for ``update_palettes()`` --
+        kept so existing callers (notebooks, etc.) keep working unchanged
+        after the 2026-08-25 PaletteIndexStore rework. Prefer calling
+        ``update_palettes()``/``setup_palette_index()`` directly by
+        name going forward; this now always goes through the smart
+        fast/slow dispatcher instead of unconditionally paying the full
+        walk the old implementation did. ``self.palettes``/
+        ``self.palette_data`` are ``None`` until this (or ``create()``,
+        which now calls ``update_palettes()`` itself) has run at
+        least once.
+        """
+        return await self.update_palettes()
+
+    async def build_distance_data(
+        self, store: Optional[PaletteIndexStore] = None, top_n: int = 10
+    ) -> dict[str, list[dict]]:
+        """Smart entry point for ``DevicePalettes.build_distance_data()``
+        -- reuses a cached built-in x built-in (BB) distance-neighbor
+        block from the ``PaletteIndexStore`` when one exists for this
+        device (skipping the built-in x built-in pairs, which never
+        change, and only computing pairs that touch a mutable
+        custom/usermod palette), computing and caching it fresh the first
+        time this is called for a device. ``self.palettes`` must already
+        be built (via ``create()``/``update_palettes()``/
+        ``setup_palette_index()``/``build_palettes()``) before calling
+        this.
+
+        This is the BB/MM/BM split from the design doc: BB (built-in x
+        built-in) is cached and reused, MM (mutable x mutable) and BM
+        (built-in x mutable) are always recomputed live, since both
+        involve palettes that can change between calls.
+
+        Only each built-in id's `top_n` nearest OTHER built-in neighbors
+        are ever cached -- not the full built-in x built-in matrix. A
+        built-in ranked outside its own top `top_n` among built-ins can
+        never rank inside the *global* top `top_n` once mutable palettes
+        are merged in (every built-in that beats it is already among the
+        cached entries), so caching more than `top_n` per id would be
+        pure storage waste with no correctness benefit. If a later call
+        asks for a larger `top_n` than what's currently cached, the
+        existing cache is no longer sufficient to guarantee correctness
+        (it might be missing a built-in that would now qualify) -- that's
+        detected via the cached `bb_top_n` and triggers a full recompute,
+        which then re-caches at the new, larger `top_n`.
+        """
+        if self.palettes is None:
+            raise RuntimeError(
+                f"{self!r}.palettes hasn't been built yet -- call "
+                "`await device.build_palettes()` (or "
+                "update_palettes()/setup_palette_index()) first."
+            )
+        store = store or PaletteIndexStore()
+        identity = self._palette_identity()
+        entry = store.get(identity)
+        raw_cached_bb = entry.get("bb_distance") if entry else None
+        cached_top_n = entry.get("bb_top_n") if entry else None
+        # The cache is only usable if it was built at >= the top_n being
+        # asked for now -- a cache built at a smaller top_n might be
+        # missing a built-in that would newly qualify at this larger
+        # top_n (see the docstring above).
+        cache_usable = raw_cached_bb is not None and cached_top_n is not None and cached_top_n >= top_n
+        cached_bb = raw_cached_bb if cache_usable else None
+
+        self.palettes.build_distance_data(top_n=top_n, cached_bb=cached_bb)
+
+        if not cache_usable and entry is not None:
+            # Either no bb_distance was cached yet, or the cached one was
+            # built at a smaller top_n than this call needs -- extract the
+            # built-in x built-in block from what was just (fully)
+            # computed, trim each id down to its top_n nearest OTHER
+            # built-ins, and cache that (never the full matrix -- see the
+            # docstring above).
+            bb_ids = {pid for pid, pal in self.palettes._pal.items() if pal.ptype == "builtin"}
+            bb_distance = {
+                pid: sorted(entries, key=lambda e: e["d"])[:top_n]
+                for pid, entries in self.palettes.distance_data_by_id.items()
+                if pid in bb_ids
+            }
+            store.set_bb_distance(identity, bb_distance, top_n=top_n)
+        return self.palettes.distance_data
 
     async def post_state(self, data=None):
         new_state = await self.post(uri=self.state_uri, data=data)

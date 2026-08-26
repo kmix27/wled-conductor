@@ -102,10 +102,16 @@ async def test_fetch_custom_palette_data_pages_through_palx(fake_wled):
     # only way to see them, and it's paginated, so exercise >1 page.
     ip = "10.0.0.60"
     fake_wled._blobs[ip] = make_json_blob(ip)
+    # Properly-shaped gradient stops ([pos, r, g, b] per stop) -- Device.
+    # create() now unconditionally builds DevicePalettes (see the 2026-
+    # 08-25 PaletteIndexStore rework), which parses every id's raw stops
+    # via Palette.__init__, so fixture data needs to be realistic here now
+    # (previously this test only ever exercised the raw dict-merging in
+    # fetch_custom_palette_data() directly, never DevicePalettes parsing).
     fake_wled._blobs[ip]["_palx_entries"] = {
-        200: [0, 255, 0, 0, 128, 0, 255, 0, 255, 0, 0, 255],
-        199: [0, 0, 0, 255],
-        198: [0, 10, 20, 30],
+        200: [[0, 255, 0, 0], [128, 0, 255, 0], [255, 0, 0, 255]],
+        199: [[0, 0, 0, 255]],
+        198: [[0, 10, 20, 30]],
     }
     fake_wled._blobs[ip]["_palx_per_page"] = 2  # force pagination across pages
 
@@ -113,9 +119,9 @@ async def test_fetch_custom_palette_data_pages_through_palx(fake_wled):
     data = await d.fetch_custom_palette_data()
 
     assert set(data.keys()) == {200, 199, 198}
-    assert data[200] == [0, 255, 0, 0, 128, 0, 255, 0, 255, 0, 0, 255]
-    assert data[199] == [0, 0, 0, 255]
-    assert data[198] == [0, 10, 20, 30]
+    assert data[200] == [[0, 255, 0, 0], [128, 0, 255, 0], [255, 0, 0, 255]]
+    assert data[199] == [[0, 0, 0, 255]]
+    assert data[198] == [[0, 10, 20, 30]]
 
 
 async def test_fetch_custom_palette_data_handles_no_custom_palettes(fake_wled):
@@ -124,13 +130,37 @@ async def test_fetch_custom_palette_data_handles_no_custom_palettes(fake_wled):
     assert data == {}
 
 
-async def test_palettes_predefined_none_before_build_palettes(fake_wled):
-    """Regression: .palettes used to not exist at all until build_palettes()
-    was called (AttributeError, not None) -- build_palettes() is
-    deliberately not part of create() (it's an extra /json/palx round
-    trip), so .palettes/.palette_data need to be safe to read right after
-    create(), before build_palettes() has ever run."""
+async def test_create_now_builds_palettes_automatically(fake_wled):
+    """Behavior change, 2026-08-25 (PaletteIndexStore rework, confirmed
+    with the user): Device.create() now calls index_mutable_palettes()
+    unconditionally, so .palettes/.palette_data are populated right after
+    create() returns -- no separate opt-in build_palettes() call needed
+    (though it, and index_mutable_palettes()/setup_palette_index()
+    directly, still exist for an explicit re-index). This supersedes the
+    old test_palettes_predefined_none_before_build_palettes, which
+    asserted the opposite (the old, deliberately opt-in design)."""
     d = await make_device(fake_wled)
+    assert d.palettes is not None
+    assert isinstance(d.palettes, DevicePalettes)
+    assert d.palette_data is not None
+
+
+async def test_palettes_predefined_none_before_index_ever_runs(fake_wled):
+    """.palettes/.palette_data are still pre-defined None in __init__
+    itself (not an AttributeError) for a Device constructed directly
+    rather than via create() -- e.g. an object built by hand in a test.
+    create() is what actually populates them now; __init__ alone still
+    doesn't."""
+    ip = "10.0.0.61"
+    fake_wled._blobs[ip] = make_json_blob(ip)
+    blob = fake_wled._blobs[ip]
+    d = Device(
+        ip=ip,
+        _base=blob,
+        named_offsets=None,
+        _fxdata=blob["fxdata"],
+        _presets=blob["presets"],
+    )
     assert d.palettes is None
     assert d.palette_data is None
 

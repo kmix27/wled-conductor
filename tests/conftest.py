@@ -147,7 +147,17 @@ def _build_palx_page(blob: dict, page: int) -> dict:
     """
     entries: dict[int, list] = blob.get("_palx_entries", {})
     per_page = blob.get("_palx_per_page", 8)
-    ids = sorted(entries.keys(), reverse=True)
+    # Ascending id order -- mirrors the real, confirmed device behavior
+    # (state_defined ids 0-5 first, then built-in ids ascending, then
+    # whatever custom/usermod ids are occupied -- see the design doc
+    # claude/wled-journal-2026-08-25-palette-index-store-plan.md's
+    # "Confirmed facts" section, point 1-4: "static_count entries always
+    # come first, full stop"). This didn't matter before
+    # setup_palette_index()/index_mutable_palettes() existed (nothing
+    # cared about page ORDER, only the final merged dict), but their
+    # first_mutable_page detection specifically depends on walking pages
+    # in the same order a real device does.
+    ids = sorted(entries.keys())
     max_page = max(0, (len(ids) - 1) // per_page) if ids else 0
     page = min(page, max_page)
     start = page * per_page
@@ -310,7 +320,7 @@ def _assert_black_between_each_light(calls):
 
 
 @pytest.fixture(autouse=True)
-def fake_wled(monkeypatch):
+def fake_wled(monkeypatch, tmp_path):
     FakeWLEDClient.reset()
     # Device.create() now routes all its I/O through _fetch_concurrent()
     # (in _async.py), which does its own `from wled import WLED` -- a
@@ -321,5 +331,21 @@ def fake_wled(monkeypatch):
     # fetch_custom_palette_data() doesn't go through WLED/FakeWLEDClient at
     # all (see _fake_fetch_palx_page's docstring) -- patch its own seam too.
     monkeypatch.setattr("wled_control.device.Device._fetch_palx_page", _fake_fetch_palx_page)
+    # Device.create() now unconditionally calls index_mutable_palettes()
+    # (2026-08-25, the PaletteIndexStore rework), which defaults to a
+    # PaletteIndexStore at palette_index.DEFAULT_STORE_PATH
+    # (~/.wled_control/palette_index.json) whenever a test doesn't pass
+    # its own `palette_index_store=` kwarg. Redirect that default to a
+    # per-test tmp_path instead of the real home directory -- otherwise
+    # every test that calls Device.create() (nearly all of them) would
+    # read and write the SAME real on-disk file, both polluting the
+    # sandbox/dev machine's actual ~/.wled_control and leaking cached
+    # palette state between tests that happen to reuse the same fake IP
+    # (and therefore the same deterministic fake MAC -- see _fake_mac()
+    # above) across separate pytest runs.
+    monkeypatch.setattr(
+        "wled_control.palette_index.DEFAULT_STORE_PATH",
+        tmp_path / ".wled_control" / "palette_index.json",
+    )
     yield FakeWLEDClient
     FakeWLEDClient.reset()

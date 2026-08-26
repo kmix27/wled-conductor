@@ -310,6 +310,94 @@ def test_nearest_reads_from_last_build_distance_data_call():
     assert top_1 == all_neighbors[:1]
 
 
+def test_build_distance_data_distance_data_by_id_predefined_before_build():
+    """Same principle as distance_data itself: id-keyed, untrimmed
+    distance_data_by_id (what a PaletteIndexStore BB cache is extracted
+    from -- see Device.build_distance_data()) is a clear empty dict before
+    build_distance_data() has ever run, not an AttributeError."""
+    dp = _make_device_palettes(3)
+    assert dp.distance_data_by_id == {}
+
+
+def test_build_distance_data_populates_distance_data_by_id_untrimmed():
+    """distance_data_by_id holds the FULL per-id neighbor list (not
+    top_n-trimmed, not sorted) -- a top_n=2 build still exposes every
+    other palette's entry here, since a PaletteIndexStore cache built at
+    one top_n needs to stay valid for a later build at a different one."""
+    dp = _make_device_palettes(6)
+    dp.build_distance_data(top_n=2)
+    for pid, entries in dp.distance_data_by_id.items():
+        assert len(entries) == 5  # every OTHER palette, not capped at top_n
+
+
+def test_cached_bb_skips_recomputing_pairs_where_both_ids_are_cached():
+    """The actual BB/MM/BM split: pairs where BOTH ids are keys of
+    cached_bb are never re-passed through Palette.distance() -- only
+    pairs touching at least one id NOT in cached_bb are computed."""
+    dp = _make_device_palettes(6)
+    ids = list(dp._pal)
+    bb_ids = ids[:4]  # pretend these 4 are "built-in"
+
+    # First build with no cache -- also captures the real neighbor data
+    # for the bb_ids, which is what a real caller would extract to build
+    # a cache from (Device.build_distance_data() does exactly this).
+    dp.build_distance_data()
+    cached_bb = {pid: dp.distance_data_by_id[pid] for pid in bb_ids}
+
+    original = Palette.distance
+    calls = {"n": 0}
+
+    def counting_distance(self, other):
+        calls["n"] += 1
+        return original(self, other)
+
+    Palette.distance = counting_distance
+    try:
+        dp2 = _make_device_palettes(6)
+        dp2.build_distance_data(cached_bb=cached_bb)
+    finally:
+        Palette.distance = original
+
+    n = len(ids)
+    bb = len(bb_ids)
+    # Only pairs touching at least one non-bb id get computed, both
+    # directions -- same n*(n-1) convention the existing "calls once per
+    # direction" test uses, just restricted to the non-fully-cached pairs.
+    assert calls["n"] == n * (n - 1) - bb * (bb - 1)
+
+
+def test_cached_bb_reuses_exact_cached_entries_for_bb_pairs():
+    """Not just fewer calls -- the reused entries for a fully-cached pair
+    must be the SAME data the fresh computation would have produced (this
+    is what makes it safe to skip recomputation at all)."""
+    dp_full = _make_device_palettes(6)
+    dp_full.build_distance_data()
+    ids = list(dp_full._pal)
+    bb_ids = ids[:4]
+    cached_bb = {pid: dp_full.distance_data_by_id[pid] for pid in bb_ids}
+
+    dp_cached = _make_device_palettes(6)
+    dp_cached.build_distance_data(cached_bb=cached_bb)
+
+    for pid in bb_ids:
+        got = {(e["id"], e["d"]) for e in dp_cached.distance_data_by_id[pid]}
+        want = {(e["id"], e["d"]) for e in dp_full.distance_data_by_id[pid]}
+        assert got == want
+
+
+def test_cached_bb_none_is_fully_backward_compatible():
+    """Omitting cached_bb (the default) computes every pair fresh, exactly
+    as build_distance_data() behaved before this parameter existed --
+    covered concretely here since test_build_distance_data_calls_
+    distance_once_per_direction already pins the exact call count with no
+    cached_bb passed at all."""
+    dp = _make_device_palettes(6)
+    result_default = dp.build_distance_data(cached_bb=None)
+    dp2 = _make_device_palettes(6)
+    result_explicit_none = dp2.build_distance_data()
+    assert dp.distance_data.keys() == dp2.distance_data.keys()
+
+
 def test_distance_data_predefined_before_build():
     """Same principle as Device.palettes being pre-defined None: reading
     .distance_data (or calling .nearest()) before build_distance_data()
@@ -434,6 +522,30 @@ def test_device_palettes_no_info_falls_back_to_old_id_range_guess():
     dp = DevicePalettes(["Default"], {200: CUSTOM_A, 201: CUSTOM_B})
     assert dp._pal[200].name == "custom_0"
     assert dp._pal[201].name == "usermod_201"
+
+
+def test_device_palettes_builtin_ids_with_info_do_not_warn():
+    """Regression, 2026-08-25: DevicePalettes(..., info=...) used to warn
+    'wasn't predicted by info.cpalcount/umpalcount' for EVERY built-in
+    palette id -- id_ptypes only ever maps custom/usermod ids (see
+    _classify_mutable_palette_ids()), it was never supposed to predict
+    built-ins, so this fired for every single one of them (65-72
+    RuntimeWarnings per real device, once Device.create() started
+    building palettes unconditionally -- see device.py). A builtin id
+    that falls inside the known static range (id < len(names), i.e.
+    within device.palette_names) must NOT warn, even though it's not in
+    id_ptypes -- only an id genuinely outside both the static range AND
+    id_ptypes is a real anomaly worth surfacing (see the test right
+    below, which still confirms that case still warns)."""
+    names = ["pal_" + str(i) for i in range(16)]  # static_count == 16
+    info = {"ver": "16.0.1", "cpalcount": 1, "umpalcount": 0}
+    data = {i: CUSTOM_A for i in range(6, 16)}  # every builtin id, 6..15
+    data[200] = CUSTOM_B  # one real custom, correctly predicted by cpalcount=1
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        dp = DevicePalettes(names, data, info=info)
+    assert all(dp._pal[i].ptype == "builtin" for i in range(6, 16))
+    assert dp._pal[200].ptype == "custom"
 
 
 def test_device_palettes_unclassified_id_warns_and_falls_back():
