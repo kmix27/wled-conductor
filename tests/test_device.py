@@ -406,3 +406,142 @@ async def test_bus_for_index_raises_when_no_bus_covers_it(fake_wled):
     await d.fetch_buses()
     with pytest.raises(ValueError, match="no configured bus"):
         d.bus_for_index(999)
+
+
+# --- stage_layout(): new segments inherit the running appearance ----------
+#
+# Bug report: after a set_layout() call that increases segment count (a
+# fragmenting layout switch), the brand-new segment ids showed WLED's own
+# built-in default (solid, orange) instead of whatever effect was actually
+# running across the region being split -- confusing on a "naked"
+# set_layout() with no appearance chained after it. A segment id that
+# already existed keeps its diff geometry-only as before (WLED itself
+# carries its running effect forward over the new range, which is why a
+# *shrinking* layout switch always "just worked"); only ids with no live
+# counterpart before this call get seeded, from whichever old segment's
+# range they fall inside.
+
+async def test_stage_layout_new_segments_inherit_appearance_from_split_segment(fake_wled):
+    ip = "10.0.0.201"
+    fake_wled._blobs[ip] = make_json_blob(ip, n_seg=1, seg_len=130)
+    d = await Device.create(ip)
+    # simulate "whatever's currently running" on the sole starting segment
+    d.state._seg_map[0].fx = 7
+    d.state._seg_map[0].pal = 5
+    d.state._seg_map[0].col = [[10, 20, 30], [0, 0, 0], [0, 0, 0]]
+    d.state._seg_map[0].sx = 200
+    d.state._seg_map[0].ix = 50
+
+    entries = [
+        ("trunk", Segment(id=0, start=0, stop=40, rev=False, mi=False)),
+        ("mid_branch", Segment(id=1, start=40, stop=80, rev=False, mi=False)),
+        ("upper_branch", Segment(id=2, start=80, stop=130, rev=False, mi=False)),
+    ]
+
+    d.stage_layout(entries, maxseg=32)
+
+    # id 0 already existed live -- untouched, geometry-only, same as
+    # before this feature existed.
+    assert d.state._seg_map[0].fx is None
+    assert "fx" not in d.state._seg_map[0].tocommand()
+
+    # ids 1 and 2 are brand new and both fall inside old id 0's live
+    # [0, 130) range -- both inherit its appearance, and it's actually
+    # part of the outgoing diff (tocommand()), not just set locally.
+    for new_id in (1, 2):
+        seg = d.state._seg_map[new_id]
+        assert seg.fx == 7
+        assert seg.pal == 5
+        assert seg.col == [[10, 20, 30], [0, 0, 0], [0, 0, 0]]
+        assert seg.sx == 200
+        assert seg.ix == 50
+        cmd = seg.tocommand()
+        assert cmd["fx"] == 7
+        assert cmd["pal"] == 5
+
+
+async def test_stage_layout_inherit_appearance_false_leaves_wled_default(fake_wled):
+    ip = "10.0.0.202"
+    fake_wled._blobs[ip] = make_json_blob(ip, n_seg=1, seg_len=130)
+    d = await Device.create(ip)
+    d.state._seg_map[0].fx = 7
+
+    entries = [
+        ("trunk", Segment(id=0, start=0, stop=40, rev=False, mi=False)),
+        ("mid_branch", Segment(id=1, start=40, stop=130, rev=False, mi=False)),
+    ]
+
+    d.stage_layout(entries, maxseg=32, inherit_appearance=False)
+
+    assert d.state._seg_map[1].fx is None
+    assert "fx" not in d.state._seg_map[1].tocommand()
+
+
+async def test_stage_layout_only_copies_fields_the_source_actually_has(fake_wled):
+    ip = "10.0.0.203"
+    fake_wled._blobs[ip] = make_json_blob(ip, n_seg=1, seg_len=130)
+    d = await Device.create(ip)
+    d.state._seg_map[0].fx = 7
+    d.state._seg_map[0].pal = None  # explicitly unset, unlike the fixture default
+
+    entries = [
+        ("trunk", Segment(id=0, start=0, stop=40)),
+        ("mid", Segment(id=1, start=40, stop=130)),
+    ]
+
+    d.stage_layout(entries, maxseg=32)
+
+    assert d.state._seg_map[1].fx == 7
+    assert d.state._seg_map[1].pal is None
+    assert "pal" not in d.state._seg_map[1].tocommand()
+
+
+async def test_stage_layout_new_segment_inherits_from_lowest_id_when_old_layout_overlapped(
+    fake_wled,
+):
+    # An old layout that already had a base segment (id 0) plus an
+    # overlay on top (id 1, higher id = compositing on top per WLED's own
+    # bottom-to-top order) -- a new fragment whose start falls inside
+    # both old ranges should inherit the base/primary layer's look, not
+    # the overlay's, matching the id-order-is-z-order convention already
+    # used elsewhere in this package.
+    ip = "10.0.0.204"
+    fake_wled._blobs[ip] = make_json_blob(ip, n_seg=1, seg_len=130)
+    d = await Device.create(ip)
+    d.state._seg_map[0].fx = 7  # base/primary layer
+
+    overlay = Segment(id=1, start=0, stop=130, bm=3)
+    overlay.fx = 99
+    d.state.seg.append(overlay)
+    d.state._seg_map[1] = overlay
+    d.n_seg = 2
+
+    entries = [
+        ("trunk", Segment(id=0, start=0, stop=40, rev=False, mi=False)),
+        ("mid_branch", Segment(id=2, start=40, stop=80, rev=False, mi=False)),
+    ]
+
+    d.stage_layout(entries, maxseg=32)
+
+    assert d.state._seg_map[2].fx == 7
+
+
+def test_appearance_source_for_falls_back_to_max_overlap_when_none_contains_start():
+    old = [Segment(id=0, start=0, stop=50), Segment(id=1, start=60, stop=100)]
+    old[0].fx = 1
+    old[1].fx = 2
+    # starts at 55: outside both old ranges outright, but overlaps id 1's
+    # [60, 100) range (55-90 overlaps 60-90 = 30px) more than id 0's
+    # [0, 50) range (no overlap at all, 55 > 50).
+    new = Segment(id=5, start=55, stop=90)
+
+    source = Device._appearance_source_for(new, old)
+
+    assert source is old[1]
+
+
+def test_appearance_source_for_returns_none_when_nothing_overlaps():
+    old = [Segment(id=0, start=0, stop=50)]
+    new = Segment(id=1, start=200, stop=250)
+
+    assert Device._appearance_source_for(new, old) is None

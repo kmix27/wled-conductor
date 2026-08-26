@@ -1056,7 +1056,12 @@ class Installation:
             kept[name] = entries
         return kept
 
-    def set_layout(self, layout_name: str, ctrl_name: Optional[str] = None) -> "Installation":
+    def set_layout(
+        self,
+        layout_name: str,
+        ctrl_name: Optional[str] = None,
+        inherit_appearance: bool = True,
+    ) -> "Installation":
         """Stage a named layout as the pending segment geometry -- either
         declared in the CFG dict's ``"named_segments"`` (as a
         ``{layout_name: [segments]}`` dict) at ``create()`` time, or one
@@ -1112,8 +1117,25 @@ class Installation:
         original live-diff design, re-applying an unchanged layout now
         always resends its geometry rather than being a no-op. A
         deliberate trade for the single-round-trip chaining this enables.
-        Appearance fields (fx/col/bri/...) are still never touched by the
-        layout switch itself.
+        Appearance fields (fx/col/bri/...) are still never touched for any
+        segment id that already existed live before this call -- WLED
+        keeps whatever was already running on that id over its new range,
+        which is why shrinking a layout always "just worked" (the
+        surviving id's effect expands to fill the larger range). For a
+        segment id that's brand new (segment count increasing -- a
+        fragmenting layout switch), there's no live baseline for WLED to
+        carry forward, so by default (``inherit_appearance=True``) each
+        new id's fx/pal/col/sx/ix/c1/c2/c3 are proactively seeded from
+        whichever old, still-live segment's range it falls inside -- see
+        ``Device.stage_layout()``'s docstring for the full mechanics and
+        the fallback-overlap rule. This only affects a "naked"
+        ``set_layout()`` call: any ``.seg()``/``.state()``/... chained
+        after it mutates the same staged segments and overwrites these
+        seeded values before the eventual push, so
+        ``set_layout("boundary").seg(seg_kwd="trunk", fx=7).sync()``
+        still applies ``fx=7`` to ``trunk``, same as always. Pass
+        ``inherit_appearance=False`` to skip seeding and leave new ids on
+        WLED's own built-in default instead.
 
         ``named_seg_index``/``self.seg_idx`` are updated to the new
         layout's names immediately, before this returns -- not deferred
@@ -1179,7 +1201,7 @@ class Installation:
                     f"{len(segments)} segments, but this controller's "
                     f"maxseg is {maxseg}."
                 )
-            device.stage_layout(segments, maxseg)
+            device.stage_layout(segments, maxseg, inherit_appearance=inherit_appearance)
         self._rebuild_seg_idx()
         return self
 

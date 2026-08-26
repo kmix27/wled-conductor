@@ -639,7 +639,53 @@ class Device:
         self.state.update(dict(**kwargs))
         return self
 
-    def stage_layout(self, entries: list[tuple], maxseg: int) -> None:
+    _INHERITABLE_APPEARANCE_FIELDS = ("fx", "pal", "col", "sx", "ix", "c1", "c2", "c3")
+
+    @staticmethod
+    def _appearance_source_for(
+        seg: Segment, old_segs: list[Segment]
+    ) -> Optional[Segment]:
+        """Pick which pre-stage (old, still-live) segment a brand-new
+        segment id should inherit its appearance from, for
+        ``stage_layout(inherit_appearance=True)``.
+
+        Prefers whichever old segment's live range actually contains the
+        new segment's start pixel -- if several old segments overlap
+        there (an old layout with overlay layers), the lowest-id one
+        wins, matching WLED's own bottom-to-top compositing order, so a
+        newly split fragment inherits the base/primary layer's look, not
+        an overlay's. Falls back to whichever old segment overlaps the
+        new segment's range the most, for the edge case where no old
+        segment's start/stop actually contains the new start pixel
+        (e.g. the new fragment starts exactly on an old boundary edge).
+        Returns ``None`` if nothing overlaps at all -- e.g. the new
+        layout covers pixels no prior segment ever did -- in which case
+        the new id is left on WLED's own default, same as before this
+        existed.
+        """
+        if seg.start is None:
+            return None
+        contains = [
+            s
+            for s in old_segs
+            if s.start is not None and s.stop is not None and s.start <= seg.start < s.stop
+        ]
+        if contains:
+            return contains[0]
+        if seg.stop is None:
+            return None
+        best, best_overlap = None, 0
+        for s in old_segs:
+            if s.start is None or s.stop is None:
+                continue
+            overlap = min(seg.stop, s.stop) - max(seg.start, s.start)
+            if overlap > best_overlap:
+                best, best_overlap = s, overlap
+        return best
+
+    def stage_layout(
+        self, entries: list[tuple], maxseg: int, inherit_appearance: bool = True
+    ) -> None:
         """Locally stage ``entries`` (one layout's resolved ``(name,
         Segment)`` list, in id order -- or ``(name, Segment, tags)`` if the
         layout declares tags, see ``_normalize_named_entry()``) as this
@@ -658,6 +704,37 @@ class Device:
         (before ``update()``/``sync()`` ever runs) resolves against the
         NEW layout right away.
 
+        For segment ids that already existed on this device before this
+        call (present in the pre-stage live ``state.seg``), the diff
+        stays geometry-only, unchanged from before: appearance fields
+        (fx/pal/col/...) are never sent for those ids, so WLED simply
+        keeps whatever effect was already running on that id over its
+        new range -- this is why shrinking a layout (segment count
+        decreasing) always "just worked": the surviving id's effect
+        expands to fill its new, larger range.
+
+        For segment ids that are BRAND NEW (the id count is increasing --
+        e.g. one bus's whole-string segment fragmenting into several
+        boundary regions), there is no live baseline for WLED to keep,
+        so it would otherwise fall back to its own built-in default
+        (solid, WLED's default orange) -- confusing after a "naked"
+        ``set_layout()`` call with no appearance chained after it. When
+        ``inherit_appearance=True`` (the default), each new id's
+        fx/pal/col/sx/ix/c1/c2/c3 are proactively seeded from whichever
+        pre-stage segment's live range contains (or most overlaps) that
+        new id's start pixel (see ``_appearance_source_for()``) -- so a
+        naked ``set_layout()`` call preserves whatever was visually
+        running across the region being fragmented, on every new
+        fragment, instead of resetting it. This only ever *seeds* the
+        outgoing diff for ids that didn't exist before; any appearance
+        call chained after ``set_layout()`` (``.seg()``/``.state()``/...)
+        mutates the same staged ``Segment`` objects afterward and simply
+        overwrites these seeded values before the eventual push, so
+        chained commands still take precedence exactly as before. Pass
+        ``inherit_appearance=False`` to opt out and get the old
+        behavior (new ids left on WLED's own default) for a specific
+        call.
+
         Remembers ``len(entries)``/``maxseg`` (not the current live
         segment count -- unknown here, and unneeded) so ``update()`` can
         append an explicit delete for every id from ``len(entries)`` up
@@ -673,7 +750,11 @@ class Device:
         ever pushed re-snapshots from the (still-pending, unsent) first
         call's staged state, not the original live one -- rollback after
         a failed push only ever undoes the most recent ``stage_layout()``
-        call, not every one since the last successful ``sync()``.
+        call, not every one since the last successful ``sync()``. (Which
+        also means a second, still-unpushed ``stage_layout()`` call's
+        "new id" appearance inheritance sources from that first call's
+        staged-but-unsent segments, not the original live ones -- correct,
+        since that's the actual pre-stage state a rollback would restore.)
 
         Any segment-appearance field already queued (via
         ``set_seg_kwargs``) against the OLD ids and not yet pushed is
@@ -687,6 +768,8 @@ class Device:
         than guessing one. Pre-existing in the live-diff design this
         replaced, not new here.
         """
+        old_segs = self.state.seg
+        old_by_id = {s.id: s for s in old_segs}
         self._pre_layout_snapshot = {
             "seg": self.state.seg,
             "seg_map": dict(self.state._seg_map),
@@ -707,6 +790,13 @@ class Device:
             }
             if seg.bm is not None:
                 fields["bm"] = seg.bm
+            if inherit_appearance and seg.id not in old_by_id:
+                source = self._appearance_source_for(seg, old_segs)
+                if source is not None:
+                    for attr in self._INHERITABLE_APPEARANCE_FIELDS:
+                        value = getattr(source, attr)
+                        if value is not None:
+                            fields[attr] = value
             staged.update(fields)
             new_segs.append(staged)
         self.state.seg = new_segs

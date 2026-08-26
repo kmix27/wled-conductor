@@ -1150,6 +1150,56 @@ async def test_set_layout_updates_named_seg_index_and_seg_idx_before_sync(fake_w
     assert device.n_seg == 1
 
 
+async def test_set_layout_new_segments_inherit_running_appearance_by_default(fake_wled, tmp_path):
+    # Bug report: a naked set_layout() that increases segment count (here,
+    # id 0's whole-bus range fragmenting into trunk/mid_branch/
+    # upper_branch) used to leave the new ids on WLED's own built-in
+    # default (solid, orange) since nothing carried the running effect
+    # forward for an id that never existed before. install.set_layout()
+    # now seeds each new id's appearance from whichever old segment's
+    # range it falls inside, by default.
+    install = await _tree_install(fake_wled, tmp_path)
+    device = install._ctrl["t0"]
+    device.state._seg_map[0].fx = 12
+    device.state._seg_map[0].pal = 4
+    layouts = await install._generate_basic_layout_records("t0", overlay_bm=3)
+    install.layouts["t0"] = {
+        "boundary": [
+            (name, Segment(id=sid, start=start, stop=stop, rev=False, mi=False, bm=bm))
+            for name, sid, start, stop, bm, _tags in layouts["boundary"]
+        ]
+    }
+
+    install.set_layout("boundary")
+
+    assert device.state._seg_map[1].fx == 12
+    assert device.state._seg_map[1].pal == 4
+    assert device.state._seg_map[2].fx == 12
+    assert device.state._seg_map[2].pal == 4
+    # a chained appearance call still overwrites the seeded value, since
+    # it mutates the same staged Segment before the eventual push.
+    install.seg(seg_kwd="t0_s0_mid_branch", fx=99)
+    assert device.state._seg_map[1].fx == 99
+
+
+async def test_set_layout_inherit_appearance_false_opts_out(fake_wled, tmp_path):
+    install = await _tree_install(fake_wled, tmp_path)
+    device = install._ctrl["t0"]
+    device.state._seg_map[0].fx = 12
+    layouts = await install._generate_basic_layout_records("t0", overlay_bm=3)
+    install.layouts["t0"] = {
+        "boundary": [
+            (name, Segment(id=sid, start=start, stop=stop, rev=False, mi=False, bm=bm))
+            for name, sid, start, stop, bm, _tags in layouts["boundary"]
+        ]
+    }
+
+    install.set_layout("boundary", inherit_appearance=False)
+
+    assert device.state._seg_map[1].fx is None
+    assert device.state._seg_map[2].fx is None
+
+
 async def test_set_layout_skips_controllers_without_that_layout(fake_wled, tmp_path):
     ip0 = "10.0.3.80"
     ip1 = "10.0.3.81"
