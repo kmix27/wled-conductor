@@ -1,7 +1,7 @@
 import pytest
 
 from wled_control.colors import Color, Colors
-from wled_control.device import Device
+from wled_control.device import Device, _json_response_complete
 from wled_control.models import DevicePalettes, Segment
 
 from conftest import make_json_blob
@@ -205,9 +205,11 @@ async def test_build_palettes_is_version_aware_for_pre_v16_firmware(fake_wled):
 
 
 async def test_create_fetches_eff_fxdata_and_presets(fake_wled):
-    # Device.create() now fetches /json/eff, /json/fxdata, and /presets.json
-    # alongside /json, concurrently via _fetch_concurrent -- regression
-    # coverage for the 2026-08-14 change (previously only /json was fetched).
+    # Device.create() fetches /json, /json/fxdata, and /presets.json --
+    # regression coverage for the 2026-08-14 change (previously only
+    # /json was fetched). Since 2026-08-27 these are fetched sequentially,
+    # in order, on one connection via _fetch_sequential (see _async.py) --
+    # not concurrently -- but the resulting Device is built the same way.
     d = await make_device(fake_wled)
     assert d.effects == ["Solid", "Blink", "Breathe"]
     assert d.fxdata == ["", "!,!;;;1", "!,!;!;!;1"]
@@ -545,3 +547,52 @@ def test_appearance_source_for_returns_none_when_nothing_overlaps():
     new = Segment(id=1, start=200, stop=250)
 
     assert Device._appearance_source_for(new, old) is None
+
+
+# --- 2026-08-27: regression coverage for the real ESP8266 KeyError
+# (Device.__init__ crashing on self._base["palettes"]) -- the end-to-end
+# Device.create() test comes first, then _json_response_complete()'s own
+# isolated unit coverage below.
+
+async def test_create_raises_invalid_response_error_when_json_is_incomplete(fake_wled):
+    # The exact real-hardware failure this whole fix exists for: WLED can
+    # silently truncate /json under heap pressure -- the request
+    # "succeeds" (no exception at all), but the body is missing a key
+    # Device.__init__ needs. Before this fix that reached __init__ and
+    # crashed three frames away with a confusing KeyError; now
+    # Device.create() itself raises a clear, specific
+    # WLEDInvalidResponseError right after the fetch -- which also means
+    # Installation._create_one()'s existing outer retry (see
+    # test_installation.py) picks it up for free, with no inner retry
+    # logic needed here.
+    from wled import WLEDInvalidResponseError
+
+    ip = "10.0.0.1"
+    fake_wled._blobs[ip] = make_json_blob(ip)
+    fake_wled._blobs[ip]["_json_override"] = {
+        "state": {},
+        "info": {},
+        "effects": [],
+        # "palettes" missing -- the exact shape seen on real hardware.
+    }
+
+    with pytest.raises(WLEDInvalidResponseError, match="missing expected keys"):
+        await Device.create(ip)
+
+
+def test_json_response_complete_accepts_a_full_response():
+    assert _json_response_complete(
+        {"state": {}, "info": {}, "effects": [], "palettes": []}
+    )
+
+
+def test_json_response_complete_rejects_a_response_missing_palettes():
+    # The exact shape seen on real hardware: a truncated /json response
+    # that dropped "palettes" (the last key WLED's firmware serializes
+    # into the shared JsonDocument) without raising any exception.
+    assert not _json_response_complete({"state": {}, "info": {}, "effects": []})
+
+
+def test_json_response_complete_rejects_non_dict_and_none():
+    assert not _json_response_complete(["not", "a", "dict"])
+    assert not _json_response_complete(None)

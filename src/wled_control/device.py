@@ -29,7 +29,7 @@ from typing import Optional
 
 import aiohttp
 import numpy as np
-from wled import WLED
+from wled import WLED, WLEDInvalidResponseError
 from yarl import URL
 
 from wled_control.boundary_finder import DeviceIdentity
@@ -37,7 +37,37 @@ from wled_control.colors import Color
 from wled_control.models import Bus, Segment, State, Palette, DevicePalettes
 from wled_control.palette_index import PaletteIndexStore
 from wled_control.parse_effect_metadata import parse_effects
-from wled_control._async import _fetch_concurrent
+from wled_control._async import _fetch_sequential
+
+
+def _json_response_complete(resp) -> bool:
+    """True iff a fetched ``/json`` response carries all four top-level
+    keys ``Device.__init__`` needs (``state``/``info``/``effects``/
+    ``palettes``).
+
+    Confirmed via WLED firmware source (``wled00/json.cpp``): ``palettes``
+    is serialized into the same shared JsonDocument as
+    ``state``/``info``/``effects``, added last and with no heap/size
+    check beforehand -- on a memory-constrained chip (ESP8266) that
+    hasn't recovered from recent heap pressure, ArduinoJson can silently
+    drop the tail of the document (in practice, ``palettes``
+    specifically, since it's added last), while the request still
+    completes "successfully" and the body still parses as valid JSON.
+    Confirmed on real hardware 2026-08-27 via diagnostic logging: a
+    single-connection retry came back missing exactly ``palettes``,
+    immediately after an initial *concurrent* fetch (the pre-2026-08-27
+    design) that raised WLED's ERR_NOBUF (503, {"error": 3}) -- see
+    ``wled-journal-2026-08-27-json-response-shape-validation.md``.
+
+    Checked directly in ``Device.create()`` (below) right after fetching
+    ``/json`` -- sequentially fetching it FIRST, before this same call
+    makes the device serve anything else (see ``_fetch_sequential()``'s
+    docstring in ``_async.py``), is expected to make this rare in
+    practice, but this check exists so a still-incomplete response fails
+    loudly and clearly with a specific, actionable exception, instead of
+    silently reaching ``Device.__init__`` and crashing three frames away
+    with a confusing ``KeyError`` on ``self._base["palettes"]``."""
+    return isinstance(resp, dict) and {"state", "info", "effects", "palettes"} <= resp.keys()
 
 
 def _normalize_named_entry(entry: tuple) -> tuple[str, Segment, set[str]]:
@@ -169,9 +199,21 @@ class Device:
 
     @classmethod
     async def create(cls, ip, **kwargs) -> "Device":
-        async_base,  async_fxdata, async_presets = await _fetch_concurrent(
+        async_base, async_fxdata, async_presets = await _fetch_sequential(
             ip, ["/json", "/json/fxdata", "/presets.json"]
         )
+        if not _json_response_complete(async_base):
+            keys = (
+                sorted(async_base.keys())
+                if isinstance(async_base, dict)
+                else type(async_base).__name__
+            )
+            raise WLEDInvalidResponseError(
+                f"{ip}: /json response is missing expected keys (got {keys}) -- "
+                "WLED can silently truncate this response under heap pressure "
+                "right after serving other requests; see "
+                "_json_response_complete()'s docstring."
+            )
         named_offsets = kwargs.get("named_offsets", None)
         self = cls(
             ip=ip,

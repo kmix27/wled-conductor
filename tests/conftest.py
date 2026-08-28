@@ -8,7 +8,6 @@ import copy
 import hashlib
 
 import pytest
-from wled import WLEDConnectionError
 
 
 def _fake_mac(ip: str) -> str:
@@ -193,21 +192,25 @@ class FakeWLEDClient:
     async def request(self, uri="", method="GET", data=None):
         blob = FakeWLEDClient._blobs[self.ip]
 
-        # Failure injection for exercising _fetch_concurrent's recovery path.
-        # blob["_fail_with"] = {uri: SomeException(...)} raises every time
-        # (permanent failure / non-WLEDConnectionError propagation tests).
-        # blob["_fail_once"] = {uri, ...} raises WLEDConnectionError exactly
-        # once per uri, then clears itself (simulates a controller that
-        # chokes on concurrent connections but succeeds on retry).
+        # Failure injection for exercising Installation._create_one()'s
+        # outer retry (see test_installation.py). blob["_fail_with"] =
+        # {uri: SomeException(...)} raises that exception every time a
+        # given uri is requested -- used for both "permanently
+        # unreachable" (WLEDConnectionError on every attempt) and "not a
+        # connection problem, don't retry" (some other exception) cases.
         fail_with = blob.get("_fail_with", {})
         if uri in fail_with:
             raise fail_with[uri]
-        fail_once = blob.get("_fail_once", set())
-        if uri in fail_once:
-            fail_once.discard(uri)
-            raise WLEDConnectionError(f"simulated connection failure for {uri}")
 
         if uri == "/json" and method == "GET":
+            # blob["_json_override"] = {...} simulates WLED's real
+            # heap-pressure truncation bug: a "successful" /json response
+            # (no exception) that's missing one or more expected top-level
+            # keys -- see wled-journal-2026-08-27-json-response-shape-
+            # validation.md and Device.create()'s _json_response_complete()
+            # check. Returned verbatim in place of the normal full blob.
+            if "_json_override" in blob:
+                return copy.deepcopy(blob["_json_override"])
             return copy.deepcopy(blob)
         if uri == "/json/eff" and method == "GET":
             return copy.deepcopy(blob["effects"])
@@ -322,10 +325,11 @@ def _assert_black_between_each_light(calls):
 @pytest.fixture(autouse=True)
 def fake_wled(monkeypatch, tmp_path):
     FakeWLEDClient.reset()
-    # Device.create() now routes all its I/O through _fetch_concurrent()
-    # (in _async.py), which does its own `from wled import WLED` -- a
-    # separate name binding from the one in device.py. Both need patching,
-    # or _fetch_concurrent silently talks to the real network.
+    # Device.create() routes its /json*/presets.json fetches through
+    # _fetch_sequential() (in _async.py), which does its own
+    # `from wled import WLED` -- a separate name binding from the one in
+    # device.py. Both need patching, or _fetch_sequential silently talks
+    # to the real network.
     monkeypatch.setattr("wled_control.device.WLED", FakeWLEDClient)
     monkeypatch.setattr("wled_control._async.WLED", FakeWLEDClient)
     # fetch_custom_palette_data() doesn't go through WLED/FakeWLEDClient at

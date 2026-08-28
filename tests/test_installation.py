@@ -161,9 +161,12 @@ async def test_demo_sync_still_reverts_if_the_wait_is_interrupted(fake_wled, mon
 
 def _permanently_unreachable(ip: str) -> dict:
     """A fake blob whose every /json/fxdata/presets request always raises
-    WLEDConnectionError -- simulates a controller that's actually offline,
-    as opposed to one that just chokes on simultaneous connections
-    (that case is _fetch_concurrent's own retry, covered in test_async.py)."""
+    WLEDConnectionError -- simulates a controller that's actually offline.
+    (Since 2026-08-27, Device.create() fetches these sequentially on one
+    connection -- see _fetch_sequential in test_async.py -- so there's no
+    separate "chokes on simultaneous connections" case to distinguish here
+    any more; every failure this simulates lands on Installation.
+    _create_one()'s own outer retry, below.)"""
     blob = make_json_blob(ip)
     blob["_fail_with"] = {
         uri: WLEDConnectionError(f"simulated permanent failure for {uri}")

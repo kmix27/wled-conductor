@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from functools import wraps
-import warnings
-from wled import WLED, WLEDConnectionError, WLEDError, WLEDInvalidResponseError
+from wled import WLED
+
+logger = logging.getLogger(__name__)
 
 
 def gather_await(func):
@@ -20,82 +22,74 @@ def gather_await(func):
     return wrapper
 
 
-def _is_buffer_contention(exc: Exception) -> bool:
-    """True for the class of failures caused by firing more than one JSON
-    request at a single WLED controller at once.
+def _describe_result(uri: str, r) -> str:
+    """One-line summary of a single fetched result, for the diagnostic
+    logging below. Kept from the pre-2026-08-27 concurrent-fetch design
+    (see ``_fetch_sequential()``'s docstring) -- still useful for
+    spotting a wrong-shape response at a glance, even though nothing
+    here retries on it anymore; that's the caller's job now."""
+    if isinstance(r, Exception):
+        return f"{uri} -> {type(r).__name__}: {r}"
+    if isinstance(r, dict):
+        return f"{uri} -> dict, keys={sorted(r.keys())}"
+    if isinstance(r, list):
+        return f"{uri} -> list, len={len(r)}"
+    return f"{uri} -> {type(r).__name__}"
 
-    Confirmed via WLED firmware source (``wled00/util.cpp``'s
-    ``requestJSONBufferLock()``): every ``/json*`` endpoint on one
-    controller shares exactly one JSON buffer/lock, so concurrent requests
-    to the SAME device race for it -- this isn't just a risk of a slow or
-    dropped TCP connection, it's an architectural one-request-at-a-time
-    constraint on every chip. See
-    ``wled-journal-2026-08-25-baseline-compat-fixes-designed.md`` for the
-    full firmware-source citation and a real 8-controller fleet-probe
-    confirmation.
 
-    - ``WLEDConnectionError``: the embedded web server refused/reset a
-      simultaneous connection outright (the original, already-handled
-      case).
-    - ``WLEDError(503, {"error": 3})``: WLED's own ``ERR_NOBUF`` -- "JSON
-      buffer was not released in time" -- sent when the lock is still held
-      and the requester's (chip-dependent) wait budget expired. Confirmed
-      the IMMEDIATE, dominant failure mode on ESP8266 (its lock-wait path
-      skips waiting entirely outside a yield-safe context) -- 3/3 of the
-      user's real ESP8266 controllers, 100% reproduction, every fleet-probe
-      run.
-    - ``WLEDInvalidResponseError``: a malformed/truncated JSON body -- the
-      other known symptom of the same race, seen sporadically on ESP32
-      (which mostly tolerates concurrent requests via a 250ms semaphore
-      wait, but not always) -- the pre-existing open item this also closes.
+async def _fetch_sequential(ip: str, uris: list[str]) -> list:
+    """Fetch each of ``uris`` from ``ip``, IN ORDER, on one connection.
+
+    Replaces the original ``_fetch_concurrent()`` (2026-08-14 through
+    2026-08-26), which fired all ``uris`` at a device SIMULTANEOUSLY.
+    Retired 2026-08-27 after three separate real-hardware bug hunts
+    turned out to be the same root cause, confirmed via WLED firmware
+    source (``wled00/util.cpp``'s ``requestJSONBufferLock()``): every
+    ``/json*`` endpoint on one controller shares exactly one JSON
+    buffer/lock, so the device was NEVER going to service more than one
+    of these requests at a time no matter how they arrived. Concurrent
+    fetching bought no real parallelism here -- it only raced sockets for
+    a lock that only one could hold, and the losers failed in one of
+    three ways, all seen on real hardware: outright rejection
+    (``WLEDError(503, {"error": 3})``, ERR_NOBUF -- 100% reproducible on
+    ESP8266, whose lock-wait path skips waiting entirely outside a
+    yield-safe context), sporadic malformed bodies
+    (``WLEDInvalidResponseError``, seen on ESP32), or -- found
+    2026-08-27, the one that finally motivated this rewrite -- a
+    response that parses fine but is silently missing a key, no
+    exception raised at all (ArduinoJson dropping the tail of a shared,
+    size-limited JsonDocument under heap pressure). Fetching sequentially
+    removes the failure mode at the source instead of detecting and
+    retrying around it after the fact. See
+    ``wled-journal-2026-08-27-sequential-fetch-simplification.md`` for
+    the full history this replaces (including the short-lived
+    ``validators``/``max_retries`` retry apparatus this rewrite deletes).
+
+    Order matters for a response WLED builds into a shared, size-limited
+    buffer that can be truncated under heap pressure (see
+    ``Device.create()``'s own ``/json`` completeness check, in
+    ``device.py``) -- list that uri FIRST so it's fetched while the
+    device's heap is freshest, before this same call has made it serve
+    anything else.
+
+    Does NOT defend against contention from OUTSIDE this call (e.g. the
+    WLED app, or another ``wled_control`` call, hitting the same device
+    at the same moment) -- that's a real, separate possibility this
+    function was never meant to guard against. A single connection can't
+    contend with itself, but it can still be genuinely busy from
+    elsewhere; ``Installation._create_one()``'s existing outer retry
+    (``installation.py``) already covers exactly this class of failure
+    (``WLEDConnectionError``/``WLEDInvalidResponseError``) one layer up,
+    around the whole ``Device.create()`` attempt.
     """
-    if isinstance(exc, (WLEDConnectionError, WLEDInvalidResponseError)):
-        return True
-    if isinstance(exc, WLEDError) and len(exc.args) == 2:
-        status, body = exc.args
-        if status == 503 and isinstance(body, dict) and body.get("error") == 3:
-            return True
-    return False
-
-
-async def _fetch_concurrent(ip: str, uris: list[str]) -> list:
-    """Fetch each of `uris` from `ip`, each on its own WLED handler, run
-    concurrently. WLED serializes ALL ``/json*`` access through one buffer
-    per device (see ``_is_buffer_contention()``'s docstring) -- concurrent
-    requests to one device are inherently a race, not just an optimization
-    that might strain a small web server. If one or more fail in a way
-    that looks like buffer-lock contention, retry just those, sequentially,
-    on a single connection -- which cannot contend with itself -- and warn
-    instead of raising. Any other exception (bad response for an unrelated
-    reason, unsupported version, etc.) is not this failure mode and is
-    raised immediately."""
-
-    async def _get(uri):
-        h = WLED(ip)
-        try:
-            return await h.request(uri=uri, method="GET")
-        finally:
-            await h.close()
-
-    results = await asyncio.gather(*(_get(u) for u in uris), return_exceptions=True)
-    failed = [i for i, r in enumerate(results) if isinstance(r, Exception)]
-    if not failed:
-        return results
-
-    if not all(_is_buffer_contention(results[i]) for i in failed):
-        raise next(results[i] for i in failed if isinstance(results[i], Exception))
-
-    warnings.warn(
-        f"{ip}: {len(failed)}/{len(uris)} concurrent requests failed "
-        f"({', '.join(uris[i] for i in failed)}); WLED serializes all "
-        "JSON requests through one buffer per device (confirmed via "
-        "firmware source) -- retrying sequentially.",
-        RuntimeWarning,
-    )
     h = WLED(ip)
     try:
-        for i in failed:
-            results[i] = await h.request(uri=uris[i], method="GET")
+        results = [await h.request(uri=u, method="GET") for u in uris]
     finally:
         await h.close()
+    logger.debug(
+        "_fetch_sequential(%s): %s",
+        ip,
+        "; ".join(_describe_result(u, r) for u, r in zip(uris, results)),
+    )
     return results
