@@ -1,4 +1,7 @@
 
-MAX_PRESET_ID = 
+MIN_PRESET_ID = -1
+MAX_PRESET_ID = 250
+
+
 
 

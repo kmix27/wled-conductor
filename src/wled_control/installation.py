@@ -84,6 +84,7 @@ from wled import WLEDConnectionError, WLEDInvalidResponseError
 
 from wled_control._async import gather_await
 from wled_control.boundary_finder import BoundaryIndexStore, BusIdentity, DeviceIdentity
+from wled_control.preset_sync import SyncedPresetStore
 from wled_control.colors import Color, Colors
 from wled_control.device import Device
 from wled_control.models import Segment
@@ -115,10 +116,29 @@ class Installation:
         # flat list, which only ever seeds the single layout a controller
         # starts with.
         self.layouts: dict[str, dict[str, list[tuple[str, Segment]]]] = {}
+        self.curr_layout = None
+        self.identity_by_ctrl: dict[str, DeviceIdentity] = {}
+        self.ctrl_by_identity_key: dict[str, str] = {}
         for k, v in self._ctrl.items():
             self.ctrl.append(v)
             setattr(self, k, v)
+            v.ctrl_name = k
+            self.identity_by_ctrl[k] = v.device_identity
+            self.ctrl_by_identity_key[v.device_identity.key] = k
         self._rebuild_seg_idx()
+        self._synced_presets = SyncedPresetStore(kwargs.get("synced_preset_store_path"))
+
+    def _available_preset_sync_slots(self, ctrl_names=None) -> set:
+        """Preset ids free on EVERY targeted controller (all registered
+        controllers if ctrl_names is None) -- the id space sync_save()
+        can write to without needing overwrite=True. Deliberately an
+        intersection, not a union: an id only counts as "available" if
+        it's free EVERYWHERE it needs to be, so writing to it can never
+        silently clobber an existing preset on some other controller."""
+        names = ctrl_names if ctrl_names is not None else list(self._ctrl)
+        if not names:
+            return set()
+        return set.intersection(*(self._ctrl[n]._available_preset_slots for n in names))
 
     def _rebuild_seg_idx(self) -> None:
         """Rebuild ``self.seg_idx`` (the flat ``{name: {"cidx":, "sidx":}}``
@@ -179,6 +199,7 @@ class Installation:
         retries: int = 2,
         retry_delay: float = 2.0,
         boundary_store_path: Optional[Path] = None,
+        synced_preset_store_path: Optional[Path] = None,
     ) -> "Installation":
         """Build an Installation from a config dict, e.g. ``{"h0": {"ip": ...,
         "named_segments": [...], "uniform_len_segs": bool}, "h1": {...}}``.
@@ -207,6 +228,12 @@ class Installation:
         given. Records are keyed by controller hardware identity (MAC),
         so they survive re-running ``create()`` regardless of this path
         staying the same.
+
+        ``synced_preset_store_path`` overrides where sync_save()'s
+        Installation-synced-preset bookkeeping (see ``sync_save``/
+        ``sync_coverage``/``clear_synced_store``) is persisted --
+        defaults to ``~/.wled_control/synced_presets.json`` if not
+        given.
 
         ``named_segments`` may be either a flat list (today's default --
         applied immediately as the controller's live segments via
@@ -262,7 +289,11 @@ class Installation:
                 ),
                 RuntimeWarning,
             )
-        inst = cls(ctrl=ctrl, boundary_store_path=boundary_store_path)
+        inst = cls(
+            ctrl=ctrl,
+            boundary_store_path=boundary_store_path,
+            synced_preset_store_path=synced_preset_store_path,
+        )
         inst.failed = failed
         for ctr_name, lc in layouts_conf_by_ctrl.items():
             layouts_by_name = {name: list(entries) for name, entries in lc.items()}
@@ -280,18 +311,10 @@ class Installation:
         return inst
 
     def _identity_for(self, ctr_name: str) -> DeviceIdentity:
-        """Build a DeviceIdentity for a configured controller, for use with
-        the boundary index store. Reads live off the connected Device
-        rather than trusting ``ctr_name`` alone, since that's just the
-        config-level label -- see boundary_finder.py for why."""
-        device = self._ctrl[ctr_name]
-        info = device.info or {}
-        return DeviceIdentity(
-            mac=info.get("mac"),
-            ip=device.ip,
-            name=ctr_name,
-            device_id=info.get("deviceId"),
-        )
+        """Build a DeviceIdentity for a configured controller -- delegates
+        to Device.device_identity, the canonical construction path (see
+        that property's docstring)."""
+        return self._ctrl[ctr_name].device_identity
 
     async def _bus_identity_for(self, device: Device, global_index: int) -> BusIdentity:
         """Resolve which physical bus/output a global pixel index lives on,
@@ -1203,6 +1226,7 @@ class Installation:
                 )
             device.stage_layout(segments, maxseg, inherit_appearance=inherit_appearance)
         self._rebuild_seg_idx()
+        self.curr_layout = layout_name
         return self
 
     async def ruler_sweep(
@@ -1456,6 +1480,225 @@ class Installation:
                 )
             raise errors[0]
         return results
+    
+    async def sync_save(
+        self,
+        name: str,
+        id: Optional[int | tuple[int, int]] = None,
+        overwrite: bool = False,
+        prepend_layout: bool = True,
+        save_brightness: bool = False,
+        save_segment_bounds: bool = True,
+        ctrl_names: Optional[list[str]] = None,
+    ) -> None:
+        """Save the installation's current (or about-to-be-current) state as
+        a preset, written identically across every targeted controller.
+
+        ``id``: a specific preset id to write to, or a ``(start, stop)``
+        range (stop exclusive, so ``(20, 30)`` covers 20-29) to pick from.
+        Omit for "anywhere in 1-250". A specific id must be free on every
+        targeted controller unless ``overwrite=True``. A range picks the
+        lowest free id across every targeted controller when
+        ``overwrite=False``; when ``overwrite=True`` it instead picks the
+        lowest id in the range that ISN'T YET recorded as
+        Installation-synced (see the synced-preset store below) -- letting
+        repeated calls into the same range fill it forward, even if picking
+        a given id means overwriting unrelated, non-synced content some
+        controller happens to already have there.
+
+        ``ctrl_names``: restrict this save to a subset of the Installation's
+        controllers (default: all of them). This is the backfill path: to
+        bring a newly-added controller in line with an existing synced
+        preset, rebuild whatever chain originally produced that look,
+        targeted at just the new controller, then
+        ``sync_save(name, id=<existing id>, overwrite=True,
+        ctrl_names=[<new ctrl_name>])`` -- the write joins that id's
+        existing record instead of starting a new one. ``sync_coverage()``
+        reports which controllers are missing which synced ids.
+
+        ``prepend_layout``: prefixes ``name`` with ``self.curr_layout``
+        (e.g. ``"strings_overlay:shimmer"``) -- raises if no layout is
+        currently staged via ``set_layout()``.
+
+        ``save_brightness``/``save_segment_bounds``: WLED's ``ib``/``sb``
+        psave options -- see State's field-table docstring.
+
+        If a ``ps``/``pl`` load is staged earlier in the same chain and
+        hasn't reached the device yet, this pushes it first in its own
+        request -- otherwise this call's ``psave`` would race WLED's
+        asynchronous preset/playlist apply and could capture mid-transition
+        state (see Device.update()'s own ps/pl handling, roadmap item 11).
+        Every other kind of pending change (seg/eff/pal/state edits) rides
+        along in this call's own final sync(), same as any other chained
+        builder call -- no extra round trip for those.
+        """
+        targets = ctrl_names if ctrl_names is not None else list(self._ctrl)
+        unknown = [n for n in targets if n not in self._ctrl]
+        if unknown:
+            raise KeyError(
+                f"Not a controller in this Installation: {unknown} (have: {list(self._ctrl)})."
+            )
+        if not targets:
+            raise ValueError("ctrl_names was given but empty -- nothing to save to.")
+
+        targets_id = id is not None and not isinstance(id, tuple)
+        targets_range = id is not None and isinstance(id, tuple)
+
+        if targets_id and not (1 <= id <= 250):
+            raise ValueError(f"Preset ids must be 1-250, got {id}.")
+        if targets_range:
+            start_id, stop_id = id
+            if not (1 <= start_id < stop_id <= 251):
+                raise ValueError(
+                    f"Invalid preset id range {id}; ids run 1-250 (stop exclusive, "
+                    f"so (1, 251) covers all of them)."
+                )
+        if overwrite and id is None:
+            raise ValueError(
+                "overwrite=True needs a specific id or an id range to know what "
+                "it's allowed to overwrite -- pass one, or leave overwrite=False "
+                "to pick any free slot."
+            )
+
+        if prepend_layout:
+            if self.curr_layout is None:
+                raise ValueError(
+                    "prepend_layout=True but no layout is currently staged -- "
+                    "call set_layout('layout_name') earlier in the chain, or "
+                    "pass prepend_layout=False."
+                )
+            full_name = f"{self.curr_layout}:{name}"
+        else:
+            full_name = name
+
+        # WLED's savePreset() (presets.cpp) copies the "n" field into a
+        # 33-byte buffer via strlcpy(saveName, sObj["n"].as<const char*>(), 33)
+        # -- 32 usable BYTES (not characters; UTF-8 on the wire), truncated
+        # silently with no error surfaced back. Raising here instead of
+        # truncating-and-warning: with prepend_layout on, a range/overwrite
+        # fill of an Installation-synced id space could otherwise leave
+        # every preset in it distinguishable only by its shared, truncated
+        # layout-name prefix -- unusable, and easy to not notice until
+        # you're looking at the WLED app's preset list.
+        name_bytes = len(full_name.encode("utf-8"))
+        if name_bytes > 32:
+            raise ValueError(
+                f"{full_name!r} is {name_bytes} bytes, over WLED's 32-byte "
+                f"limit for the preset 'n' field ({name_bytes - 32} byte(s) "
+                f"too long) -- firmware truncates this silently. Shorten "
+                f"the name" + (" or the layout name" if prepend_layout else "") + "."
+            )
+
+        identity_keys = [self.identity_by_ctrl[n].key for n in targets]
+
+        if targets_id:
+            populated_elsewhere = [
+                n for n in targets if id in self._ctrl[n]._populated_preset_slots
+            ]
+            if populated_elsewhere and not overwrite:
+                raise ValueError(
+                    f"Preset id {id} is already in use on {populated_elsewhere} -- "
+                    f"pass overwrite=True to replace it."
+                )
+            _id = id
+        else:
+            candidate_space = range(*id) if targets_range else range(1, 251)
+            if not overwrite:
+                available = sorted(
+                    i for i in self._available_preset_sync_slots(targets) if i in candidate_space
+                )
+                if not available:
+                    raise ValueError(
+                        f"No preset id free across {targets} in "
+                        f"{'range ' + str(id) if targets_range else 'the full 1-250 space'} -- "
+                        f"pass overwrite=True to reuse an already-occupied, non-synced id."
+                    )
+                _id = available[0]
+            else:
+                unsynced = [i for i in candidate_space if not self._synced_presets.is_synced(i)]
+                if not unsynced:
+                    raise ValueError(
+                        f"Every id in {id} is already Installation-synced -- nothing "
+                        f"left to claim. Use clear_synced_store({id}) first if you "
+                        f"want to redo some of them."
+                    )
+                _id = unsynced[0]
+
+        existing = self._synced_presets.devices_for(_id)
+        stale = {
+            k: e for k, e in existing.items()
+            if k not in identity_keys and e["name"] != full_name
+        }
+        if stale:
+            stale_ctrls = sorted(self.ctrl_by_identity_key.get(k, k) for k in stale)
+            warnings.warn(
+                f"sync_save(): preset id {_id} is recorded as "
+                f"{sorted({e['name'] for e in stale.values()})} on {stale_ctrls}, which "
+                f"this call doesn't target -- writing {full_name!r} here will leave "
+                f"those controllers with a diverged name for the same id.",
+                RuntimeWarning,
+            )
+
+        needs_presync = any(
+            "ps" in self._ctrl[n].state._updated or "pl" in self._ctrl[n].state._updated
+            for n in targets
+        )
+        if needs_presync:
+            await self.sync()
+
+        for n in targets:
+            self._ctrl[n].set_state_kwargs(
+                psave=_id, n=full_name, sb=save_segment_bounds, ib=save_brightness
+            )
+        await self.sync()
+
+        mismatched = [
+            n for n in targets
+            if self._ctrl[n].presets.get(_id) is None
+            or self._ctrl[n].presets[_id].n != full_name
+        ]
+        if mismatched:
+            warnings.warn(
+                f"sync_save(): preset {_id}'s stored name doesn't match what "
+                f"was sent ({full_name!r}) on {mismatched} -- check that "
+                f"controller's actual presets.json.",
+                RuntimeWarning,
+            )
+
+        self._synced_presets.mark_synced(_id, full_name, identity_keys)
+
+        print(f"Saved {full_name!r} to preset id {_id} on {len(targets)} controller(s): {targets}")
+
+    def sync_coverage(self) -> dict:
+        """For every currently Installation-synced preset id, the ctr_names
+        of registered controllers that DON'T yet have it -- read-only, no
+        network I/O. Empty per-id list means that id is fully covered by
+        every controller currently in this Installation. Use with
+        sync_save(..., id=<that id>, overwrite=True, ctrl_names=[...]) to
+        backfill a gap, e.g. after adding a new controller."""
+        gaps = {}
+        all_keys = set(self.ctrl_by_identity_key)
+        for preset_id in self._synced_presets.all_ids():
+            recorded_keys = set(self._synced_presets.devices_for(preset_id))
+            missing_keys = all_keys - recorded_keys
+            if missing_keys:
+                gaps[preset_id] = sorted(self.ctrl_by_identity_key[k] for k in missing_keys)
+        return gaps
+
+    def clear_synced_store(self, id_or_range) -> None:
+        """Release Installation-synced bookkeeping for one id or a
+        (start, stop) range (stop exclusive, same convention as sync_save's
+        id) -- WITHOUT touching anything on the devices themselves. Use this
+        before a deliberate redo pass: e.g. you filled ids 20-29 via ten
+        sync_save(id=(20, 30), overwrite=True) calls, and now want to redo
+        all ten with a changed flag (like save_brightness=True) --
+        clear_synced_store((20, 30)) forgets the store's record for those
+        ids so the next ten sync_save(id=(20, 30), overwrite=True) calls
+        fill forward from 20 again instead of treating them as already
+        spoken for. The actual overwrite of what's sitting in those slots
+        still happens through the normal sync_save() write, not here."""
+        ids = [id_or_range] if isinstance(id_or_range, int) else list(range(*id_or_range))
+        self._synced_presets.clear(ids)
 
     @gather_await
     async def revert(self, steps: int = 1):

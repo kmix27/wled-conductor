@@ -220,6 +220,8 @@ class FakeWLEDClient:
             return copy.deepcopy(blob["presets"])
         if uri == "/json/state" and method == "POST":
             self._apply_state_patch(blob["state"], data or {})
+            if (data or {}).get("psave") is not None:
+                self._apply_psave(blob, data)
             return copy.deepcopy(blob["state"])
         if uri.startswith("/json/palx") and method == "GET":
             return self._palx_page(blob, uri)
@@ -269,6 +271,24 @@ class FakeWLEDClient:
 
             state["seg"] = [s for s in by_id.values() if not _is_deleted(s)]
             state["seg"].sort(key=lambda s: s["id"])
+
+    def _apply_psave(self, blob: dict, data: dict) -> None:
+        """Mimic WLED's savePreset() (presets.cpp) landing a "psave"
+        request in presets.json -- a simplified approximation (real WLED
+        also snapshots more state fields), good enough for a test to
+        confirm a saved preset's "n"/"seg" round-trip through a
+        subsequent /presets.json GET. Deliberately does NOT reproduce the
+        firmware's 32-byte strlcpy() name truncation -- wled_control now
+        raises before ever sending a name that long, so nothing here
+        needs to exercise the truncated-on-device case."""
+        pid = data["psave"]
+        state = blob["state"]
+        entry = {"n": data.get("n", f"Preset {pid}"), "on": state.get("on", True)}
+        if data.get("ib"):
+            entry["bri"] = state.get("bri")
+        if data.get("sb", True):
+            entry["seg"] = copy.deepcopy(state.get("seg", []))
+        blob["presets"][str(pid)] = entry
 
     async def close(self):
         return None

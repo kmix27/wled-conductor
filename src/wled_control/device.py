@@ -96,6 +96,10 @@ class Device:
 
     def __init__(self, **kwargs):
         self.ip = kwargs["ip"]
+        # Set by Installation after construction (Device itself doesn't know
+        # its config-level label) -- None for a bare Device never registered
+        # on an Installation. See device_identity below.
+        self.ctrl_name: Optional[str] = None
         self._base = kwargs["_base"]
         self.named_offsets = kwargs["named_offsets"]
         self.state = State.from_json(self._base["state"])
@@ -104,6 +108,7 @@ class Device:
         self.effects = self._base["effects"]
         self.palette_names = self._base["palettes"]
         self.state_history = [self.state.todict()]
+        self.post_history = []
         self.n_seg = len(self.state.seg)
         self.state_uri = "/json/state"
         self.named_seg_index: dict[str, int] = {}
@@ -126,8 +131,7 @@ class Device:
         self._pre_layout_snapshot: Optional[dict] = None
         self.fxdata = kwargs['_fxdata']
         self._effects_metadata = parse_effects(self.effects, kwargs.get("_fxdata") or [])
-        self._raw_presets = kwargs['_presets']
-        self.presets = State.presets_from_json(self._raw_presets)
+        self._set_presets_values(kwargs['_presets'])
         self.buses: Optional[list[Bus]] = None
         # Populated by update_palettes() (called unconditionally at
         # the end of create(), 2026-08-25 -- see that method's docstring
@@ -144,6 +148,10 @@ class Device:
 
     def __repr__(self) -> str:
         return f"Device @{self.ip}"
+
+    @staticmethod
+    def _keep_last_n(l:list[any],n:int ) -> list[any]:
+        return l[:n]
 
     @property
     def maxseg(self) -> Optional[int]:
@@ -181,21 +189,27 @@ class Device:
         between built-in and custom/usermod ids."""
         return len(self.palette_names)
 
-    def _palette_identity(self) -> DeviceIdentity:
-        """Build a DeviceIdentity for this device, for use with
-        PaletteIndexStore -- mirrors Installation._identity_for(), but at
-        the Device level: `name` (the config-level ctr_name label) isn't
-        known here, which is fine, since DeviceIdentity.key falls back to
-        mac/ip regardless. This is what makes it possible to key palette
-        caching off a bare Device with no Installation in the loop at
-        all -- see the design doc's "Where identity gets built today"
-        section."""
+    @property
+    def device_identity(self) -> DeviceIdentity:
+        """This device's DeviceIdentity: mac/ip/device_id read live off
+        info, plus ctrl_name if Installation has registered this device
+        under one. Single canonical construction path -- PaletteIndexStore,
+        SyncedPresetStore, and Installation's ctrl_name<->identity maps all
+        build on this instead of each reconstructing it themselves
+        (previously duplicated here and in Installation._identity_for())."""
         info = self.info or {}
         return DeviceIdentity(
             mac=info.get("mac"),
             ip=self.ip,
+            name=self.ctrl_name,
             device_id=info.get("deviceId"),
         )
+
+    def _palette_identity(self) -> DeviceIdentity:
+        """Backward-compatible alias -- setup_palette_index()/
+        update_palettes()/build_distance_data() already call this name;
+        kept so nothing else needs to change. See device_identity."""
+        return self.device_identity
 
     @classmethod
     async def create(cls, ip, **kwargs) -> "Device":
@@ -248,15 +262,31 @@ class Device:
             # they actually were, captured by stage_layout(), instead.
             snapshot = self.state.todict()
             snapshot["seg"] = [s.todict() for s in self._pre_layout_snapshot["seg"]]
-            self.state_history = [snapshot] + self.state_history
+            self.state_history = self._keep_last_n([snapshot] + self.state_history, 50)
         else:
-            self.state_history = [self.state.todict()] + self.state_history
+            self.state_history = self._keep_last_n([self.state.todict()] + self.state_history, 50)
+    
+    def _update_post_history(self,data:dict[any,any])-> None:
+        self.post_history = self._keep_last_n([data] + self.post_history, 100 )
 
     async def post(self, uri, data=None):
         handler = WLED(self.ip)
         resp = await handler.request(uri=uri, method="POST", data=data)
         await handler.close()
         return resp
+    
+    def _set_presets_values(self, raw_presets) ->None:
+        """parses raw preset valus from api and sets class attributes from the values"""
+        self._raw_presets = raw_presets
+        self.presets = State.presets_from_json(self._raw_presets)
+        self._populated_preset_slots = set(self.presets.keys())
+        self._available_preset_slots = set(range(1,251)).difference(self._populated_preset_slots)
+
+    async def _update_presets(self) -> None:
+        """Re-fetches raw preset values from the api, parses, and updates the preset class attributes."""
+        (raw_presets,) = await _fetch_sequential(self.ip, ["/presets.json"])
+        self._set_presets_values(raw_presets)
+
 
     async def fetch_custom_palette_data(self, start_page: int = 0) -> dict[int, list]:
         """Page through ``/json/palx`` (starting at ``start_page``, default
@@ -575,6 +605,7 @@ class Device:
     async def post_state(self, data=None):
         new_state = await self.post(uri=self.state_uri, data=data)
         self.state = State.from_json(new_state)
+        self._update_post_history(data=data)
 
     async def status_update(self):
         handler = WLED(self.ip)
@@ -880,6 +911,7 @@ class Device:
             if prune_cmds:
                 command["seg"] = command.get("seg", []) + prune_cmds
         has_deferred_apply = any(k in ("ps", "pl") for k in command)
+        has_preset_updates = "psave" in command
         if record_history:
             # capture state as it was *before* this command -- this doesn't
             # depend on the upcoming response at all, so it's unaffected by
@@ -907,6 +939,8 @@ class Device:
             # reflects state from *before* the preset/playlist actually
             # loads. Force a fresh read so self.state is correct afterward.
             await self.status_update()
+        if has_preset_updates:
+            await self._update_presets()
         print(f"{self!r} ran command: {command}")
         return self
 
