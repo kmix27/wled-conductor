@@ -541,10 +541,10 @@ class Bus:
     this pairing *is* the GPIO -> global-pixel-space mapping. This is the
     ground truth for "physical string" identity: stable regardless of how
     the global pixel space is currently sliced into segments (unlike
-    ``seg_id``, deliberately rewritten by ``Device.split_segs()``/
-    ``unsplit_segs()``) and regardless of how many named segments target
-    it (unlike ``Device.named_offsets``, which only happens to line up
-    1:1 with physical strings on some installs, not others).
+    ``seg_id``, deliberately rewritten by every layout switch) and
+    regardless of how many named segments target it (a layout's entries
+    only happen to line up 1:1 with physical strings on some installs,
+    not others).
 
     Only the fields ``wled_control`` currently has a use for are modeled;
     unrecognized ``ins[]`` fields are silently dropped (not warned about

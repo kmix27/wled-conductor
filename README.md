@@ -34,31 +34,34 @@ helper (`LEDUtils.show_tints`) and is an optional extra (`pip install -e
 from wled_control import Installation, Segment
 
 # Two controllers driving segments of one physical installation.
+# named_segments is a {layout_name: [entries]} dict: one or more named
+# layouts per controller, switched with set_layout().
 MY_INSTALL = {
     "c0": {
         "ip": "192.0.2.10",
-        "named_segments": [
-            ("string_00", Segment(id=0, start=0, stop=130)),
-            ("string_01", Segment(id=1, start=130, stop=260)),
-            # ...
-        ],
-        "uniform_len_segs": True,
+        "named_segments": {
+            "strings": [
+                ("string_00", Segment(id=0, start=0, stop=130)),
+                ("string_01", Segment(id=1, start=130, stop=260)),
+                # ...
+            ],
+        },
     },
     "c1": {
         "ip": "192.0.2.11",
-        "named_segments": [...],
-        "uniform_len_segs": True,
+        "named_segments": {"strings": [...]},
     },
 }
 
 install = await Installation.create(MY_INSTALL)
+await install.set_layout("strings").sync()  # create() never pushes geometry
 
 # Targets string_00 on c0 and string_10 on c1 in one call, even though
 # they're two different physical controllers.
-await install.sync_seg(seg_kwd="string", bri=120).sync()
+await install.seg(seg_kwd="string", bri=120).sync()
 
 # Substring matching works the same way for effects/palette/speed:
-await install.sync_eff(5, seg_kwd="string_0").sync_pal(3).sync()
+await install.eff(5, seg_kwd="string_0").pal(3).sync()
 
 await install.save(90)  # save current state as WLED preset 90
 ```
@@ -75,10 +78,12 @@ await install.save(90)  # save current state as WLED preset 90
 
 ## Migrating your own per-device configs
 
-Any existing `{"controller_name": {"ip": ..., "named_segments": [...],
-"uniform_len_segs": bool}}`-shaped config dict works as-is against
-`Installation.create(...)` — nothing about that shape changed from the
-prototype. Config data (IPs, named segments, which controllers exist) is
+`Installation.create(...)` takes `{"controller_name": {"ip": ...,
+"named_segments": {layout_name: [entries]}}}`. The older flat-list
+`named_segments` form (applied at create time) was removed; a list now
+raises `TypeError`. `Installation.print_cfg_with_rebuilt_tags(cfg,
+list_layout_name="strings")` prints an old list-form config back out in the
+dict form. Config data (IPs, named segments, which controllers exist) is
 deliberately not shipped in this package; the natural pattern is to keep it
 in your own module (e.g. `my_install_config.py`) that imports `Segment` from
 here and is never committed alongside code you intend to publish, since it

@@ -16,7 +16,8 @@ NAMED = [
 async def make_device(fake_wled, ip="10.0.0.1", named=None):
     d = await Device.create(ip)
     if named is not None:
-        await d.make_named_segs(named)
+        d.stage_layout(named, maxseg=d.maxseg)
+        await d.update()
     return d
 
 
@@ -157,7 +158,6 @@ async def test_palettes_predefined_none_before_index_ever_runs(fake_wled):
     d = Device(
         ip=ip,
         _base=blob,
-        named_offsets=None,
         _fxdata=blob["fxdata"],
         _presets=blob["presets"],
     )

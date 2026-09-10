@@ -72,18 +72,15 @@ def _json_response_complete(resp) -> bool:
 
 
 def _normalize_named_entry(entry: tuple) -> tuple[str, Segment, set[str]]:
-    """Accept either a ``(name, Segment)`` pair (today's ``named_segments``/
-    layout-entry convention) or a ``(name, Segment, tags)`` triple (roadmap
-    item 5, tagging) and return the triple form uniformly, defaulting to an
-    empty tag set for the 2-tuple case. ``tags`` may be any iterable of
-    strings; always normalized to a ``set``.
+    """Accept either a ``(name, Segment)`` pair (the layout-entry
+    convention) or a ``(name, Segment, tags)`` triple (roadmap item 5,
+    tagging) and return the triple form uniformly, defaulting to an empty
+    tag set for the 2-tuple case. ``tags`` may be any iterable of strings;
+    always normalized to a ``set``.
 
-    Central so ``make_named_segs()``/``stage_layout()`` both accept either
-    shape identically, without ``named_segments``'s existing 2-tuple
-    convention ever having to change for callers who don't use tags --
-    including every existing hand-written CFG and every fragment of
-    ``installation.py``'s wizard/basic-layouts generators that don't
-    (yet) emit a 3rd element.
+    Central so ``stage_layout()`` and ``Installation.print_cfg_with_
+    rebuilt_tags()`` accept either shape identically, without the 2-tuple
+    convention ever having to change for callers who don't use tags.
     """
     if len(entry) == 2:
         name, seg = entry
@@ -102,7 +99,6 @@ class Device:
         # on an Installation. See device_identity below.
         self.ctrl_name: Optional[str] = None
         self._base = kwargs["_base"]
-        self.named_offsets = kwargs["named_offsets"]
         self.state = State.from_json(self._base["state"])
         self._initial_seg_state = self.state.seg
         self.info = self._base["info"]
@@ -114,14 +110,13 @@ class Device:
         self.state_uri = "/json/state"
         self.named_seg_index: dict[str, int] = {}
         # {segment_name: {tag, ...}} -- roadmap item 5 (tagging). Populated
-        # from an optional 3rd element on named_segments/layout entries
-        # (see _normalize_named_entry()) by make_named_segs()/
-        # stage_layout(); merged into Installation.seg_tags by
+        # from an optional 3rd element on layout entries (see
+        # _normalize_named_entry()) by stage_layout(); merged into
+        # Installation.seg_tags by
         # Installation._rebuild_seg_idx(), which is also where runtime
         # tags added via Installation.tag() live on top of whatever's
         # declared here.
         self.named_tags: dict[str, set[str]] = {}
-        self.uniform_len_segs = False
         self.maxseg_override: Optional[int] = None
         # set by stage_layout() (Installation.set_layout()) when a layout
         # switch is queued but not yet pushed -- see stage_layout()/
@@ -229,11 +224,9 @@ class Device:
                 "right after serving other requests; see "
                 "_json_response_complete()'s docstring."
             )
-        named_offsets = kwargs.get("named_offsets", None)
         self = cls(
             ip=ip,
             _base=async_base,
-            named_offsets=named_offsets,
             _fxdata=async_fxdata,
             _presets=async_presets,
         )
@@ -1136,33 +1129,4 @@ class Device:
             self.state.seg_id_update(seg_id, {"i": [idx, color.list]})
         else:
             self.state.seg_update({"i": [idx, color.list]})
-        return self
-
-    async def make_named_segs(self, named_offsets) -> "Device":
-        """Apply ``named_offsets`` (``(name, Segment)`` pairs, or
-        ``(name, Segment, tags)`` triples -- see ``_normalize_named_entry()``)
-        as this device's live segments, and record ``named_seg_index``/
-        ``named_tags`` from them."""
-        entries = [_normalize_named_entry(e) for e in named_offsets]
-        seg_data = [seg.todict() for name, seg, _tags in entries]
-        self.named_seg_index = {name: seg.id for name, seg, _tags in entries}
-        self.named_tags = {name: tags for name, seg, tags in entries if tags}
-        await self.post_state({"seg": seg_data})
-        self.n_seg = len(entries)
-        return self
-
-    async def split_segs(self, lower_len: int) -> "Device":
-        if not self.uniform_len_segs:
-            raise ValueError("split is only defined on even length strings")
-        from .colors import LEDUtils
-
-        string_len = self.state.seg[0].len
-        n_strings = len(self.named_offsets)
-        seg_data = LEDUtils.even_segs(lower_len, string_len, n_strings)
-        await self.post_state({"seg": seg_data})
-        self.n_seg = len(self.state.seg)
-        return self
-
-    async def unsplit_segs(self) -> "Device":
-        await self.make_named_segs(self.named_offsets)
         return self

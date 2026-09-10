@@ -17,37 +17,33 @@ own UDP send/receive as there's no introduced latency between nodes.
 
 Example:
 ```
-# configure two WLED devices each driving 8 strings of 130 pixels
-  
+# configure two WLED devices each driving 8 strings of 130 pixels.
+# named_segments is always a {layout_name: [entries]} dict -- one or more
+# named layouts per controller, applied with set_layout().
+
 CFG = {
-    "device_1":{"ip":"<device_1_ip>",
-         "named_segments": [('string_00', Segment(id=0,start=0, stop=130,rev=False, mi=False)),
-                             ('string_01', Segment(id=1,start=130, stop=260,rev=False, mi=False)),
-                             ('string_02', Segment(id=2,start=260, stop=390,rev=False, mi=False)),
-                             ('string_03', Segment(id=3,start=390, stop=520,rev=False, mi=False)),
-                             ('string_04', Segment(id=4,start=520, stop=650,rev=False, mi=False)),
-                             ('string_05', Segment(id=5,start=650, stop=780,rev=False, mi=False)),
-                             ('string_06', Segment(id=6,start=780, stop=910,rev=False, mi=False)),
-                             ('string_07', Segment(id=7,start=910, stop=1040,rev=False, mi=False))],
-          "uniform_len_segs":True,
-          "physical_strings":8,
+    "device_1": {"ip": "<device_1_ip>",
+         "named_segments": {
+             "strings": [('string_00', Segment(id=0, start=0, stop=130)),
+                         ('string_01', Segment(id=1, start=130, stop=260)),
+                         # ...
+                         ('string_07', Segment(id=7, start=910, stop=1040))],
          },
-    "device_2":{"ip":"<device_2_ip>",
-          "named_segments": [('string_10', Segment(id=0,start=0, stop=130,rev=False, mi=False)),
-                             ('string_11', Segment(id=1,start=130, stop=260,rev=False, mi=False)),
-                             ('string_12', Segment(id=2,start=260, stop=390,rev=False, mi=False)),
-                             ('string_13', Segment(id=3,start=390, stop=520,rev=False, mi=False)),
-                             ('string_14', Segment(id=4,start=520, stop=650,rev=False, mi=False)),
-                             ('string_15', Segment(id=5,start=650, stop=780,rev=False, mi=False)),
-                             ('string_16', Segment(id=6,start=780, stop=910,rev=False, mi=False)),
-                             ('string_17', Segment(id=7,start=910, stop=1040,rev=False, mi=False))],
-          "uniform_len_segs":True,
-          "physical_strings":8,
-         }
+    },
+    "device_2": {"ip": "<device_2_ip>",
+         "named_segments": {
+             "strings": [('string_10', Segment(id=0, start=0, stop=130)),
+                         # ...
+                         ('string_17', Segment(id=7, start=910, stop=1040))],
+         },
+    },
 }
 
 # register the installation providing controll over the entire space at once
 my_installation = await Installation.create(CFG)
+
+# create() never pushes geometry -- pick a layout (one POST per controller)
+await my_installation.set_layout("strings").sync()
 
 # chain together a command 
 # the final call to .sync() sends the command to both controllers concurrently
@@ -111,12 +107,9 @@ class Installation:
         self.failed: dict[str, Exception] = {}
         self.boundaries = BoundaryIndexStore(kwargs.get("boundary_store_path"))
         # {ctr_name: {layout_name: [(name, Segment), ...]}} -- populated
-        # from a dict-shaped CFG "named_segments" key at create() time, or
-        # by hand, and consumed by set_layout(). See the layouts design
-        # discussion (2026-08-21 journal) for why this is a separate
-        # registry from the CFG dict's "named_segments" key when it's a
-        # flat list, which only ever seeds the single layout a controller
-        # starts with.
+        # from the CFG's "named_segments" dict at create() time (the only
+        # accepted shape since list-form was removed, 2026-09-10), or by
+        # hand, and consumed by set_layout().
         self.layouts: dict[str, dict[str, list[tuple[str, Segment]]]] = {}
         self.curr_layout = None
         self.identity_by_ctrl: dict[str, DeviceIdentity] = {}
@@ -204,7 +197,8 @@ class Installation:
         synced_preset_store_path: Optional[Path] = None,
     ) -> "Installation":
         """Build an Installation from a config dict, e.g. ``{"h0": {"ip": ...,
-        "named_segments": [...], "uniform_len_segs": bool}, "h1": {...}}``.
+        "named_segments": {"strings": [...], "split": [...]}}, "h1":
+        {...}}``.
 
         A controller that fails with ``wled.WLEDConnectionError`` (which
         covers its ``WLEDConnectionTimeoutError`` subclass too -- an
@@ -237,14 +231,25 @@ class Installation:
         defaults to ``~/.wled_control/synced_presets.json`` if not
         given.
 
-        ``named_segments`` may be either a flat list (today's default --
-        applied immediately as the controller's live segments via
-        ``make_named_segs()``, same as always) or a dict of
-        ``{layout_name: [segments]}`` (multiple named layouts -- see
-        ``print_basic_layouts()``/``set_layout()``). The dict form doesn't
-        apply anything at create time; the controller keeps whatever
-        segments are already live on it until ``set_layout()`` is called
-        explicitly. Every layout in the dict is registered on
+        ``named_segments`` must be a ``{layout_name: [entries]}`` dict --
+        one or more named layouts per controller (see
+        ``print_basic_layouts()``/``set_layout()``). Nothing is applied at
+        create time: each controller keeps whatever segments are already
+        live on it until ``set_layout()`` is called explicitly, e.g.
+        ``await (await Installation.create(CFG)).set_layout("strings").sync()``.
+        The old flat-list form (applied immediately at create time via
+        ``make_named_segs()``) was removed 2026-09-10 -- it honored a
+        different field set than ``set_layout()`` (sent every non-None
+        ``Segment`` field, including appearance, and the ``Segment``'s own
+        ``n`` instead of the CFG name). A list now raises ``TypeError``
+        before any controller is contacted; wrap it as ``{"<name>":
+        [...]}``, or run ``print_cfg_with_rebuilt_tags(cfg)``, which prints
+        a list-form CFG back out in dict form. A controller with no
+        ``named_segments`` key is fine (no layouts registered). Other
+        per-controller keys besides ``"ip"``/``"named_segments"``/
+        ``"maxseg"`` are ignored (e.g. a leftover ``"uniform_len_segs"``).
+
+        Every layout in the dict is registered on
         ``self.layouts[ctr_name]``, EXCEPT one whose segment count exceeds
         that controller's ``maxseg`` (live field, or this conf's
         ``"maxseg"`` override) -- that layout is dropped with a
@@ -254,19 +259,25 @@ class Installation:
         capacities), it just won't be selectable via ``set_layout()`` on
         this particular controller.
         """
-        async def _create_one(ctr_name, conf):
+        for ctr_name, conf in ctr_conf.items():
             named_segments = conf.get("named_segments")
-            layouts_conf = named_segments if isinstance(named_segments, dict) else None
+            if named_segments is not None and not isinstance(named_segments, dict):
+                raise TypeError(
+                    f"Installation.create(): {ctr_name!r} named_segments is a "
+                    f"{type(named_segments).__name__}; it must be a "
+                    "{layout_name: [entries]} dict (list form was removed). "
+                    f"Wrap it, e.g. \"named_segments\": {{\"strings\": [...]}}, "
+                    "and apply it with set_layout(\"strings\").sync() -- or run "
+                    "Installation.print_cfg_with_rebuilt_tags(cfg) to print a "
+                    "converted CFG."
+                )
+
+        async def _create_one(ctr_name, conf):
+            layouts_conf = conf.get("named_segments")
             attempt = 0
             while True:
                 try:
-                    if named_segments is not None and not isinstance(named_segments, dict):
-                        ns = named_segments.copy()
-                        dev = await Device.create(conf["ip"], named_offsets=ns)
-                        await dev.make_named_segs(ns)
-                    else:
-                        dev = await Device.create(conf["ip"])
-                    dev.uniform_len_segs = conf.get("uniform_len_segs", False)
+                    dev = await Device.create(conf["ip"])
                     dev.maxseg_override = conf.get("maxseg")
                     return ctr_name, dev, layouts_conf
                 except (WLEDConnectionError,WLEDInvalidResponseError)  as e:
@@ -524,12 +535,9 @@ class Installation:
         (``mark_boundary()``/``mark_uniform_boundary()``/
         ``mark_bus_bounds()``) as structured ``(name, seg_id, global_start,
         global_stop)`` tuples, in id order. This is the single source of
-        truth both ``_generate_segment_config()`` (formats these into
-        pasteable source lines) and ``_segments_are_uniform_length()``
-        (checks whether they're all the same length, for
-        ``uniform_len_segs``) build on, so the reconstruction/partition
-        work only happens once per controller regardless of how many of
-        those a caller needs.
+        truth ``_generate_segment_config()`` (formats these into pasteable
+        source lines) and ``_generate_basic_layout_records()``'s
+        ``"boundary"`` pattern both build on.
 
         Reconstructs each physical bus's named regions via a fencepost
         walk over its ``"<stem>_start"``/``"<stem>_end"`` markers (see
@@ -631,6 +639,9 @@ class Installation:
         stop: int,
         bm: Optional[int] = 0,
         tags: Optional[set[str]] = None,
+        rev: Optional[bool] = False,
+        mi: Optional[bool] = False,
+        extra: Optional[dict] = None,
     ) -> str:
         """One segment record as a pasteable ``("name", Segment(id=..,
         start=.., stop=.., rev=False, mi=False, bm=0), {tags})`` source
@@ -661,35 +672,24 @@ class Installation:
         empty/omitted, which no name can produce anymore) -- pasted into
         a CFG, ``Device._normalize_named_entry()`` accepts it exactly the
         same either way.
+
+        ``rev``/``mi`` default to ``False`` (what every generator emits);
+        ``extra`` is any other ``Segment`` fields to render verbatim, in
+        order, between ``mi`` and ``bm`` -- used by
+        ``print_cfg_with_rebuilt_tags()`` so re-printing a hand-edited
+        entry never drops a field it carried (``grp``, ``of``, a stray
+        ``fx``, ...). A ``None`` ``rev``/``mi`` renders as ``False``, the
+        value ``stage_layout()`` sends for an unset one.
         """
         bm_part = f", bm={bm}" if bm is not None else ""
+        extra_part = "".join(f", {k}={v!r}" for k, v in (extra or {}).items())
         seg_expr = (
             f"Segment(id={seg_id}, start={start}, stop={stop}, "
-            f"rev=False, mi=False{bm_part})"
+            f"rev={bool(rev)}, mi={bool(mi)}{extra_part}{bm_part})"
         )
         all_tags = Installation._stem_tags(name) | (tags or set())
         tags_repr = "{" + ", ".join(repr(t) for t in sorted(all_tags)) + "}"
         return f'("{name}", {seg_expr}, {tags_repr})'
-
-    @staticmethod
-    def _segments_are_uniform_length(records: list[tuple[str, int, int, int]]) -> bool:
-        """True if every record in ``_generate_segment_records()``'s output
-        has the same length (``stop - start``) -- the exact precondition
-        ``Device.split_segs()`` needs to be safe to call, since it takes
-        ``state.seg[0].len`` as representative of every currently-applied
-        segment. Vacuously ``True`` for zero or one records.
-
-        Note this checks the length of the segments actually generated
-        here, not the underlying physical buses' lengths -- the two agree
-        only when every bus ends up as a single (placeholder or
-        otherwise) region. A controller with uniform 130px buses that get
-        split into trunk/mid_branch/upper_branch (different lengths from
-        each other) is correctly reported as NOT uniform, even though the
-        buses themselves are -- ``split_segs()``'s assumption is about the
-        segments actually on the device, not the wiring underneath them.
-        """
-        lengths = {stop - start for _, _, start, stop in records}
-        return len(lengths) <= 1
 
     async def _generate_segment_config(
         self,
@@ -713,17 +713,24 @@ class Installation:
         ctr_name: str,
         bus_start_label: str = "bus_start",
         bus_end_label: str = "bus_end",
+        layout_name: str = "boundary",
     ) -> str:
         """Print one controller's generated boundaries as a pasteable
-        ``named_segments = [...]`` block (see ``_generate_segment_records()``
-        for the reconstruction algorithm and naming scheme). Also returns
-        the printed text, so a notebook cell can eyeball it while a caller
-        that wants it programmatically (a test, writing it to a file)
-        doesn't have to re-derive it from stdout."""
+        ``named_segments = {layout_name: [...]}`` block -- a single layout,
+        in the dict form ``create()`` requires (see
+        ``_generate_segment_records()`` for the reconstruction algorithm
+        and naming scheme). ``layout_name`` defaults to ``"boundary"``,
+        the same name ``print_basic_layouts()`` gives this exact geometry.
+        Also returns the printed text, so a notebook cell can eyeball it
+        while a caller that wants it programmatically (a test, writing it
+        to a file) doesn't have to re-derive it from stdout."""
         lines = await self._generate_segment_config(ctr_name, bus_start_label, bus_end_label)
-        text = "named_segments = []" if not lines else (
-            "named_segments = [\n    " + ",\n    ".join(lines) + ",\n]"
-        )
+        if lines:
+            seg_body = ",\n        ".join(lines)
+            body = f'    "{layout_name}": [\n        {seg_body},\n    ],'
+        else:
+            body = f'    "{layout_name}": [],'
+        text = "named_segments = {\n" + body + "\n}"
         print(text)
         return text
 
@@ -745,54 +752,45 @@ class Installation:
         self,
         bus_start_label: str = "bus_start",
         bus_end_label: str = "bus_end",
+        layout_name: str = "boundary",
     ) -> str:
         """Print the full ``CFG`` dict needed to initialize this entire
         Installation from recorded boundary data -- one block per
-        controller, each with ``"ip"``/``"named_segments"``/
-        ``"uniform_len_segs"``, ready to paste in place of a hand-written
-        HOUSE/TREE config. Also returns the printed text (see
-        ``print_segment_config()`` for why).
-
-        ``"uniform_len_segs"`` is computed per controller, not hardcoded:
-        ``True`` only if every segment actually generated for that
-        controller comes out the same length (see
-        ``_segments_are_uniform_length()``) -- exactly what
-        ``Device.split_segs()`` needs to be safe to call. This is
-        commonly ``True`` when a controller's buses have had no interior
-        boundaries marked yet (each bus becomes one placeholder segment,
-        so uniform buses -> uniform segments), and commonly ``False`` once
-        a bus has been subdivided into differently-sized named regions
-        (e.g. trunk/mid_branch/upper_branch), even if the underlying
-        buses are themselves uniform length.
+        controller, each with ``"ip"`` and a single-layout
+        ``"named_segments": {layout_name: [...]}`` dict, ready to paste in
+        place of a hand-written HOUSE/TREE config and apply with
+        ``set_layout(layout_name)``. ``layout_name`` defaults to
+        ``"boundary"`` (see ``print_segment_config()``). Also returns the
+        printed text (see ``print_segment_config()`` for why).
         """
-        lines_by_ctrl: dict[str, list[str]] = {}
-        uniform_by_ctrl: dict[str, bool] = {}
-        for name in self._ctrl:
-            records = await self._generate_segment_records(name, bus_start_label, bus_end_label)
-            lines_by_ctrl[name] = [self._format_segment_record(*record) for record in records]
-            uniform_by_ctrl[name] = self._segments_are_uniform_length(records)
-
         lines = ["CFG = {"]
-        for name, seg_lines in lines_by_ctrl.items():
+        for name in self._ctrl:
             device = self._ctrl[name]
+            seg_lines = await self._generate_segment_config(name, bus_start_label, bus_end_label)
             lines.append(f'    "{name}": {{')
             lines.append(f'        "ip": "{device.ip}",')
+            lines.append('        "named_segments": {')
             if seg_lines:
-                seg_body = ",\n            ".join(seg_lines)
-                lines.append('        "named_segments": [')
-                lines.append(f"            {seg_body},")
-                lines.append("        ],")
+                seg_body = ",\n                ".join(seg_lines)
+                lines.append(f'            "{layout_name}": [')
+                lines.append(f"                {seg_body},")
+                lines.append("            ],")
             else:
-                lines.append('        "named_segments": [],')
-            lines.append(f'        "uniform_len_segs": {uniform_by_ctrl[name]},')
+                lines.append(f'            "{layout_name}": [],')
+            lines.append("        },")
             lines.append("    },")
         lines.append("}")
         text = "\n".join(lines)
         print(text)
         return text
 
+    # Segment fields print_cfg_with_rebuilt_tags() renders positionally
+    # (via _format_segment_record()'s own arguments); every other non-None
+    # field on an entry goes through its ``extra`` argument.
+    _RECORD_POSITIONAL_FIELDS = ("id", "start", "stop", "rev", "mi", "bm")
+
     @staticmethod
-    def print_cfg_with_rebuilt_tags(cfg: dict) -> str:
+    def print_cfg_with_rebuilt_tags(cfg: dict, list_layout_name: str = "default") -> str:
         """Take an already-built ``CFG`` dict -- typically hand-maintained,
         or the Python-evaluated result of a prior ``print_installation_
         config()``/``print_basic_layouts()`` run -- and print a fresh,
@@ -800,7 +798,9 @@ class Installation:
         current auto-tagging rules (``_stem_tags()``, applied inside
         ``_format_segment_record()``). No live device, connection, or
         network I/O involved, and no geometry is re-derived -- this only
-        re-renders the tags.
+        re-renders the tags. Every other field an entry carries (``rev``,
+        ``mi``, ``grp``, ``of``, ``bm``, even an appearance field
+        ``set_layout()`` would warn about) is printed back as it was.
 
         Existing tags are never dropped, only supplemented:
         ``_format_segment_record()`` unions whatever tags an entry
@@ -814,23 +814,28 @@ class Installation:
         2-tuples are accepted too (nothing to preserve, tags computed
         fresh from the name).
 
-        ``named_segments`` may be either shape this codebase produces: a
-        plain list of entries (the common single-layout CFG shape used by
-        ``print_installation_config()``), or a ``{layout_name: [entries]}``
-        dict (the shape ``print_basic_layouts()``/a multi-layout
-        ``create()`` config uses) -- both round-trip through unchanged in
-        shape, tags rebuilt either way. Every other per-controller key
-        (``"ip"``, ``"uniform_len_segs"``, or any other CFG key) is
-        passed through unchanged.
+        Output is always the ``{layout_name: [entries]}`` dict form
+        ``create()`` requires. A controller whose ``named_segments`` is
+        still the removed flat-list form is converted: its entries are
+        printed as a single layout named ``list_layout_name`` -- which
+        makes this the migration path for an old list-form CFG. Every
+        other per-controller key (``"ip"``, ``"maxseg"``, ...) is passed
+        through unchanged.
         """
 
         def rebuilt_lines(entries: list) -> list[str]:
             rendered = []
             for entry in entries:
                 name, seg, tags = _normalize_named_entry(entry)
+                extra = {
+                    k: v
+                    for k, v in seg.todict().items()
+                    if k not in Installation._RECORD_POSITIONAL_FIELDS
+                }
                 rendered.append(
                     Installation._format_segment_record(
-                        name, seg.id, seg.start, seg.stop, bm=seg.bm, tags=tags
+                        name, seg.id, seg.start, seg.stop, bm=seg.bm, tags=tags,
+                        rev=seg.rev, mi=seg.mi, extra=extra,
                     )
                 )
             return rendered
@@ -845,27 +850,18 @@ class Installation:
                     else:
                         lines.append(f'        "{key}": {value!r},')
                     continue
-                if isinstance(value, dict):
-                    lines.append('        "named_segments": {')
-                    for layout_name, entries in value.items():
-                        seg_lines = rebuilt_lines(entries)
-                        if seg_lines:
-                            seg_body = ",\n                ".join(seg_lines)
-                            lines.append(f'            "{layout_name}": [')
-                            lines.append(f"                {seg_body},")
-                            lines.append("            ],")
-                        else:
-                            lines.append(f'            "{layout_name}": [],')
-                    lines.append("        },")
-                else:
-                    seg_lines = rebuilt_lines(value)
+                layouts = value if isinstance(value, dict) else {list_layout_name: value}
+                lines.append('        "named_segments": {')
+                for layout_name, entries in layouts.items():
+                    seg_lines = rebuilt_lines(entries)
                     if seg_lines:
-                        seg_body = ",\n            ".join(seg_lines)
-                        lines.append('        "named_segments": [')
-                        lines.append(f"            {seg_body},")
-                        lines.append("        ],")
+                        seg_body = ",\n                ".join(seg_lines)
+                        lines.append(f'            "{layout_name}": [')
+                        lines.append(f"                {seg_body},")
+                        lines.append("            ],")
                     else:
-                        lines.append('        "named_segments": [],')
+                        lines.append(f'            "{layout_name}": [],')
+                lines.append("        },")
             lines.append("    },")
         lines.append("}")
         text = "\n".join(lines)
@@ -1052,8 +1048,8 @@ class Installation:
         (see ``_generate_basic_layout_records()`` for what each of the
         five possible patterns means) as a pasteable ``named_segments =
         {...}`` dict, keyed by layout name -- drop it straight into the
-        CFG dict's ``"named_segments"`` key in place of a flat list. Also
-        returns the printed text (see ``print_segment_config()`` for why).
+        CFG dict's ``"named_segments"`` key (or merge its entries into an
+        existing one). Also returns the printed text (see ``print_segment_config()`` for why).
 
         ``overlay_bm`` (WLED's per-segment blend mode) is required, not
         defaulted -- three of the five patterns need one, and guessing a
@@ -1105,10 +1101,10 @@ class Installation:
         overlay`` on a densely-fragmented installation) may not appear
         for every controller, or at all -- the maxseg filter is applied
         independently per controller, same as ``print_basic_layouts()``.
-        Unlike ``print_installation_config()``, none of these layouts are
-        auto-applied when this ``CFG`` is used to create an
-        ``Installation`` -- call ``set_layout(name)`` explicitly to pick
-        one live. Also returns the printed text.
+        As with every CFG, none of these layouts are applied when this
+        ``CFG`` is used to create an ``Installation`` -- call
+        ``set_layout(name)`` explicitly to pick one live. Also returns the
+        printed text.
         """
         lines = ["CFG = {"]
         for name in self._ctrl:
@@ -1868,14 +1864,6 @@ class Installation:
             d[idxs["cidx"]].append(idxs["sidx"])
         return d
 
-    @gather_await
-    async def sync_split_segs(self, lower_len: int):
-        return [c.split_segs(lower_len) for c in self.ctrl]
-
-    @gather_await
-    async def sync_unsplit_segs(self):
-        return [c.unsplit_segs() for c in self.ctrl]
-    
     @gather_await 
     async def status_update(self):
         return [c.status_update() for c in self.ctrl]

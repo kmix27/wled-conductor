@@ -11,8 +11,8 @@ Boundaries are scoped by BOTH hardware identity (which controller) and
 physical bus identity (which GPIO/output on that controller) -- see
 BusIdentity below for why this second dimension exists. Physical strings
 are the stable, durable fact; segments (named or split) are deliberately
-mutable (Device.split_segs()/unsplit_segs() exist specifically to rewrite
-them) and are NOT part of a boundary's identity, so the same label (e.g.
+mutable (every Installation.set_layout() call rewrites them) and are NOT
+part of a boundary's identity, so the same label (e.g.
 "trunk_end") recorded on different physical strings never clobbers, no
 matter how the pixel space is currently sliced into segments.
 
@@ -87,9 +87,9 @@ class BusIdentity:
     - array position in `hw.led.ins[]` -- could silently shift identity if
       buses are ever reordered in the WLED UI, with no hardware change at
       all.
-    - anything segment-related (`seg_id`, `Device.named_offsets`) --
-      segment offsets are deliberately dynamic (`Device.split_segs()`/
-      `unsplit_segs()` exist specifically to rewrite them), and named
+    - anything segment-related (`seg_id`, a layout's entries) --
+      segment geometry is deliberately dynamic (every
+      `Installation.set_layout()` call rewrites it), and named
       segments don't reliably correspond 1:1 with physical strings across
       different installs (confirmed: true on the tree install only by
       coincidence of routing constraints, not true on the house install,
@@ -138,8 +138,8 @@ class BoundaryIndexStore:
     string a label belonged to at all -- marking "trunk_end" on string 3
     silently clobbered whatever had been marked "trunk_end" on string 1.
     Bus-scoping fixes that without requiring segments to stay put, since
-    segments are deliberately re-splittable
-    (Device.split_segs()/unsplit_segs()) and were never a safe thing to
+    segments are deliberately re-sliceable (layouts)
+    and were never a safe thing to
     key a physical fact on.
 
     On-disk shape:

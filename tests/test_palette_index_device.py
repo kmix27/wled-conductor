@@ -541,7 +541,7 @@ async def test_build_distance_data_raises_if_palettes_not_built(fake_wled, tmp_p
     blob = make_json_blob(ip)
     fake_wled._blobs[ip] = blob
     d = Device(
-        ip=ip, _base=blob, named_offsets=None, _fxdata=blob["fxdata"], _presets=blob["presets"],
+        ip=ip, _base=blob, _fxdata=blob["fxdata"], _presets=blob["presets"],
     )
     with pytest.raises(RuntimeError, match="palettes"):
         await d.build_distance_data()

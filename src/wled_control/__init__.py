@@ -11,11 +11,12 @@ right controller + segment automatically.
     from wled_control import Installation, Segment
 
     MY_INSTALL = {
-        "c0": {"ip": "192.0.2.10", "named_segments": [...], "uniform_len_segs": True},
-        "c1": {"ip": "192.0.2.11", "named_segments": [...], "uniform_len_segs": True},
+        "c0": {"ip": "192.0.2.10", "named_segments": {"strings": [...]}},
+        "c1": {"ip": "192.0.2.11", "named_segments": {"strings": [...]}},
     }
     install = await Installation.create(MY_INSTALL)
-    await install.sync_seg(seg_kwd="string", bri=120).sync()
+    await install.set_layout("strings").sync()
+    await install.seg(seg_kwd="string", bri=120).sync()
 """
 
 from ._async import gather_await

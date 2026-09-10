@@ -22,25 +22,67 @@ from conftest import (
 FAKE_INSTALL = {
     "c0": {
         "ip": "10.0.0.10",
-        "named_segments": [
-            ("post_left", Segment(id=0, start=0, stop=50, rev=False, mi=False)),
-            ("eave_north", Segment(id=1, start=50, stop=100, rev=False, mi=False)),
-        ],
-        "uniform_len_segs": False,
+        "named_segments": {
+            "main": [
+                ("post_left", Segment(id=0, start=0, stop=50, rev=False, mi=False)),
+                ("eave_north", Segment(id=1, start=50, stop=100, rev=False, mi=False)),
+            ],
+        },
     },
     "c1": {
         "ip": "10.0.0.11",
-        "named_segments": [
-            ("eave_south", Segment(id=0, start=0, stop=80, rev=False, mi=False)),
-            ("ridge_top", Segment(id=1, start=80, stop=150, rev=False, mi=False)),
-        ],
-        "uniform_len_segs": False,
+        "named_segments": {
+            "main": [
+                ("eave_south", Segment(id=0, start=0, stop=80, rev=False, mi=False)),
+                ("ridge_top", Segment(id=1, start=80, stop=150, rev=False, mi=False)),
+            ],
+        },
     },
 }
 
 
+async def create_installation(cfg, layout="main", **kwargs):
+    """create() plus applying ``layout`` on every controller -- what the
+    removed list-form named_segments used to do implicitly at create
+    time, so tests that start from "segments are live" still can."""
+    install = await Installation.create(cfg, **kwargs)
+    await install.set_layout(layout).sync()
+    return install
+
+
+async def test_create_rejects_list_form_named_segments_before_connecting(fake_wled, monkeypatch):
+    """List-form named_segments was removed (dict form is the only CFG
+    shape): create() raises TypeError naming the controller, and does so
+    before any controller is contacted -- not after a partial connect."""
+    contacted = []
+    real_init = fake_wled.__init__
+
+    def spy_init(self, ip):
+        contacted.append(ip)
+        real_init(self, ip)
+
+    monkeypatch.setattr(fake_wled, "__init__", spy_init)
+    cfg = {
+        "ok": {"ip": "10.0.0.30", "named_segments": {"main": []}},
+        "old": {
+            "ip": "10.0.0.31",
+            "named_segments": [("a", Segment(id=0, start=0, stop=10))],
+        },
+    }
+    with pytest.raises(TypeError, match=r"'old' named_segments is a list.*print_cfg_with_rebuilt_tags"):
+        await Installation.create(cfg)
+    assert contacted == []
+
+
+async def test_create_ignores_leftover_uniform_len_segs_key(fake_wled):
+    cfg = {"c0": {"ip": "10.0.0.32", "uniform_len_segs": True}}
+    install = await Installation.create(cfg)
+    assert install.failed == {}
+    assert not hasattr(install.c0, "uniform_len_segs")
+
+
 async def test_create_merges_named_segments_across_controllers(fake_wled):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     assert set(install.seg_idx.keys()) == {
         "post_left",
         "eave_north",
@@ -52,7 +94,7 @@ async def test_create_merges_named_segments_across_controllers(fake_wled):
 
 
 async def test_seg_by_keyword_targets_only_matching_controllers(fake_wled):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     install.seg(seg_kwd="eave", bri=77)
 
     c0_cmd = install.c0.state.tocommand()
@@ -75,7 +117,7 @@ async def test_seg_by_keyword_targets_only_matching_controllers(fake_wled):
 async def test_eff_pal_speed_do_not_crash_and_reach_all_segments(fake_wled):
     # Regression test for the AttributeError bug: these used to blow up the
     # instant they were called because Device had no set_effect/set_pal/set_speed.
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     install.eff(5).pal(3).speed(150)
 
     for dev in install.ctrl:
@@ -87,7 +129,7 @@ async def test_eff_pal_speed_do_not_crash_and_reach_all_segments(fake_wled):
 
 
 async def test_eff_respects_seg_kwd(fake_wled):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     install.eff(9, seg_kwd="eave")
 
     c0_touched = [s.tocommand() for s in install.c0.state.seg if s.tocommand()]
@@ -98,7 +140,7 @@ async def test_eff_respects_seg_kwd(fake_wled):
 
 
 async def test_sync_pushes_all_controllers_concurrently(fake_wled):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     install.bri(99)
     results = await install.sync()
     assert len(results) == 2
@@ -107,7 +149,7 @@ async def test_sync_pushes_all_controllers_concurrently(fake_wled):
 
 
 async def test_revert_undoes_last_sync_on_every_controller(fake_wled):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     original_bri = install.c0.state.bri
     assert install.c1.state.bri == original_bri
 
@@ -121,7 +163,7 @@ async def test_revert_undoes_last_sync_on_every_controller(fake_wled):
 
 
 async def test_demo_sync_applies_then_backs_out_after_the_wait(fake_wled, monkeypatch):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     original_bri = install.c0.state.bri
 
     slept = []
@@ -145,7 +187,7 @@ async def test_demo_sync_still_reverts_if_the_wait_is_interrupted(fake_wled, mon
     # Regression test for the try/finally: an exception during the wait
     # (simulating a cancelled task / Ctrl-C) must still trigger the revert
     # rather than leaving the installation stuck showing the demo state.
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     original_bri = install.c0.state.bri
 
     async def fake_sleep(seconds):
@@ -246,7 +288,7 @@ async def test_create_does_not_retry_or_absorb_non_connection_errors(fake_wled, 
 
 
 async def test_mark_boundary_and_get_boundaries_round_trip(fake_wled, tmp_path):
-    install = await Installation.create(
+    install = await create_installation(
         FAKE_INSTALL, boundary_store_path=tmp_path / "boundaries.json"
     )
     await install.mark_boundary("c0", "branch_fork", 47)
@@ -261,25 +303,25 @@ async def test_mark_boundary_and_get_boundaries_round_trip(fake_wled, tmp_path):
 
 async def test_mark_boundary_survives_installation_reinit(fake_wled, tmp_path):
     path = tmp_path / "boundaries.json"
-    install1 = await Installation.create(FAKE_INSTALL, boundary_store_path=path)
+    install1 = await create_installation(FAKE_INSTALL, boundary_store_path=path)
     await install1.mark_boundary("c0", "branch_fork", 47)
 
     # A brand new Installation, same config, same store path -- simulates a
     # kernel restart / notebook re-run. The whole point of keying by
     # hardware identity: this must not depend on any in-memory state from
     # install1.
-    install2 = await Installation.create(FAKE_INSTALL, boundary_store_path=path)
+    install2 = await create_installation(FAKE_INSTALL, boundary_store_path=path)
     assert await install2.get_boundaries("c0") == {"branch_fork": {"local": 47, "global": 47}}
 
 
 async def test_boundary_store_defaults_to_home_dir_when_no_path_given(fake_wled):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     assert install.boundaries.path == BoundaryIndexStore().path
 
 
 async def test_mark_boundary_warns_on_apparent_hardware_swap(fake_wled, tmp_path):
     path = tmp_path / "boundaries.json"
-    install1 = await Installation.create(FAKE_INSTALL, boundary_store_path=path)
+    install1 = await create_installation(FAKE_INSTALL, boundary_store_path=path)
     await install1.mark_boundary("c0", "branch_fork", 47)
 
     # Simulate physically replacing the controller at "c0": same name in
@@ -287,7 +329,7 @@ async def test_mark_boundary_warns_on_apparent_hardware_swap(fake_wled, tmp_path
     c0_ip = FAKE_INSTALL["c0"]["ip"]
     fake_wled._blobs[c0_ip]["info"]["mac"] = "swappedboard"
 
-    install2 = await Installation.create(FAKE_INSTALL, boundary_store_path=path)
+    install2 = await create_installation(FAKE_INSTALL, boundary_store_path=path)
     with pytest.warns(RuntimeWarning, match="may have been swapped"):
         await install2.mark_boundary("c0", "branch_fork", 99)
 
@@ -547,7 +589,7 @@ async def test_generate_segment_config_names_ambiguous_region_from_both_stems(fa
 async def test_generate_installation_config_returns_dict_of_lines_per_controller(
     fake_wled, tmp_path
 ):
-    install = await Installation.create(FAKE_INSTALL, boundary_store_path=tmp_path / "b.json")
+    install = await create_installation(FAKE_INSTALL, boundary_store_path=tmp_path / "b.json")
     await install.mark_bus_bounds("c0")
     await install.mark_bus_bounds("c1")
 
@@ -579,10 +621,12 @@ async def test_print_segment_config_prints_and_returns_the_same_text(
     result = await install.print_segment_config("t0")
 
     expected = (
-        "named_segments = [\n"
-        '    ("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False, bm=0), '
+        "named_segments = {\n"
+        '    "boundary": [\n'
+        '        ("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False, bm=0), '
         "{'even', 's0', 't0', 'unnamed'}),\n"
-        "]"
+        "    ],\n"
+        "}"
     )
     assert result == expected
     assert capsys.readouterr().out.strip() == expected
@@ -604,79 +648,37 @@ async def test_print_installation_config_prints_and_returns_full_cfg_dict(
     assert f'"ip": "{FAKE_INSTALL["c1"]["ip"]}"' in result
     assert "c0_s0_unnamed" in result
     assert "c1_s0_unnamed" in result
+    # dict form only (list-form named_segments was removed), and the
+    # split_segs()-only uniform_len_segs flag is no longer emitted.
+    assert result.count('"named_segments": {') == 2
+    assert result.count('"boundary": [') == 2
+    assert '"named_segments": [' not in result
+    assert "uniform_len_segs" not in result
     assert capsys.readouterr().out.strip() == result
 
 
-def test_segments_are_uniform_length():
-    uniform = [
-        ("a", 0, 0, 40),
-        ("b", 1, 40, 80),
-        ("c", 2, 80, 120),
-    ]
-    not_uniform = [
-        ("a", 0, 0, 40),
-        ("b", 1, 40, 80),
-        ("c", 2, 80, 130),
-    ]
-    assert Installation._segments_are_uniform_length(uniform) is True
-    assert Installation._segments_are_uniform_length(not_uniform) is False
-    assert Installation._segments_are_uniform_length([]) is True
-    assert Installation._segments_are_uniform_length([("a", 0, 0, 40)]) is True
-
-
-async def test_print_installation_config_uniform_len_segs_true_when_buses_unmarked(
+async def test_print_installation_config_output_round_trips_through_create(
     fake_wled, tmp_path
 ):
-    # Two same-length buses, neither subdivided -- each becomes one
-    # placeholder segment of the bus's own length, so the generated
-    # segments (not just the buses) really are uniform.
-    ip = "10.0.0.100"
-    fake_wled._blobs[ip] = make_json_blob(
-        ip,
-        n_seg=1,
-        seg_len=130,
-        buses=[
-            {"pin": [1], "start": 0, "len": 130},
-            {"pin": [2], "start": 130, "len": 130},
-        ],
-    )
-    install = await Installation.create(
-        {"t0": {"ip": ip}}, boundary_store_path=tmp_path / "boundaries.json"
-    )
-    await install.mark_bus_bounds("t0")
+    """The printed CFG is valid input to create() as-is: evaluated, it
+    registers one "boundary" layout per controller."""
+    install = await Installation.create(FAKE_INSTALL, boundary_store_path=tmp_path / "b.json")
+    await install.mark_bus_bounds("c0")
+    await install.mark_bus_bounds("c1")
 
-    result = await install.print_installation_config()
+    text = await install.print_installation_config()
+    scope = {"Segment": Segment}
+    exec(text, scope)
+    rebuilt = await Installation.create(scope["CFG"], boundary_store_path=tmp_path / "b.json")
 
-    assert '"uniform_len_segs": True,' in result
-
-
-async def test_print_installation_config_uniform_len_segs_false_when_regions_differ(
-    fake_wled, tmp_path
-):
-    # Same real-world pattern as the tree install: trunk/mid_branch are
-    # 40px, upper_branch is 50px -- buses are uniform (130px each) but the
-    # generated segments aren't, so this must report False, not derive
-    # the flag from bus length alone.
-    ip = "10.0.0.101"
-    fake_wled._blobs[ip] = make_json_blob(
-        ip, n_seg=1, seg_len=130, buses=[{"pin": [16], "start": 0, "len": 130}]
-    )
-    install = await Installation.create(
-        {"t0": {"ip": ip}}, boundary_store_path=tmp_path / "boundaries.json"
-    )
-    await install.mark_bus_bounds("t0")
-    await install.mark_boundary("t0", "trunk_end", 39)
-    await install.mark_boundary("t0", "mid_branch_start", 40)
-    await install.mark_boundary("t0", "mid_branch_end", 79)
-    await install.mark_boundary("t0", "upper_branch_start", 80)
-
-    result = await install.print_installation_config()
-
-    assert '"uniform_len_segs": False,' in result
+    assert set(rebuilt.layouts) == {"c0", "c1"}
+    assert list(rebuilt.layouts["c0"]) == ["boundary"]
+    [(name, seg, tags)] = rebuilt.layouts["c0"]["boundary"]
+    assert name == "c0_s0_unnamed" and (seg.start, seg.stop) == (0, 260)
 
 
 async def test_ruler_sweep_illuminates_then_restores_original_state(fake_wled, monkeypatch):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
 
     slept = []
 
@@ -696,7 +698,7 @@ async def test_ruler_sweep_illuminates_then_restores_original_state(fake_wled, m
 
 
 async def test_ruler_sweep_restores_original_state_even_if_interrupted(fake_wled, monkeypatch):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
 
     async def fake_sleep(seconds):
         raise asyncio.CancelledError()
@@ -711,7 +713,7 @@ async def test_ruler_sweep_restores_original_state_even_if_interrupted(fake_wled
 
 
 async def test_ruler_sweep_restores_a_running_effect_not_just_black(fake_wled, monkeypatch):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     device = install.c0
 
     async def fake_sleep(seconds):
@@ -734,7 +736,7 @@ async def test_ruler_sweep_restores_a_running_effect_not_just_black(fake_wled, m
 
 
 async def test_ruler_sweep_does_not_grow_device_state_history(fake_wled, monkeypatch):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     device = install.c0
 
     async def fake_sleep(seconds):
@@ -753,7 +755,7 @@ async def test_ruler_sweep_does_not_grow_device_state_history(fake_wled, monkeyp
 
 
 async def test_ruler_sweep_blacks_out_previous_pixel_before_lighting_next(fake_wled, monkeypatch):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
 
     async def fake_sleep(seconds):
         pass
@@ -785,7 +787,7 @@ def _oracle_ask(target: int):
 
 @pytest.mark.parametrize("target", [0, 1, 23, 49])
 async def test_bisect_boundary_converges_to_target_index(fake_wled, target):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     idx = await install.bisect_boundary(
         "c0", seg_id=0, start=0, stop=50, ask=_oracle_ask(target)
     )
@@ -793,7 +795,7 @@ async def test_bisect_boundary_converges_to_target_index(fake_wled, target):
 
 
 async def test_bisect_boundary_records_when_label_given(fake_wled, tmp_path):
-    install = await Installation.create(
+    install = await create_installation(
         FAKE_INSTALL, boundary_store_path=tmp_path / "boundaries.json"
     )
     idx = await install.bisect_boundary(
@@ -804,13 +806,13 @@ async def test_bisect_boundary_records_when_label_given(fake_wled, tmp_path):
 
 
 async def test_bisect_boundary_does_not_record_without_a_label(fake_wled):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     await install.bisect_boundary("c0", seg_id=0, start=0, stop=50, ask=_oracle_ask(23))
     assert await install.get_boundaries("c0") == {}
 
 
 async def test_bisect_boundary_quit_aborts_and_returns_none(fake_wled):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
 
     idx = await install.bisect_boundary(
         "c0", "branch_fork", seg_id=0, start=0, stop=50, ask=lambda prompt: "q"
@@ -821,14 +823,14 @@ async def test_bisect_boundary_quit_aborts_and_returns_none(fake_wled):
 
 
 async def test_bisect_boundary_restores_original_state_on_convergence(fake_wled):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     original = _seg_state_sans_i(install.c0.state.seg[0])
     await install.bisect_boundary("c0", seg_id=0, start=0, stop=50, ask=_oracle_ask(23))
     assert _seg_state_sans_i(install.c0.state.seg[0]) == original
 
 
 async def test_bisect_boundary_restores_original_state_on_abort(fake_wled):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     original = _seg_state_sans_i(install.c0.state.seg[0])
     await install.bisect_boundary(
         "c0", seg_id=0, start=0, stop=50, ask=lambda prompt: "q"
@@ -837,7 +839,7 @@ async def test_bisect_boundary_restores_original_state_on_abort(fake_wled):
 
 
 async def test_bisect_boundary_restores_a_running_effect_not_just_black(fake_wled):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     device = install.c0
     await device.set_effect(9, seg_id=0).set_speed(150, seg_id=0).update()
     original = _seg_state_sans_i(device.state.seg[0])
@@ -850,7 +852,7 @@ async def test_bisect_boundary_restores_a_running_effect_not_just_black(fake_wle
 
 
 async def test_bisect_boundary_does_not_grow_device_state_history(fake_wled):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     device = install.c0
 
     history_before = len(device.state_history)
@@ -860,13 +862,13 @@ async def test_bisect_boundary_does_not_grow_device_state_history(fake_wled):
 
 
 async def test_bisect_boundary_rejects_empty_search_range(fake_wled):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     with pytest.raises(ValueError):
         await install.bisect_boundary("c0", seg_id=0, start=10, stop=10)
 
 
 async def test_bisect_boundary_reprompts_on_unrecognized_input(fake_wled):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     call_count = 0
 
     def ask(prompt: str) -> str:
@@ -885,7 +887,7 @@ async def test_bisect_boundary_reprompts_on_unrecognized_input(fake_wled):
 
 
 async def test_bisect_boundary_blacks_out_previous_midpoint_before_lighting_next(fake_wled):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     calls = _spy_on_illuminate(install.c0)
 
     await install.bisect_boundary("c0", seg_id=0, start=0, stop=50, ask=_oracle_ask(23))
@@ -992,7 +994,7 @@ async def test_print_basic_layouts_prints_and_returns_named_segments_dict(
 
 
 async def test_print_installation_basic_layouts_covers_every_controller(fake_wled, tmp_path):
-    install = await Installation.create(FAKE_INSTALL, boundary_store_path=tmp_path / "b.json")
+    install = await create_installation(FAKE_INSTALL, boundary_store_path=tmp_path / "b.json")
     await install.mark_bus_bounds("c0")
     await install.mark_bus_bounds("c1")
 
@@ -1666,21 +1668,22 @@ async def test_sync_multiple_controller_failures_raises_first_and_warns_about_re
 TAGGED_INSTALL = {
     "c0": {
         "ip": "10.0.0.20",
-        "named_segments": [
-            ("post_left", Segment(id=0, start=0, stop=50, rev=False, mi=False)),
-            (
-                "eave_north_overlay",
-                Segment(id=1, start=50, stop=100, rev=False, mi=False, bm=3),
-                {"overlay"},
-            ),
-        ],
-        "uniform_len_segs": False,
+        "named_segments": {
+            "main": [
+                ("post_left", Segment(id=0, start=0, stop=50, rev=False, mi=False)),
+                (
+                    "eave_north_overlay",
+                    Segment(id=1, start=50, stop=100, rev=False, mi=False, bm=3),
+                    {"overlay"},
+                ),
+            ],
+        },
     },
 }
 
 
 async def test_named_segments_cfg_can_declare_tags(fake_wled):
-    install = await Installation.create(TAGGED_INSTALL)
+    install = await create_installation(TAGGED_INSTALL)
     assert install.tags_for("eave_north_overlay") == {"overlay"}
     assert install.tags_for("post_left") == set()
     assert install.names_with_tag("overlay") == {"eave_north_overlay"}
@@ -1688,7 +1691,7 @@ async def test_named_segments_cfg_can_declare_tags(fake_wled):
 
 
 async def test_tag_and_untag_at_runtime(fake_wled):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
 
     install.tag("post_left", "porch", "left")
     assert install.tags_for("post_left") == {"porch", "left"}
@@ -1704,7 +1707,7 @@ async def test_tag_and_untag_at_runtime(fake_wled):
 
 
 async def test_tag_raises_on_unknown_segment_name(fake_wled):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     with pytest.raises(KeyError):
         install.tag("does_not_exist", "x")
     with pytest.raises(KeyError):
@@ -1715,7 +1718,7 @@ async def test_runtime_tag_survives_a_sync_that_does_not_touch_layouts(fake_wled
     # _rebuild_seg_idx() runs after every sync(), whether or not that sync
     # touched layouts at all -- a runtime tag must not get wiped just
     # because *something else* was synced.
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     install.tag("post_left", "porch")
 
     await install.seg(seg_kwd="post_left", bri=100).sync()
@@ -1743,7 +1746,7 @@ async def test_tags_are_dropped_when_a_layout_switch_retires_the_name(
 
 
 async def test_seg_tags_any_vs_all_mode(fake_wled):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     install.tag("post_left", "a", "b")
     install.tag("eave_north", "a")
 
@@ -1765,7 +1768,7 @@ async def test_seg_tags_any_vs_all_mode(fake_wled):
 
 
 async def test_seg_kwd_and_seg_tags_combine_with_and(fake_wled):
-    install = await Installation.create(TAGGED_INSTALL)
+    install = await create_installation(TAGGED_INSTALL)
 
     # seg_kwd alone matches both eave_north_overlay (substring "north") --
     # only one candidate here, so add a second "north"-bearing segment to
@@ -1782,7 +1785,7 @@ async def test_seg_kwd_and_seg_tags_combine_with_and(fake_wled):
 
 
 async def test_where_tags_boolean_query(fake_wled):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     install.tag("post_left", "trunk", "even")
     install.tag("eave_north", "branch", "even")
 
@@ -1809,7 +1812,7 @@ async def test_where_tags_boolean_query(fake_wled):
 async def test_where_tags_is_a_strict_superset_of_seg_tags_any_all(fake_wled):
     # where_tags="a | b" / "a & b" should agree exactly with
     # seg_tags=["a","b"], tag_mode="any"/"all" on the same tag set.
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     install.tag("post_left", "a", "b")
     install.tag("eave_north", "a")
 
@@ -1823,7 +1826,7 @@ async def test_where_tags_is_a_strict_superset_of_seg_tags_any_all(fake_wled):
 
 
 async def test_where_tags_combines_with_seg_kwd_via_and(fake_wled):
-    install = await Installation.create(TAGGED_INSTALL)
+    install = await create_installation(TAGGED_INSTALL)
     install.tag("post_left", "north")  # name doesn't contain "north"
 
     install.seg(seg_kwd="north", where_tags="overlay", fx=9)
@@ -1835,13 +1838,13 @@ async def test_where_tags_combines_with_seg_kwd_via_and(fake_wled):
 
 
 async def test_where_tags_raises_tag_query_syntax_error_on_bad_expression(fake_wled):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
     with pytest.raises(TagQuerySyntaxError):
         install._resolve_selector(where_tags="trunk &")
 
 
 async def test_exclude_kwd_removes_matching_names(fake_wled):
-    install = await Installation.create(TAGGED_INSTALL)
+    install = await create_installation(TAGGED_INSTALL)
 
     idx = install._resolve_selector(seg_kwd="eave", exclude_kwd="overlay")
 
@@ -1859,7 +1862,7 @@ async def test_exclude_kwd_removes_matching_names(fake_wled):
 
 
 async def test_seg_kwd_accepts_a_list_matching_any_substring(fake_wled):
-    install = await Installation.create(FAKE_INSTALL)
+    install = await create_installation(FAKE_INSTALL)
 
     idx = install._resolve_selector(seg_kwd=["post", "north"])
 
@@ -1947,14 +1950,16 @@ def test_print_cfg_with_rebuilt_tags_adds_stem_tags_keeping_explicit_ones():
     cfg = {
         "t0": {
             "ip": "192.0.2.151",
-            "named_segments": [
-                (
-                    "t0_s2_upper_branch",
-                    Segment(id=8, start=340, stop=390, rev=False, mi=False, bm=0),
-                    {"primary", "branch"},
-                ),
-            ],
-            "uniform_len_segs": False,
+            "named_segments": {
+                "boundary": [
+                    (
+                        "t0_s2_upper_branch",
+                        Segment(id=8, start=340, stop=390, rev=False, mi=False, bm=0),
+                        {"primary", "branch"},
+                    ),
+                ],
+            },
+            "maxseg": 32,
         },
     }
 
@@ -1964,24 +1969,80 @@ def test_print_cfg_with_rebuilt_tags_adds_stem_tags_keeping_explicit_ones():
         "CFG = {\n"
         '    "t0": {\n'
         '        "ip": "192.0.2.151",\n'
-        '        "named_segments": [\n'
-        '            ("t0_s2_upper_branch", Segment(id=8, start=340, stop=390, '
+        '        "named_segments": {\n'
+        '            "boundary": [\n'
+        '                ("t0_s2_upper_branch", Segment(id=8, start=340, stop=390, '
         "rev=False, mi=False, bm=0), {'branch', 'even', 'primary', 's2', 't0', "
         "'upper'}),\n"
-        "        ],\n"
-        '        "uniform_len_segs": False,\n'
+        "            ],\n"
+        "        },\n"
+        '        "maxseg": 32,\n'
         "    },\n"
         "}"
     )
+
+
+def test_print_cfg_with_rebuilt_tags_converts_list_form_to_one_layout():
+    """The migration path for a pre-removal list-form CFG: its entries come
+    back out as a single named layout, other keys passed through."""
+    cfg = {
+        "t0": {
+            "ip": "1.2.3.4",
+            "named_segments": [
+                ("t0_s0_trunk", Segment(id=0, start=0, stop=40, rev=False, mi=False)),
+                ("t0_s1_trunk", Segment(id=1, start=40, stop=80, rev=False, mi=False)),
+            ],
+            "uniform_len_segs": True,
+        },
+    }
+
+    result = Installation.print_cfg_with_rebuilt_tags(cfg, list_layout_name="strings")
+
+    assert '"named_segments": {' in result
+    assert '"strings": [' in result
+    assert '"named_segments": [' not in result
+    scope = {"Segment": Segment}
+    exec(result, scope)
+    converted = scope["CFG"]["t0"]["named_segments"]
+    assert list(converted) == ["strings"]
+    assert [e[0] for e in converted["strings"]] == ["t0_s0_trunk", "t0_s1_trunk"]
+    assert scope["CFG"]["t0"]["uniform_len_segs"] is True  # passed through
+
+
+def test_print_cfg_with_rebuilt_tags_preserves_every_entry_field():
+    """Re-rendering tags must not change geometry or structure: rev/mi
+    values and fields the generators never emit (grp/of/...) survive."""
+    cfg = {
+        "t0": {
+            "ip": "1.2.3.4",
+            "named_segments": {
+                "odd": [
+                    (
+                        "t0_s0_trunk",
+                        Segment(id=0, start=0, stop=40, rev=True, mi=True, grp=2, spc=1, of=5, bm=3),
+                    ),
+                ],
+            },
+        },
+    }
+
+    result = Installation.print_cfg_with_rebuilt_tags(cfg)
+
+    scope = {"Segment": Segment}
+    exec(result, scope)
+    [(_name, seg, _tags)] = scope["CFG"]["t0"]["named_segments"]["odd"]
+    assert (seg.rev, seg.mi, seg.grp, seg.spc, seg.of, seg.bm) == (True, True, 2, 1, 5, 3)
 
 
 def test_print_cfg_with_rebuilt_tags_accepts_bare_two_tuples():
     cfg = {
         "t0": {
             "ip": "1.2.3.4",
-            "named_segments": [
-                ("t0_s0_trunk", Segment(id=0, start=0, stop=40, rev=False, mi=False)),
-            ],
+            "named_segments": {
+                "main": [
+                    ("t0_s0_trunk", Segment(id=0, start=0, stop=40, rev=False, mi=False)),
+                ],
+            },
         },
     }
 
