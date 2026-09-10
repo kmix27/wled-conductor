@@ -537,7 +537,7 @@ class Device:
 
     async def build_distance_data(
         self, store: Optional[PaletteIndexStore] = None, top_n: int = 10
-    ) -> dict[str, list[dict]]:
+    ) -> None:
         """Smart entry point for ``DevicePalettes.build_distance_data()``
         -- reuses a cached built-in x built-in (BB) distance-neighbor
         block from the ``PaletteIndexStore`` when one exists for this
@@ -547,7 +547,9 @@ class Device:
         time this is called for a device. ``self.palettes`` must already
         be built (via ``create()``/``update_palettes()``/
         ``setup_palette_index()``/``build_palettes()``) before calling
-        this.
+        this. Like ``DevicePalettes.build_distance_data()``, results are
+        stored, not returned -- read ``self.palettes.distance_data`` (or
+        ``self.palettes.nearest()``/each palette's ``.neighbors``).
 
         This is the BB/MM/BM split from the design doc: BB (built-in x
         built-in) is cached and reused, MM (mutable x mutable) and BM
@@ -601,7 +603,6 @@ class Device:
                 if pid in bb_ids
             }
             store.set_bb_distance(identity, bb_distance, top_n=top_n)
-        return self.palettes.distance_data
 
     async def post_state(self, data=None):
         new_state = await self.post(uri=self.state_uri, data=data)

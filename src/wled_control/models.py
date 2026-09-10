@@ -739,7 +739,9 @@ class Palette:
         (self as-is into other as-is), `rev_b` (self as-is into other
         reversed), `rev_a` (self reversed into other as-is), `rev_ab`
         (both reversed). Each value is `{"d": <delta-E>, "merge_point":
-        ..., "name": ...}`.
+        ..., "name": <other's name>, "description": "<self>-><other>"
+        (with `rev(...)` around whichever side is reversed), "command":
+        <a ready-to-paste .seg(...).seg(...).sync() chain>}`.
 
         The 4 `d` values are the same 4 numbers regardless of which
         palette calls this -- `other.distance(self)` returns the same
@@ -904,11 +906,17 @@ class DevicePalettes:
         top_n: int = 10,
         update_neighbors: bool = True,
         cached_bb: Optional[dict[int, list[dict]]] = None,
-    ) -> dict[str, list[dict]]:
+    ) -> None:
         """For every ordered pair of gradient palettes, keep only the
         closest of `Palette.distance()`'s 4 possible merge orientations,
         then keep each palette's `top_n` nearest neighbors by that
         distance.
+
+        Results are stored on the object, not returned: `distance_data`
+        (`{palette_name: [top_n neighbor entries, nearest first]}`, what
+        `nearest()` reads), `distance_data_by_id` (the full, untrimmed
+        per-id lists), and -- with `update_neighbors=True` -- each
+        palette's own `.neighbors`.
 
         This exists to answer "I set palette X on the first segment --
         what are my options for the segment next to it," for *any*
@@ -974,7 +982,6 @@ class DevicePalettes:
                 if hasattr(self, pname):
                     pal_obj = getattr(self,pname)
                     pal_obj._set_neighbors(neighbor_array)
-        # return self.distance_data
 
     def nearest(self, name: str, n: Optional[int] = None) -> list[dict]:
         """The closest palettes to `name`, from the last `build_distance_data()`

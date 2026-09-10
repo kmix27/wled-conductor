@@ -281,14 +281,17 @@ def test_build_distance_data_labels_each_neighbor_from_its_own_perspective():
     dp.build_distance_data()
     for pid, pal in dp._pal.items():
         for entry in dp.distance_data[pal.name]:
-            first_token = entry["name"].split("->")[0]
+            # Palette.distance() carries the orientation label in
+            # "description"; "name" is the neighbor palette's own name.
+            assert entry["name"] == dp._pal[entry["id"]].name
+            first_token = entry["description"].split("->")[0]
             assert first_token in (pal.name, f"rev({pal.name})")
 
 
 def test_build_distance_data_caps_neighbors_at_top_n():
     dp = _make_device_palettes(8)
-    result = dp.build_distance_data(top_n=3)
-    for name, neighbors in result.items():
+    assert dp.build_distance_data(top_n=3) is None  # results live on the object
+    for name, neighbors in dp.distance_data.items():
         assert len(neighbors) <= 3
         # sorted ascending by distance
         assert [e["d"] for e in neighbors] == sorted(e["d"] for e in neighbors)
@@ -296,8 +299,8 @@ def test_build_distance_data_caps_neighbors_at_top_n():
 
 def test_build_distance_data_default_top_n_is_10():
     dp = _make_device_palettes(15)
-    result = dp.build_distance_data()
-    for neighbors in result.values():
+    dp.build_distance_data()
+    for neighbors in dp.distance_data.values():
         assert len(neighbors) <= 10
 
 
@@ -392,9 +395,9 @@ def test_cached_bb_none_is_fully_backward_compatible():
     distance_once_per_direction already pins the exact call count with no
     cached_bb passed at all."""
     dp = _make_device_palettes(6)
-    result_default = dp.build_distance_data(cached_bb=None)
+    dp.build_distance_data(cached_bb=None)
     dp2 = _make_device_palettes(6)
-    result_explicit_none = dp2.build_distance_data()
+    dp2.build_distance_data()
     assert dp.distance_data.keys() == dp2.distance_data.keys()
 
 
