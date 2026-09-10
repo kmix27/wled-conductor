@@ -7,6 +7,7 @@ from wled import WLEDConnectionError
 from wled_control.boundary_finder import BoundaryIndexStore
 from wled_control.installation import Installation
 from wled_control.models import Segment
+from wled_control.tag_query import TagQuerySyntaxError
 from conftest import (
     _assert_black_between_each_light,
     _seg_state_sans_i,
@@ -1778,6 +1779,102 @@ async def test_seg_kwd_and_seg_tags_combine_with_and(fake_wled):
     assert len(touched) == 1
     assert touched[0]["id"] == 1  # eave_north_overlay, not post_left
     assert touched[0]["fx"] == 9
+
+
+async def test_where_tags_boolean_query(fake_wled):
+    install = await Installation.create(FAKE_INSTALL)
+    install.tag("post_left", "trunk", "even")
+    install.tag("eave_north", "branch", "even")
+
+    def _names(resolved):
+        return {
+            name
+            for name, idx in install.seg_idx.items()
+            if idx["cidx"] in resolved and idx["sidx"] in resolved[idx["cidx"]]
+        }
+
+    or_match = install._resolve_selector(where_tags="trunk | branch")
+    assert _names(or_match) == {"post_left", "eave_north"}
+
+    and_match = install._resolve_selector(where_tags="trunk & even")
+    assert _names(and_match) == {"post_left"}
+
+    not_match = install._resolve_selector(where_tags="!trunk")
+    assert "post_left" not in _names(not_match)
+
+    grouped = install._resolve_selector(where_tags="(trunk | branch) & even")
+    assert _names(grouped) == {"post_left", "eave_north"}
+
+
+async def test_where_tags_is_a_strict_superset_of_seg_tags_any_all(fake_wled):
+    # where_tags="a | b" / "a & b" should agree exactly with
+    # seg_tags=["a","b"], tag_mode="any"/"all" on the same tag set.
+    install = await Installation.create(FAKE_INSTALL)
+    install.tag("post_left", "a", "b")
+    install.tag("eave_north", "a")
+
+    any_via_seg_tags = install._resolve_selector(seg_tags=["a", "b"], tag_mode="any")
+    any_via_where = install._resolve_selector(where_tags="a | b")
+    all_via_seg_tags = install._resolve_selector(seg_tags=["a", "b"], tag_mode="all")
+    all_via_where = install._resolve_selector(where_tags="a & b")
+
+    assert any_via_seg_tags == any_via_where
+    assert all_via_seg_tags == all_via_where
+
+
+async def test_where_tags_combines_with_seg_kwd_via_and(fake_wled):
+    install = await Installation.create(TAGGED_INSTALL)
+    install.tag("post_left", "north")  # name doesn't contain "north"
+
+    install.seg(seg_kwd="north", where_tags="overlay", fx=9)
+
+    device = install._ctrl["c0"]
+    touched = [s.tocommand() for s in device.state.seg if s.tocommand()]
+    assert len(touched) == 1
+    assert touched[0]["id"] == 1  # eave_north_overlay, not post_left
+
+
+async def test_where_tags_raises_tag_query_syntax_error_on_bad_expression(fake_wled):
+    install = await Installation.create(FAKE_INSTALL)
+    with pytest.raises(TagQuerySyntaxError):
+        install._resolve_selector(where_tags="trunk &")
+
+
+async def test_exclude_kwd_removes_matching_names(fake_wled):
+    install = await Installation.create(TAGGED_INSTALL)
+
+    idx = install._resolve_selector(seg_kwd="eave", exclude_kwd="overlay")
+
+    def _names(resolved):
+        return {
+            name
+            for name, i in install.seg_idx.items()
+            if i["cidx"] in resolved and i["sidx"] in resolved[i["cidx"]]
+        }
+
+    assert _names(idx) == set()  # the only "eave" segment is the overlay one
+
+    idx_all_but_overlay = install._resolve_selector(exclude_kwd="overlay")
+    assert _names(idx_all_but_overlay) == {"post_left"}
+
+
+async def test_seg_kwd_accepts_a_list_matching_any_substring(fake_wled):
+    install = await Installation.create(FAKE_INSTALL)
+
+    idx = install._resolve_selector(seg_kwd=["post", "north"])
+
+    def _names(resolved):
+        return {
+            name
+            for name, i in install.seg_idx.items()
+            if i["cidx"] in resolved and i["sidx"] in resolved[i["cidx"]]
+        }
+
+    assert _names(idx) == {"post_left", "eave_north"}
+    # a bare string still behaves exactly as before
+    assert install._resolve_selector(seg_kwd="post") == install._resolve_selector(
+        seg_kwd=["post"]
+    )
 
 
 async def test_basic_layout_boundary_overlay_auto_tags_overlay_segments(

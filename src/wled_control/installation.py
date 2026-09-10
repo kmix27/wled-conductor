@@ -89,6 +89,7 @@ from wled_control.preset_sync import SyncedPresetStore
 from wled_control.colors import Color, Colors
 from wled_control.device import Device, _normalize_named_entry
 from wled_control.models import Segment
+from wled_control.tag_query import parse_tag_query
 
 
 class Installation:
@@ -1879,29 +1880,53 @@ class Installation:
 
     def _resolve_selector(
         self,
-        seg_kwd: Optional[str] = None,
+        seg_kwd: Optional[str | list[str]] = None,
         seg_tags: Optional[list[str]] = None,
         tag_mode: str = "any",
+        where_tags: Optional[str] = None,
+        exclude_kwd: Optional[str] = None,
     ) -> dict[int, list[int]]:
-        """Resolve a name-substring filter (``seg_kwd``) and/or a tag
-        filter (``seg_tags``) into ``{cidx: [sidx, ...]}`` -- the same
-        shape ``_ctrl_indexed_set()`` already produces for ``seg_kwd``
-        alone (``_resolve_by_kwd()`` is now a thin wrapper over this).
+        """Resolve a name-substring filter (``seg_kwd``), a tag filter
+        (``seg_tags``/``tag_mode``), a boolean tag-query filter
+        (``where_tags``), and a name-substring exclusion (``exclude_kwd``)
+        into ``{cidx: [sidx, ...]}`` -- the same shape
+        ``_ctrl_indexed_set()`` already produces for ``seg_kwd`` alone
+        (``_resolve_by_kwd()`` is now a thin wrapper over this).
 
-        Both filters narrow the same candidate set of named segments
-        (``self.seg_idx``) and combine with AND when both are given --
-        e.g. ``seg_kwd="trunk", seg_tags=["overlay"]`` matches only a
-        segment whose name contains "trunk" AND carries the "overlay"
-        tag, precisely disambiguating the ``boundary_overlay`` naming
-        collision the basic-layouts generator accepted rather than
+        All filters narrow the same candidate set of named segments
+        (``self.seg_idx``) and combine with AND when more than one is
+        given -- e.g. ``seg_kwd="trunk", seg_tags=["overlay"]`` matches
+        only a segment whose name contains "trunk" AND carries the
+        "overlay" tag, precisely disambiguating the ``boundary_overlay``
+        naming collision the basic-layouts generator accepted rather than
         engineered around (see ``_generate_basic_layout_records()``).
+
+        ``seg_kwd`` also accepts a list of substrings, matching a name
+        containing *any* of them (a bare string still works exactly as
+        before).
 
         ``tag_mode="any"`` (default) matches a segment carrying at least
         one of ``seg_tags``; ``"all"`` requires every one of them.
+        ``where_tags`` is a strict superset of what ``seg_tags``/
+        ``tag_mode`` can express (``"a | b"`` and ``"a & b"``
+        respectively) -- see ``wled_control.tag_query`` for the grammar
+        (``&``/``|``/``!``/parens over tag names, e.g.
+        ``"(trunk | branch) & even & !overlay"``). ``seg_tags``/
+        ``tag_mode`` remain supported as the simpler any/all shorthand;
+        nothing stops a caller from passing both ``seg_tags`` and
+        ``where_tags``, but there's no reason to.
+
+        ``exclude_kwd`` removes from the candidate set any name
+        containing that substring -- the substring analog of
+        ``where_tags``'s ``!tag``, useful because ``where_tags`` only
+        sees tags, not raw name substrings (e.g. "everything matching
+        'eave' except names containing 'accent'" still needs
+        ``exclude_kwd``; ``where_tags`` can't express it).
         """
         names = set(self.seg_idx.keys())
         if seg_kwd is not None:
-            names = {n for n in names if seg_kwd in n}
+            kwds = [seg_kwd] if isinstance(seg_kwd, str) else list(seg_kwd)
+            names = {n for n in names if any(k in n for k in kwds)}
         if seg_tags is not None:
             wanted = set(seg_tags)
             if tag_mode == "any":
@@ -1910,6 +1935,11 @@ class Installation:
                 names = {n for n in names if wanted <= self.seg_tags.get(n, set())}
             else:
                 raise ValueError(f'tag_mode must be "any" or "all", got {tag_mode!r}')
+        if where_tags is not None:
+            query = parse_tag_query(where_tags)
+            names = {n for n in names if query.matches(self.seg_tags.get(n, set()))}
+        if exclude_kwd is not None:
+            names = {n for n in names if exclude_kwd not in n}
         return self._ctrl_indexed_set(names)
 
     def tag(self, name: str, *tags: str) -> "Installation":
@@ -1968,19 +1998,38 @@ class Installation:
         return set(self.tag_idx.get(tag, set()))
 
     def seg(
-        self, seg_kwd=None, seg_id=None, seg_tags=None, tag_mode="any", **kwargs
+        self,
+        seg_kwd=None,
+        seg_id=None,
+        seg_tags=None,
+        tag_mode="any",
+        where_tags=None,
+        exclude_kwd=None,
+        **kwargs,
     ) -> "Installation":
         """Update segment fields across controllers.
 
-        ``seg_kwd``: a substring matched against every named segment across
-        every controller (e.g. ``"eave"`` matches segments on both h0 and h1).
+        ``seg_kwd``: a substring (or list of substrings, matching any of
+        them) matched against every named segment across every controller
+        (e.g. ``"eave"`` matches segments on both h0 and h1).
         ``seg_tags``/``tag_mode``: filter by tag instead of (or in addition
         to -- combined with AND) ``seg_kwd``; see ``_resolve_selector()``.
+        ``where_tags``: a boolean tag-query expression (``&``/``|``/``!``/
+        parens), strictly more expressive than ``seg_tags``/``tag_mode`` --
+        see ``wled_control.tag_query`` and ``_resolve_selector()``.
+        ``exclude_kwd``: a substring that removes matching names from the
+        candidate set.
         ``seg_id``: passed straight through to each controller's
-        ``set_seg_kwargs`` when neither ``seg_kwd`` nor ``seg_tags`` is used.
+        ``set_seg_kwargs`` when none of ``seg_kwd``/``seg_tags``/
+        ``where_tags``/``exclude_kwd`` is used.
         """
-        if seg_kwd is not None or seg_tags is not None:
-            idx = self._resolve_selector(seg_kwd, seg_tags, tag_mode)
+        if (
+            seg_kwd is not None
+            or seg_tags is not None
+            or where_tags is not None
+            or exclude_kwd is not None
+        ):
+            idx = self._resolve_selector(seg_kwd, seg_tags, tag_mode, where_tags, exclude_kwd)
             [c.set_seg_kwargs(seg_id=idx.get(i), **kwargs) for i, c in enumerate(self.ctrl) if i in idx]
         else:
             [c.set_seg_kwargs(seg_id, **kwargs) for c in self.ctrl]
@@ -1991,30 +2040,66 @@ class Installation:
         return self
 
     def eff(
-        self, eff_id: int, seg_kwd=None, seg_id=None, seg_tags=None, tag_mode="any"
+        self,
+        eff_id: int,
+        seg_kwd=None,
+        seg_id=None,
+        seg_tags=None,
+        tag_mode="any",
+        where_tags=None,
+        exclude_kwd=None,
     ) -> "Installation":
-        if seg_kwd is not None or seg_tags is not None:
-            idx = self._resolve_selector(seg_kwd, seg_tags, tag_mode)
+        if (
+            seg_kwd is not None
+            or seg_tags is not None
+            or where_tags is not None
+            or exclude_kwd is not None
+        ):
+            idx = self._resolve_selector(seg_kwd, seg_tags, tag_mode, where_tags, exclude_kwd)
             [c.set_effect(eff_id, seg_id=idx.get(i)) for i, c in enumerate(self.ctrl) if i in idx]
         else:
             [c.set_effect(eff_id, seg_id=seg_id) for c in self.ctrl]
         return self
 
     def pal(
-        self, val: int, seg_kwd=None, seg_id=None, seg_tags=None, tag_mode="any"
+        self,
+        val: int,
+        seg_kwd=None,
+        seg_id=None,
+        seg_tags=None,
+        tag_mode="any",
+        where_tags=None,
+        exclude_kwd=None,
     ) -> "Installation":
-        if seg_kwd is not None or seg_tags is not None:
-            idx = self._resolve_selector(seg_kwd, seg_tags, tag_mode)
+        if (
+            seg_kwd is not None
+            or seg_tags is not None
+            or where_tags is not None
+            or exclude_kwd is not None
+        ):
+            idx = self._resolve_selector(seg_kwd, seg_tags, tag_mode, where_tags, exclude_kwd)
             [c.set_pal(val, seg_id=idx.get(i)) for i, c in enumerate(self.ctrl) if i in idx]
         else:
             [c.set_pal(val, seg_id=seg_id) for c in self.ctrl]
         return self
 
     def speed(
-        self, val: int, seg_kwd=None, seg_id=None, seg_tags=None, tag_mode="any"
+        self,
+        val: int,
+        seg_kwd=None,
+        seg_id=None,
+        seg_tags=None,
+        tag_mode="any",
+        where_tags=None,
+        exclude_kwd=None,
     ) -> "Installation":
-        if seg_kwd is not None or seg_tags is not None:
-            idx = self._resolve_selector(seg_kwd, seg_tags, tag_mode)
+        if (
+            seg_kwd is not None
+            or seg_tags is not None
+            or where_tags is not None
+            or exclude_kwd is not None
+        ):
+            idx = self._resolve_selector(seg_kwd, seg_tags, tag_mode, where_tags, exclude_kwd)
             [c.set_speed(val, seg_id=idx.get(i)) for i, c in enumerate(self.ctrl) if i in idx]
         else:
             [c.set_speed(val, seg_id=seg_id) for c in self.ctrl]
