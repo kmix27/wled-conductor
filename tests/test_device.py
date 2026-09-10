@@ -596,3 +596,149 @@ def test_json_response_complete_rejects_a_response_missing_palettes():
 def test_json_response_complete_rejects_non_dict_and_none():
     assert not _json_response_complete(["not", "a", "dict"])
     assert not _json_response_complete(None)
+
+
+# --- stage_layout(): layouts are structure only (roadmap item 14 Phase 0) --
+#
+# Bug: stage_layout() used to send only start/stop/rev/mi/n (+bm when the
+# layout set one). WLED only updates fields present in a command, and its
+# setGeometry() deliberately preserves grp/spc/of across a start/stop
+# change, so a reused segment id kept whatever grouping/spacing/offset/
+# blend mode a previous preset or look had left on it. Every structural
+# field is now always sent -- the layout's own value, else WLED's firmware
+# default (FX.h Segment constructor: grp 1, spc 0, of 0, rev/mi off, bm 0).
+# Appearance fields set on a layout entry used to be dropped silently; they
+# still aren't applied (layouts are structure only), but now warn.
+
+import warnings as _warnings
+
+
+def _layout_warnings(record):
+    return [w for w in record if "layout entries carry fields" in str(w.message)]
+
+
+async def test_stage_layout_resets_leftover_structural_fields_to_firmware_defaults(fake_wled):
+    ip = "10.0.0.210"
+    # a previous look left grouping/spacing/offset/blend mode on the live
+    # segments -- exactly what a reused id used to keep after a switch.
+    fake_wled._blobs[ip] = make_json_blob(
+        ip, n_seg=1, seg_len=130, seg_extra={"grp": 2, "spc": 1, "of": 5, "bm": 3, "rev": True}
+    )
+    d = await Device.create(ip)
+    assert d.state._seg_map[0].grp == 2
+
+    d.stage_layout(
+        [
+            ("trunk", Segment(id=0, start=0, stop=40)),
+            ("branch", Segment(id=1, start=40, stop=130)),
+        ],
+        maxseg=32,
+    )
+
+    for seg_id in (0, 1):
+        cmd = d.state._seg_map[seg_id].tocommand()
+        assert {k: cmd[k] for k in ("rev", "mi", "grp", "spc", "of", "bm")} == {
+            "rev": False, "mi": False, "grp": 1, "spc": 0, "of": 0, "bm": 0,
+        }
+        assert None not in cmd.values()  # never sends a bare null any more
+
+    await d.update()
+    live = fake_wled._blobs[ip]["state"]["seg"][0]
+    assert (live["grp"], live["spc"], live["of"], live["bm"], live["rev"]) == (1, 0, 0, 0, False)
+
+
+async def test_stage_layout_sends_the_layouts_own_structural_values(fake_wled):
+    ip = "10.0.0.211"
+    fake_wled._blobs[ip] = make_json_blob(ip, n_seg=1, seg_len=130)
+    d = await Device.create(ip)
+
+    d.stage_layout(
+        [("overlay", Segment(id=0, start=0, stop=130, rev=True, mi=True, grp=3, spc=2, of=7, bm=11))],
+        maxseg=32,
+    )
+
+    cmd = d.state._seg_map[0].tocommand()
+    assert {k: cmd[k] for k in ("rev", "mi", "grp", "spc", "of", "bm")} == {
+        "rev": True, "mi": True, "grp": 3, "spc": 2, "of": 7, "bm": 11,
+    }
+
+
+async def test_stage_layout_2d_structural_fields_only_sent_when_set(fake_wled):
+    ip = "10.0.0.212"
+    fake_wled._blobs[ip] = make_json_blob(ip, n_seg=1, seg_len=130)
+    d = await Device.create(ip)
+
+    d.stage_layout(
+        [
+            ("plain", Segment(id=0, start=0, stop=40)),
+            ("flipped", Segment(id=1, start=40, stop=130, rY=True, startY=0, stopY=4)),
+        ],
+        maxseg=32,
+    )
+
+    plain = d.state._seg_map[0].tocommand()
+    assert not {"startY", "stopY", "rY", "mY", "tp", "m12"} & plain.keys()
+    flipped = d.state._seg_map[1].tocommand()
+    assert (flipped["rY"], flipped["startY"], flipped["stopY"]) == (True, 0, 4)
+    assert not {"mY", "tp", "m12"} & flipped.keys()
+
+
+async def test_stage_layout_warns_about_appearance_fields_instead_of_dropping_silently(fake_wled):
+    ip = "10.0.0.213"
+    fake_wled._blobs[ip] = make_json_blob(ip, n_seg=2, seg_len=65)
+    d = await Device.create(ip)
+
+    with pytest.warns(RuntimeWarning, match="layout entries carry fields") as record:
+        d.stage_layout(
+            [
+                ("seg_0", Segment(id=0, start=0, stop=65, fx=0, bri=128)),
+                ("seg_1", Segment(id=1, start=65, stop=130)),
+            ],
+            maxseg=32,
+        )
+
+    (msg,) = [str(w.message) for w in _layout_warnings(record)]
+    assert "'seg_0': bri, fx" in msg  # dataclass field order
+    assert "seg_1" not in msg  # clean entries aren't named
+    # still structure only -- the appearance field isn't applied
+    assert "fx" not in d.state._seg_map[0].tocommand()
+    assert "bri" not in d.state._seg_map[0].tocommand()
+
+
+async def test_stage_layout_warns_when_segment_n_disagrees_with_cfg_name(fake_wled):
+    ip = "10.0.0.214"
+    fake_wled._blobs[ip] = make_json_blob(ip, n_seg=2, seg_len=65)
+    d = await Device.create(ip)
+
+    with pytest.warns(RuntimeWarning, match="layout entries carry fields") as record:
+        d.stage_layout(
+            [
+                ("bottom", Segment(id=0, start=0, stop=65, n="bottom_seg")),
+                ("top", Segment(id=1, start=65, stop=130, n="top")),  # agrees: fine
+            ],
+            maxseg=32,
+        )
+
+    (msg,) = [str(w.message) for w in _layout_warnings(record)]
+    assert "n='bottom_seg' (CFG name 'bottom' is used instead)" in msg
+    assert "'top'" not in msg
+    assert d.state._seg_map[0].tocommand()["n"] == "bottom"
+    assert d.state._seg_map[1].tocommand()["n"] == "top"
+
+
+async def test_stage_layout_clean_entries_do_not_warn(fake_wled):
+    ip = "10.0.0.215"
+    fake_wled._blobs[ip] = make_json_blob(ip, n_seg=1, seg_len=130)
+    d = await Device.create(ip)
+
+    with _warnings.catch_warnings(record=True) as record:
+        _warnings.simplefilter("always")
+        d.stage_layout(
+            [
+                ("a", Segment(id=0, start=0, stop=40, rev=False, mi=False, bm=0)),
+                ("b", Segment(id=1, start=40, stop=130, rev=False, mi=False, bm=3, grp=1)),
+            ],
+            maxseg=32,
+        )
+
+    assert _layout_warnings(record) == []

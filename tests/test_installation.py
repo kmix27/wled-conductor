@@ -2012,3 +2012,35 @@ def test_print_cfg_with_rebuilt_tags_handles_multi_layout_dict_shape():
     assert '"string": [' in result
     assert "{'even', 'primary', 's0', 't0', 'trunk'}" in result
     assert "{'even', 'primary', 's0', 'string', 't0'}" in result
+
+
+async def test_set_layout_resets_structural_fields_a_previous_look_left_behind(fake_wled, tmp_path):
+    # roadmap item 14 Phase 0: a grouping/spacing/offset/blend mode left on a
+    # reused id by a previous look used to survive a layout switch, because
+    # set_layout() only ever sent start/stop/rev/mi (+bm when set).
+    install = await _tree_install(fake_wled, tmp_path)
+    device = install._ctrl["t0"]
+    await device.post_state({"seg": [{"id": 0, "grp": 3, "spc": 2, "of": 9, "bm": 5}]})
+    assert device.state._seg_map[0].grp == 3
+
+    install.layouts["t0"] = {
+        "tree_lower": [("tree_lower", Segment(id=0, start=0, stop=80, rev=False, mi=False))]
+    }
+    await install.set_layout("tree_lower").sync()
+
+    seg = device.state._seg_map[0]
+    assert (seg.grp, seg.spc, seg.of, seg.bm) == (1, 0, 0, 0)
+
+
+async def test_set_layout_chained_seg_overrides_structural_default(fake_wled, tmp_path):
+    # anything chained after set_layout() mutates the same staged segments,
+    # so it still wins over the structural defaults -- e.g. an offset.
+    install = await _tree_install(fake_wled, tmp_path)
+    device = install._ctrl["t0"]
+    install.layouts["t0"] = {
+        "tree_lower": [("tree_lower", Segment(id=0, start=0, stop=80, rev=False, mi=False))]
+    }
+
+    await install.set_layout("tree_lower").seg(seg_kwd="tree_lower", of=12).sync()
+
+    assert device.state._seg_map[0].of == 12

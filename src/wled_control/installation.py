@@ -1268,6 +1268,15 @@ class Installation:
         original live-diff design, re-applying an unchanged layout now
         always resends its geometry rather than being a no-op. A
         deliberate trade for the single-round-trip chaining this enables.
+        Every staged segment also always sends its structural fields
+        (``rev``/``mi``/``grp``/``spc``/``of``/``bm``) -- the layout's own
+        value, else WLED's firmware default -- so a grouping, spacing,
+        offset or blend mode left on a reused id by a previous preset or
+        look doesn't leak into the new layout. Layout entries are
+        structure only: any appearance field set on one (``fx``, ``col``,
+        ...) is not applied, and a ``RuntimeWarning`` says so (see
+        ``Device.stage_layout()``). Chain anything that should survive a
+        layout switch (e.g. randomized offsets) after ``set_layout()``.
         Appearance fields (fx/col/bri/...) are still never touched for any
         segment id that already existed live before this call -- WLED
         keeps whatever was already running on that id over its new range,

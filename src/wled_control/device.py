@@ -25,6 +25,7 @@ saved before WLED 0.16 renumbered custom palettes.
 
 from __future__ import annotations
 
+import warnings
 from typing import Optional
 
 import aiohttp
@@ -714,6 +715,50 @@ class Device:
 
     _INHERITABLE_APPEARANCE_FIELDS = ("fx", "pal", "col", "sx", "ix", "c1", "c2", "c3")
 
+    # Structural fields a layout owns (roadmap item 14 Phase 0 decision:
+    # layout entries are structure only -- see wled-config-field-audit.md).
+    # stage_layout() sends every one of these for every staged segment:
+    # the layout entry's own value if it sets one, else WLED's firmware
+    # default. Omitting a field means "keep whatever was there" on the
+    # device -- deserializeSegment() only touches fields present in the
+    # command, and setGeometry() deliberately preserves grp/spc/of across a
+    # start/stop change -- so a reused segment id would otherwise carry
+    # over whatever a previous preset or look left on it. Defaults are the
+    # Segment constructor's in WLED's FX.h (identical on 0.14.4, 0.15.0 and
+    # 16.0.1): grouping 1, spacing 0, offset 0, reverse/mirror off,
+    # blendMode 0 ("top", i.e. normal). "bm" is only parsed on 16.0+;
+    # older firmware silently ignores the key, so sending it is harmless.
+    _LAYOUT_STRUCTURAL_DEFAULTS = {
+        "rev": False,
+        "mi": False,
+        "grp": 1,
+        "spc": 0,
+        "of": 0,
+        "bm": 0,
+    }
+    # 2D-only structural fields: sent when a layout entry sets them, never
+    # defaulted (WLED only reports them on a matrix, and nothing here has
+    # been verified against 2D hardware).
+    _LAYOUT_STRUCTURAL_2D = ("startY", "stopY", "rY", "mY", "tp", "m12")
+
+    @classmethod
+    def _ignored_layout_fields(cls, name: str, seg: Segment) -> list[str]:
+        """Fields set on a layout entry's ``Segment`` that
+        ``stage_layout()`` will NOT send -- anything outside geometry
+        (``id``/``start``/``stop``), the structural fields above, and the
+        segment's name. A ``Segment.n`` that differs from the entry's CFG
+        name is reported too, since the CFG name always wins. Used to warn
+        instead of dropping these silently."""
+        applied = (
+            {"id", "start", "stop", "n"}
+            | set(cls._LAYOUT_STRUCTURAL_DEFAULTS)
+            | set(cls._LAYOUT_STRUCTURAL_2D)
+        )
+        ignored = [k for k, v in seg.todict().items() if k not in applied]
+        if seg.n is not None and seg.n != name:
+            ignored.append(f"n={seg.n!r} (CFG name {name!r} is used instead)")
+        return ignored
+
     @staticmethod
     def _appearance_source_for(
         seg: Segment, old_segs: list[Segment]
@@ -768,18 +813,23 @@ class Device:
         Replaces ``self.state.seg``/``self.state._seg_map`` with fresh
         ``Segment`` objects for the target layout's ids, each freshly
         marked dirty (via ``Segment.update()``) so ``tocommand()``
-        includes its full geometry (``start``/``stop``/``rev``/``mi``,
-        ``bm`` if the layout sets one, and ``n`` for parity with the WLED
-        UI) the next time ``update()`` runs -- regardless of whether
-        those values happen to already match what's live, since nothing
-        here reads live state. Updates ``named_seg_index``/``n_seg``
+        includes its full structure the next time ``update()`` runs --
+        ``start``/``stop``, ``n`` (always the CFG name, for parity with
+        the WLED UI), and every field in ``_LAYOUT_STRUCTURAL_DEFAULTS``
+        (``rev``/``mi``/``grp``/``spc``/``of``/``bm``): the layout entry's
+        own value if set, else WLED's firmware default, so nothing a
+        previous preset or look left on a reused id leaks into the new
+        layout. 2D structural fields (``_LAYOUT_STRUCTURAL_2D``) are sent
+        only when the entry sets them. All of this is sent regardless of
+        whether the values happen to already match what's live, since
+        nothing here reads live state. Updates ``named_seg_index``/``n_seg``
         immediately, so a ``seg(seg_kwd=...)`` call chained right after
         (before ``update()``/``sync()`` ever runs) resolves against the
         NEW layout right away.
 
         For segment ids that already existed on this device before this
         call (present in the pre-stage live ``state.seg``), the diff
-        stays geometry-only, unchanged from before: appearance fields
+        stays structure-only: appearance fields
         (fx/pal/col/...) are never sent for those ids, so WLED simply
         keeps whatever effect was already running on that id over its
         new range -- this is why shrinking a layout (segment count
@@ -834,12 +884,12 @@ class Device:
         discarded here, since those ids may not exist in the new layout
         -- chain appearance calls AFTER ``set_layout()``, not before.
 
-        Known gap: doesn't reset ``bm`` on a target id that previously
-        held one but shouldn't in the new layout (e.g. switching an
-        overlay id back to a plain segment) -- WLED's "no blend" default
-        value isn't confirmed here, so nothing is sent for ``bm`` rather
-        than guessing one. Pre-existing in the live-diff design this
-        replaced, not new here.
+        Layout entries are structure only (roadmap item 14 Phase 0). Any
+        other field set on an entry's ``Segment`` (``fx``, ``col``,
+        ``bri``, ``on``, ...), and a ``Segment.n`` that differs from the
+        entry's CFG name, is not applied -- a ``RuntimeWarning`` names
+        each one rather than dropping it silently. Set appearance by
+        chaining after ``set_layout()`` (``.seg(...)``), or via a preset.
         """
         old_segs = self.state.seg
         old_by_id = {s.id: s for s in old_segs}
@@ -851,18 +901,31 @@ class Device:
             "n_seg": self.n_seg,
         }
         normalized = [_normalize_named_entry(e) for e in entries]
+        ignored = {
+            name: fields
+            for name, seg, _tags in normalized
+            if (fields := self._ignored_layout_fields(name, seg))
+        }
+        if ignored:
+            warnings.warn(
+                f"{self!r}: layout entries carry fields set_layout() doesn't "
+                "apply (layouts are structure only -- chain appearance after "
+                "set_layout(), e.g. .seg(...), or use a preset): "
+                + "; ".join(f"{n!r}: {', '.join(f)}" for n, f in ignored.items()),
+                RuntimeWarning,
+                stacklevel=3,
+            )
         new_segs = []
         for name, seg, _tags in normalized:
             staged = Segment(id=seg.id)
-            fields = {
-                "start": seg.start,
-                "stop": seg.stop,
-                "rev": seg.rev,
-                "mi": seg.mi,
-                "n": name,
-            }
-            if seg.bm is not None:
-                fields["bm"] = seg.bm
+            fields = {"start": seg.start, "stop": seg.stop, "n": name}
+            for attr, default in self._LAYOUT_STRUCTURAL_DEFAULTS.items():
+                value = getattr(seg, attr)
+                fields[attr] = default if value is None else value
+            for attr in self._LAYOUT_STRUCTURAL_2D:
+                value = getattr(seg, attr)
+                if value is not None:
+                    fields[attr] = value
             if inherit_appearance and seg.id not in old_by_id:
                 source = self._appearance_source_for(seg, old_segs)
                 if source is not None:
