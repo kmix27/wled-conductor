@@ -438,9 +438,12 @@ async def test_generate_segment_config_reconstructs_real_world_boundary_pattern(
     lines = await install._generate_segment_config("t0")
 
     assert lines == [
-        '("t0_s0_trunk", Segment(id=0, start=0, stop=40, rev=False, mi=False, bm=0))',
-        '("t0_s0_mid_branch", Segment(id=1, start=40, stop=80, rev=False, mi=False, bm=0))',
-        '("t0_s0_upper_branch", Segment(id=2, start=80, stop=130, rev=False, mi=False, bm=0))',
+        '("t0_s0_trunk", Segment(id=0, start=0, stop=40, rev=False, mi=False, bm=0), '
+        "{'even', 's0', 't0', 'trunk'})",
+        '("t0_s0_mid_branch", Segment(id=1, start=40, stop=80, rev=False, mi=False, bm=0), '
+        "{'branch', 'even', 'mid', 's0', 't0'})",
+        '("t0_s0_upper_branch", Segment(id=2, start=80, stop=130, rev=False, mi=False, bm=0), '
+        "{'branch', 'even', 's0', 't0', 'upper'})",
     ]
 
 
@@ -459,7 +462,8 @@ async def test_generate_segment_config_scaffolds_placeholder_for_unmarked_bus(
     lines = await install._generate_segment_config("t0")
 
     assert lines == [
-        '("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False, bm=0))',
+        '("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False, bm=0), '
+        "{'even', 's0', 't0', 'unnamed'})",
     ]
 
 
@@ -487,8 +491,10 @@ async def test_generate_segment_config_orders_strings_by_global_start_not_pin(
     lines = await install._generate_segment_config("t0")
 
     assert lines == [
-        '("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False, bm=0))',
-        '("t0_s1_unnamed", Segment(id=1, start=50, stop=100, rev=False, mi=False, bm=0))',
+        '("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False, bm=0), '
+        "{'even', 's0', 't0', 'unnamed'})",
+        '("t0_s1_unnamed", Segment(id=1, start=50, stop=100, rev=False, mi=False, bm=0), '
+        "{'even', 'odd', 's1', 't0', 'unnamed'})",
     ]
 
 
@@ -510,7 +516,8 @@ async def test_generate_segment_config_skips_non_conforming_label_with_warning(
 
     assert not any("knot_hole" in line for line in lines)
     assert lines == [
-        '("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False, bm=0))',
+        '("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False, bm=0), '
+        "{'even', 's0', 't0', 'unnamed'})",
     ]
 
 
@@ -547,10 +554,12 @@ async def test_generate_installation_config_returns_dict_of_lines_per_controller
 
     assert set(per_ctrl.keys()) == {"c0", "c1"}
     assert per_ctrl["c0"] == [
-        '("c0_s0_unnamed", Segment(id=0, start=0, stop=260, rev=False, mi=False, bm=0))',
+        '("c0_s0_unnamed", Segment(id=0, start=0, stop=260, rev=False, mi=False, bm=0), '
+        "{'c0', 'even', 's0', 'unnamed'})",
     ]
     assert per_ctrl["c1"] == [
-        '("c1_s0_unnamed", Segment(id=0, start=0, stop=260, rev=False, mi=False, bm=0))',
+        '("c1_s0_unnamed", Segment(id=0, start=0, stop=260, rev=False, mi=False, bm=0), '
+        "{'c1', 'even', 'odd', 's0', 'unnamed'})",
     ]
 
 
@@ -570,7 +579,8 @@ async def test_print_segment_config_prints_and_returns_the_same_text(
 
     expected = (
         "named_segments = [\n"
-        '    ("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False, bm=0)),\n'
+        '    ("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False, bm=0), '
+        "{'even', 's0', 't0', 'unnamed'}),\n"
         "]"
     )
     assert result == expected
@@ -1784,11 +1794,124 @@ async def test_basic_layout_boundary_overlay_auto_tags_overlay_segments(
 
 
 async def test_format_segment_record_renders_tags_as_third_tuple_element(fake_wled):
-    line_no_tags = Installation._format_segment_record("n", 0, 0, 10)
+    # A bare name with no explicit tags still gets its own stem auto-tag
+    # (roadmap item 5, expanded) -- there's no longer a true "no tags" case.
+    line_no_explicit_tags = Installation._format_segment_record("n", 0, 0, 10)
     line_with_tags = Installation._format_segment_record("n", 0, 0, 10, bm=2, tags={"overlay"})
 
-    assert line_no_tags == '("n", Segment(id=0, start=0, stop=10, rev=False, mi=False, bm=0))'
+    assert line_no_explicit_tags == (
+        '("n", Segment(id=0, start=0, stop=10, rev=False, mi=False, bm=0), {\'n\'})'
+    )
     assert line_with_tags == (
-        '("n", Segment(id=0, start=0, stop=10, rev=False, mi=False, bm=2), {\'overlay\'})'
+        '("n", Segment(id=0, start=0, stop=10, rev=False, mi=False, bm=2), {\'n\', \'overlay\'})'
     )
 
+
+# --- _stem_tags() / print_cfg_with_rebuilt_tags() -- expanded auto-tagging -
+
+def test_stem_tags_splits_name_and_derives_parity():
+    # The user's own motivating example: "t0_s2_upper_branch" -> every
+    # underscore-separated stem as a tag, plus "even" derived from "s2"'s
+    # (and "t0"'s) trailing digit being even.
+    assert Installation._stem_tags("t0_s2_upper_branch") == {
+        "t0", "s2", "upper", "branch", "even",
+    }
+
+
+def test_stem_tags_odd_index_stem():
+    assert "odd" in Installation._stem_tags("h1_trunk")
+    assert "even" not in Installation._stem_tags("h1_trunk")
+
+
+def test_stem_tags_mixed_parity_includes_both():
+    # "t1" (odd) and "s2" (even) disagree -- both parity tags are kept so
+    # a more specific seg_tags query (tag_mode="all") can still disambiguate.
+    tags = Installation._stem_tags("t1_s2_trunk")
+    assert "even" in tags
+    assert "odd" in tags
+
+
+def test_stem_tags_ignores_non_index_shaped_stems():
+    # A plain word stem contributes itself but no parity tag.
+    assert Installation._stem_tags("upper") == {"upper"}
+
+
+def test_format_segment_record_merges_stem_tags_with_explicit_tags():
+    line = Installation._format_segment_record(
+        "t0_s0_trunk", 0, 0, 40, bm=0, tags={"primary"}
+    )
+    assert line == (
+        '("t0_s0_trunk", Segment(id=0, start=0, stop=40, rev=False, mi=False, bm=0), '
+        "{'even', 'primary', 's0', 't0', 'trunk'})"
+    )
+
+
+def test_print_cfg_with_rebuilt_tags_adds_stem_tags_keeping_explicit_ones():
+    cfg = {
+        "t0": {
+            "ip": "192.0.2.151",
+            "named_segments": [
+                (
+                    "t0_s2_upper_branch",
+                    Segment(id=8, start=340, stop=390, rev=False, mi=False, bm=0),
+                    {"primary", "branch"},
+                ),
+            ],
+            "uniform_len_segs": False,
+        },
+    }
+
+    result = Installation.print_cfg_with_rebuilt_tags(cfg)
+
+    assert result == (
+        "CFG = {\n"
+        '    "t0": {\n'
+        '        "ip": "192.0.2.151",\n'
+        '        "named_segments": [\n'
+        '            ("t0_s2_upper_branch", Segment(id=8, start=340, stop=390, '
+        "rev=False, mi=False, bm=0), {'branch', 'even', 'primary', 's2', 't0', "
+        "'upper'}),\n"
+        "        ],\n"
+        '        "uniform_len_segs": False,\n'
+        "    },\n"
+        "}"
+    )
+
+
+def test_print_cfg_with_rebuilt_tags_accepts_bare_two_tuples():
+    cfg = {
+        "t0": {
+            "ip": "1.2.3.4",
+            "named_segments": [
+                ("t0_s0_trunk", Segment(id=0, start=0, stop=40, rev=False, mi=False)),
+            ],
+        },
+    }
+
+    result = Installation.print_cfg_with_rebuilt_tags(cfg)
+
+    assert "{'even', 's0', 't0', 'trunk'}" in result
+
+
+def test_print_cfg_with_rebuilt_tags_handles_multi_layout_dict_shape():
+    cfg = {
+        "t0": {
+            "ip": "1.2.3.4",
+            "named_segments": {
+                "boundary": [
+                    ("t0_s0_trunk", Segment(id=0, start=0, stop=40, rev=False, mi=False, bm=0), {"primary"}),
+                ],
+                "string": [
+                    ("t0_s0_string", Segment(id=0, start=0, stop=130, rev=False, mi=False, bm=0), {"primary"}),
+                ],
+            },
+        },
+    }
+
+    result = Installation.print_cfg_with_rebuilt_tags(cfg)
+
+    assert '"named_segments": {' in result
+    assert '"boundary": [' in result
+    assert '"string": [' in result
+    assert "{'even', 'primary', 's0', 't0', 'trunk'}" in result
+    assert "{'even', 'primary', 's0', 'string', 't0'}" in result

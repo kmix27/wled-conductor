@@ -75,6 +75,7 @@ await my_installation.set_layout("layout_a", "device_1") \
 
 from __future__ import annotations
 import asyncio
+import re
 import warnings
 from collections import defaultdict
 from pathlib import Path
@@ -86,7 +87,7 @@ from wled_control._async import gather_await
 from wled_control.boundary_finder import BoundaryIndexStore, BusIdentity, DeviceIdentity
 from wled_control.preset_sync import SyncedPresetStore
 from wled_control.colors import Color, Colors
-from wled_control.device import Device
+from wled_control.device import Device, _normalize_named_entry
 from wled_control.models import Segment
 
 
@@ -580,6 +581,47 @@ class Installation:
                 seg_id += 1
         return records
 
+    # Matches a name stem that's a run of letters followed by a run of
+    # digits (e.g. "t0", "s2", "h1") -- the shape every controller/string
+    # index stem in this codebase's naming convention takes.
+    _STEM_INDEX_RE = re.compile(r"^[a-zA-Z]+(\d+)$")
+
+    @staticmethod
+    def _stem_tags(name: str) -> set[str]:
+        """Derive auto-tags from a segment name's underscore-separated
+        stems (roadmap item 5, expanded).
+
+        Every non-empty stem becomes its own tag verbatim, e.g.
+        ``"t0_s2_upper_branch"`` -> ``{"t0", "s2", "upper", "branch"}`` --
+        so a segment can be targeted by controller, string index, or any
+        word in its name without a hand-maintained tag for each.
+
+        Additionally, any stem shaped like ``<letters><digits>`` (e.g.
+        ``"t0"``, ``"s2"``, ``"h1"``) contributes a parity tag --
+        ``"even"`` or ``"odd"`` -- based on its trailing digit run, so
+        "every even string" or "every odd controller" is a plain
+        ``seg_tags`` query rather than something hand-tagged per segment.
+        If a name's stems disagree on parity (e.g. an odd controller, even
+        string), both parity tags end up in the set -- there's no single
+        correct parity for the whole name, so both stay available for a
+        more specific query (``tag_mode="all"`` against a stem tag plus a
+        parity tag) to disambiguate.
+
+        Pure function of the name -- no device/segment state needed, so
+        it's equally usable while generating a fresh layout and while
+        rebuilding tags on an already-hand-edited CFG (see
+        ``print_cfg_with_rebuilt_tags()``).
+        """
+        tags: set[str] = set()
+        for stem in name.split("_"):
+            if not stem:
+                continue
+            tags.add(stem)
+            m = Installation._STEM_INDEX_RE.match(stem)
+            if m:
+                tags.add("even" if int(m.group(1)) % 2 == 0 else "odd")
+        return tags
+
     @staticmethod
     def _format_segment_record(
         name: str,
@@ -590,14 +632,13 @@ class Installation:
         tags: Optional[set[str]] = None,
     ) -> str:
         """One segment record as a pasteable ``("name", Segment(id=..,
-        start=.., stop=.., rev=False, mi=False, bm=0))`` source line --
-        used by ``_generate_segment_records()``'s 4-tuples (``bm`` now
-        defaults to ``0``, ``tags`` still omitted) and ``_generate_basic_
+        start=.., stop=.., rev=False, mi=False, bm=0), {tags})`` source
+        line -- used by ``_generate_segment_records()``'s 4-tuples (``bm``
+        defaults to ``0``, no explicit ``tags``) and ``_generate_basic_
         layout_records()``'s 6-tuples (``bm`` always passed explicitly --
         ``0`` for a primary entry, the caller's ``overlay_bm`` for an
-        overlay entry; ``tags`` included for roadmap-item-5-aware
-        patterns, e.g. every overlay segment's auto-applied ``"overlay"``
-        tag).
+        overlay entry; ``tags`` carries each pattern's context tag, e.g.
+        every overlay segment's ``"overlay"`` tag).
 
         ``bm`` defaulting to ``0`` (rather than being omitted) matters:
         WLED only updates the fields present in an outgoing diff, so a
@@ -608,21 +649,26 @@ class Installation:
         (2026-08-23). Pass ``bm=None`` explicitly to opt back out and omit
         the field entirely, if some future caller genuinely needs to.
 
-        When ``tags`` is non-empty, renders a 3rd tuple element -- e.g.
-        ``("name", Segment(...), {"overlay"})`` -- which
-        ``Device._normalize_named_entry()`` accepts identically to
-        today's plain 2-tuple once pasted into a CFG and applied via
-        ``set_layout()``/``make_named_segs()``.
+        **Auto-tagging (roadmap item 5, expanded):** every rendered line
+        always includes the name's stem/parity tags from ``_stem_tags()``
+        unioned with whatever explicit ``tags`` the caller passed -- so a
+        pattern-level context tag like ``"overlay"`` is never lost, and
+        every printed segment now carries a full, name-derived tag set
+        with no separate opt-in required. Since a name always has at
+        least one stem, the printed line is now always the 3-tuple form
+        (the old bare-2-tuple output only happened when ``tags`` was
+        empty/omitted, which no name can produce anymore) -- pasted into
+        a CFG, ``Device._normalize_named_entry()`` accepts it exactly the
+        same either way.
         """
         bm_part = f", bm={bm}" if bm is not None else ""
         seg_expr = (
             f"Segment(id={seg_id}, start={start}, stop={stop}, "
             f"rev=False, mi=False{bm_part})"
         )
-        if tags:
-            tags_repr = "{" + ", ".join(repr(t) for t in sorted(tags)) + "}"
-            return f'("{name}", {seg_expr}, {tags_repr})'
-        return f'("{name}", {seg_expr})'
+        all_tags = Installation._stem_tags(name) | (tags or set())
+        tags_repr = "{" + ", ".join(repr(t) for t in sorted(all_tags)) + "}"
+        return f'("{name}", {seg_expr}, {tags_repr})'
 
     @staticmethod
     def _segments_are_uniform_length(records: list[tuple[str, int, int, int]]) -> bool:
@@ -738,6 +784,87 @@ class Installation:
             else:
                 lines.append('        "named_segments": [],')
             lines.append(f'        "uniform_len_segs": {uniform_by_ctrl[name]},')
+            lines.append("    },")
+        lines.append("}")
+        text = "\n".join(lines)
+        print(text)
+        return text
+
+    @staticmethod
+    def print_cfg_with_rebuilt_tags(cfg: dict) -> str:
+        """Take an already-built ``CFG`` dict -- typically hand-maintained,
+        or the Python-evaluated result of a prior ``print_installation_
+        config()``/``print_basic_layouts()`` run -- and print a fresh,
+        pasteable version with every segment's tags rebuilt through the
+        current auto-tagging rules (``_stem_tags()``, applied inside
+        ``_format_segment_record()``). No live device, connection, or
+        network I/O involved, and no geometry is re-derived -- this only
+        re-renders the tags.
+
+        Existing tags are never dropped, only supplemented:
+        ``_format_segment_record()`` unions whatever tags an entry
+        already carries with the name's freshly computed stem/parity
+        tags. So a tag that isn't derivable from the name alone (e.g.
+        ``"primary"``/``"overlay"``, which come from which pattern
+        generated the segment, not the name itself) survives a rebuild
+        pass untouched, while newly added/changed auto-tagging logic gets
+        picked up retroactively on every segment, including ones written
+        or pasted long before that logic existed. Bare ``(name, Segment)``
+        2-tuples are accepted too (nothing to preserve, tags computed
+        fresh from the name).
+
+        ``named_segments`` may be either shape this codebase produces: a
+        plain list of entries (the common single-layout CFG shape used by
+        ``print_installation_config()``), or a ``{layout_name: [entries]}``
+        dict (the shape ``print_basic_layouts()``/a multi-layout
+        ``create()`` config uses) -- both round-trip through unchanged in
+        shape, tags rebuilt either way. Every other per-controller key
+        (``"ip"``, ``"uniform_len_segs"``, or any other CFG key) is
+        passed through unchanged.
+        """
+
+        def rebuilt_lines(entries: list) -> list[str]:
+            rendered = []
+            for entry in entries:
+                name, seg, tags = _normalize_named_entry(entry)
+                rendered.append(
+                    Installation._format_segment_record(
+                        name, seg.id, seg.start, seg.stop, bm=seg.bm, tags=tags
+                    )
+                )
+            return rendered
+
+        lines = ["CFG = {"]
+        for ctrl_name, ctrl_cfg in cfg.items():
+            lines.append(f'    "{ctrl_name}": {{')
+            for key, value in ctrl_cfg.items():
+                if key != "named_segments":
+                    if isinstance(value, str):
+                        lines.append(f'        "{key}": "{value}",')
+                    else:
+                        lines.append(f'        "{key}": {value!r},')
+                    continue
+                if isinstance(value, dict):
+                    lines.append('        "named_segments": {')
+                    for layout_name, entries in value.items():
+                        seg_lines = rebuilt_lines(entries)
+                        if seg_lines:
+                            seg_body = ",\n                ".join(seg_lines)
+                            lines.append(f'            "{layout_name}": [')
+                            lines.append(f"                {seg_body},")
+                            lines.append("            ],")
+                        else:
+                            lines.append(f'            "{layout_name}": [],')
+                    lines.append("        },")
+                else:
+                    seg_lines = rebuilt_lines(value)
+                    if seg_lines:
+                        seg_body = ",\n            ".join(seg_lines)
+                        lines.append('        "named_segments": [')
+                        lines.append(f"            {seg_body},")
+                        lines.append("        ],")
+                    else:
+                        lines.append('        "named_segments": [],')
             lines.append("    },")
         lines.append("}")
         text = "\n".join(lines)
