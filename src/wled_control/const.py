@@ -134,3 +134,18 @@ class ColorConstants:
         B_Z = 0.9503041
         """Contribution weight of the linear Blue channel to the destination Z coordinate."""
 
+class PaletteConstants:
+    """
+    ID space and firmware version constants for palettes
+    Id layout validated on 5 controllers (2 pre-16 versions, 2 chip families).
+    """
+    CUSTOM_PALETTE_ID_CHANGE_VERSION = (16, 0, 0)
+    """First WLED version whose custom palette ids count down from 200."""
+    WLED_CUSTOM_PALETTE_ID_BASE = 200
+    """Highest custom palette id on WLED 16.0.0+ (customs count down)."""
+    WLED_CUSTOM_PALETTE_ID_BASE_LEGACY = 255
+    """Highest custom palette id before WLED 16.0.0 (no usermod range)."""
+    WLED_USERMOD_PALETTE_ID_BASE = 255
+    """Highest usermod palette id on WLED 16.0.0+ (usermods count down)."""
+    WLED_USERMOD_PALETTE_MAX_COUNT = WLED_USERMOD_PALETTE_ID_BASE - WLED_CUSTOM_PALETTE_ID_BASE  # 55
+    """Cap on usermod palettes (255 - 200), matching python-wled's cap."""

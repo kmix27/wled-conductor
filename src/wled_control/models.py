@@ -27,19 +27,7 @@ from dataclasses import fields as dataclass_fields
 from itertools import combinations
 from typing import Any, Optional, Union
 from wled_control.colors import ColorUtils, PaletteColor
-
-
-# Id layout validated on 5 controllers (2 pre-16 versions, 2 chip families).
-CUSTOM_PALETTE_ID_CHANGE_VERSION = (16, 0, 0)
-"""First WLED version whose custom palette ids count down from 200."""
-WLED_CUSTOM_PALETTE_ID_BASE = 200
-"""Highest custom palette id on WLED 16.0.0+ (customs count down)."""
-WLED_CUSTOM_PALETTE_ID_BASE_LEGACY = 255
-"""Highest custom palette id before WLED 16.0.0 (no usermod range)."""
-WLED_USERMOD_PALETTE_ID_BASE = 255
-"""Highest usermod palette id on WLED 16.0.0+ (usermods count down)."""
-WLED_USERMOD_PALETTE_MAX_COUNT = WLED_USERMOD_PALETTE_ID_BASE - WLED_CUSTOM_PALETTE_ID_BASE  # 55
-"""Cap on usermod palettes (255 - 200), matching python-wled's cap."""
+from wled_control.const import PaletteConstants as PC
 
 
 def _parse_wled_version(ver: Optional[str]) -> Optional[tuple[int, int, int]]:
@@ -77,7 +65,7 @@ def _is_v16_plus(version: Optional[tuple[int, int, int]]) -> bool:
     Returns:
         `True` for 16.0.0+ or an unknown version, `False` otherwise.
     """
-    return version is None or version >= CUSTOM_PALETTE_ID_CHANGE_VERSION
+    return version is None or version >= PC.CUSTOM_PALETTE_ID_CHANGE_VERSION
 
 
 def _classify_mutable_palette_ids(
@@ -102,11 +90,11 @@ def _classify_mutable_palette_ids(
         `{palette_id: ptype}`, where `ptype` is `"custom"` or `"usermod"`.
     """
     is_v16_plus = _is_v16_plus(version)
-    custom_base = WLED_CUSTOM_PALETTE_ID_BASE if is_v16_plus else WLED_CUSTOM_PALETTE_ID_BASE_LEGACY
+    custom_base = PC.WLED_CUSTOM_PALETTE_ID_BASE if is_v16_plus else PC.WLED_CUSTOM_PALETTE_ID_BASE_LEGACY
     ids: dict[int, str] = {custom_base - i: "custom" for i in range(cpalcount or 0)}
     if is_v16_plus:
-        for i in range(min(umpalcount or 0, WLED_USERMOD_PALETTE_MAX_COUNT)):
-            ids[WLED_USERMOD_PALETTE_ID_BASE - i] = "usermod"
+        for i in range(min(umpalcount or 0, PC.WLED_USERMOD_PALETTE_MAX_COUNT)):
+            ids[PC.WLED_USERMOD_PALETTE_ID_BASE - i] = "usermod"
     return ids
 
 
@@ -977,7 +965,7 @@ class Palette:
         name: str = "",
         data: Optional[list] = None,
         ptype: Optional[str] = None,
-        custom_base: int = WLED_CUSTOM_PALETTE_ID_BASE,
+        custom_base: int = PC.WLED_CUSTOM_PALETTE_ID_BASE,
     ):
         """Initialize a palette from raw gradient stops.
 
@@ -1024,7 +1012,7 @@ class Palette:
         name: str = "",
         data: Optional[list] = None,
         ptype: Optional[str] = None,
-        custom_base: int = WLED_CUSTOM_PALETTE_ID_BASE,
+        custom_base: int = PC.WLED_CUSTOM_PALETTE_ID_BASE,
     ) -> "Palette | StateDefinedPalette":
         """Build the right palette type for an id.
 
@@ -1203,7 +1191,7 @@ class DevicePalettes:
 
         version = _parse_wled_version((info or {}).get("ver")) if info else None
         is_v16_plus = _is_v16_plus(version)
-        custom_base = WLED_CUSTOM_PALETTE_ID_BASE if is_v16_plus else WLED_CUSTOM_PALETTE_ID_BASE_LEGACY
+        custom_base = PC.WLED_CUSTOM_PALETTE_ID_BASE if is_v16_plus else PC.WLED_CUSTOM_PALETTE_ID_BASE_LEGACY
         id_ptypes: dict[int, str] = {}
         if info is not None:
             id_ptypes = _classify_mutable_palette_ids(
