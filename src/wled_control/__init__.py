@@ -24,7 +24,8 @@ Example:
 from ._async import gather_await
 from .boundary_finder import BoundaryIndexStore, DeviceIdentity
 from .config import ConfigChangedOnDisk, ConfigError, ControllerConfig, InstallationConfig, LayoutEntry
-from .colors import CTemp, CVal, Color, Colors, LEDUtils, ColorUtils, PaletteColor, ColorComponent, ColorConstants
+from .colors import CTemp, CVal, Color, Colors, LEDUtils, ColorUtils, PaletteColor, ColorComponent
+from .const import ColorConstants
 from .device import Device
 from .device_state import AppliedLayout, DeviceStateStore
 from .installation import Installation

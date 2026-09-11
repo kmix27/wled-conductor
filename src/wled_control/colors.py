@@ -15,42 +15,7 @@ from typing import Optional
 import numpy as np
 from itertools import pairwise
 import colorsys
-
-
-class ColorConstants:
-    """Channel bounds, luminance coefficients and XYZ conversion weights.
-
-    Per channel (`R`, `G`, `B`, `W`): `*_RGB_LUM` are Rec. 601 luma
-    coefficients, `*_RGBW_LUM` the same scaled for an RGBW strip, and
-    `*_X/Y/Z_WEIGHT` the channel's column of the sRGB-to-XYZ (D65)
-    matrix.
-    """
-
-    WHITE_EFFICIENCY = 0.45
-    """Share of a white channel's output counted toward XYZ, 0.0-1.0."""
-    RGB_HEADROOM = 1.0 - WHITE_EFFICIENCY
-    """Scale applied to RGB channels' XYZ contribution on an RGBW strip."""
-    MIN_FLOAT_VALUE = 0.0
-    MAX_FLOAT_VALUE = 1.0
-    MIN_INT_VALUE = 0
-    MAX_INT_VALUE = 255
-    R_RGB_LUM = 0.299
-    R_RGBW_LUM = 0.1645
-    R_X_WEIGHT = 0.4124564
-    R_Y_WEIGHT = 0.2126729
-    R_Z_WEIGHT = 0.0193339
-    G_RGB_LUM = 0.587
-    G_RGBW_LUM = 0.3229
-    G_X_WEIGHT = 0.3575761
-    G_Y_WEIGHT = 0.7151522
-    G_Z_WEIGHT = 0.1191920
-    B_RGB_LUM = 0.114
-    B_RGBW_LUM = 0.0627
-    B_X_WEIGHT = 0.1804375
-    B_Y_WEIGHT =  0.0721750
-    B_Z_WEIGHT = 0.9503041
-    W_RGB_LUM = 0.114
-    W_RGBW_LUM = 0.0627
+from wled_control.const import ColorConstants as CC
 
 class CTemp(Enum):
     """Warm, cool or neutral bias for `LEDUtils.tinted_white()`."""
@@ -69,40 +34,36 @@ class ColorComponent(Enum):
     """
 
     R = (
-        0, 
-        "R", 
-        ColorConstants.R_RGB_LUM, 
-        ColorConstants.R_RGBW_LUM, 
-        ColorConstants.R_X_WEIGHT, 
-        ColorConstants.R_Y_WEIGHT, 
-        ColorConstants.R_Z_WEIGHT,
+        0, "R", 
+        CC.LUMA_601.RGB_R, 
+        CC.LUMA_601.RGBW_R, 
+        CC.SRGB_TO_XYZ.R_X, 
+        CC.SRGB_TO_XYZ.R_Y, 
+        CC.SRGB_TO_XYZ.R_Z
     )
     G = (
-        1, 
-        "G", 
-        ColorConstants.G_RGB_LUM, 
-        ColorConstants.G_RGBW_LUM, 
-        ColorConstants.G_X_WEIGHT, 
-        ColorConstants.G_Y_WEIGHT, 
-        ColorConstants.G_Z_WEIGHT,
+        1, "G", 
+        CC.LUMA_601.RGB_G, 
+        CC.LUMA_601.RGBW_G, 
+        CC.SRGB_TO_XYZ.G_X, 
+        CC.SRGB_TO_XYZ.G_Y, 
+        CC.SRGB_TO_XYZ.G_Z
     )
     B = (
-        2, 
-        "B", 
-        ColorConstants.B_RGB_LUM, 
-        ColorConstants.B_RGBW_LUM, 
-        ColorConstants.B_X_WEIGHT, 
-        ColorConstants.B_Y_WEIGHT, 
-        ColorConstants.B_Z_WEIGHT,
+        2, "B", 
+        CC.LUMA_601.RGB_B, 
+        CC.LUMA_601.RGBW_B, 
+        CC.SRGB_TO_XYZ.B_X, 
+        CC.SRGB_TO_XYZ.B_Y, 
+        CC.SRGB_TO_XYZ.B_Z
     )
     W = (
-        3,
-        "W",
-        ColorConstants.W_RGB_LUM,
-        ColorConstants.W_RGBW_LUM,
-        0.95047 * ColorConstants.WHITE_EFFICIENCY,
-        1.0 * ColorConstants.WHITE_EFFICIENCY,
-        1.08883 * ColorConstants.WHITE_EFFICIENCY,
+        3, "W",
+        CC.LUMA_601.RGB_W,
+        CC.LUMA_601.RGBW_W,
+        CC.D65.X * CC.WHITE_EFFICIENCY,
+        CC.D65.Y * CC.WHITE_EFFICIENCY,
+        CC.D65.Z * CC.WHITE_EFFICIENCY
     )
 
     def __init__(self, *args):
@@ -143,9 +104,9 @@ class CVal:
 
         if isinstance(value, float):
             if not (
-                ColorConstants.MIN_FLOAT_VALUE
+                CC.MIN_FLOAT_VALUE
                 <= value
-                <= ColorConstants.MAX_FLOAT_VALUE
+                <= CC.MAX_FLOAT_VALUE
             ):
                 raise ValueError(
                     f"RGB float components must be between 0.0 and 1.0. got {value}"
@@ -154,7 +115,7 @@ class CVal:
             self.value = self.v = round(value * 255)
         elif isinstance(value, int):
             if not (
-                ColorConstants.MIN_INT_VALUE <= value <= ColorConstants.MAX_INT_VALUE
+                CC.MIN_INT_VALUE <= value <= CC.MAX_INT_VALUE
             ):
                 raise ValueError(
                     f"RGB int components must be between 0 and 255. Got {value}"
@@ -185,9 +146,9 @@ class CVal:
             self.is_rgbw and self.channel.value != 3
         ):  # white channel weights are pre-scaled
             return (
-                self.lv * self.channel.wx * ColorConstants.RGB_HEADROOM,
-                self.lv * self.channel.wy * ColorConstants.RGB_HEADROOM,
-                self.lv * self.channel.wz * ColorConstants.RGB_HEADROOM,
+                self.lv * self.channel.wx * CC.RGB_HEADROOM,
+                self.lv * self.channel.wy * CC.RGB_HEADROOM,
+                self.lv * self.channel.wz * CC.RGB_HEADROOM,
             )
         return (
             self.lv * self.channel.wx,
@@ -400,17 +361,17 @@ class ColorUtils:
         y = sum([i[1] for i in transforms])
         z = sum([i[2] for i in transforms])
         # Normalize for D65 White Point Reference (X=95.047, Y=100.000, Z=108.883)
-        x /= 0.95047
-        y /= 1.00000
-        z /= 1.08883
+        x /= CC.D65.X
+        y /= CC.D65.Y
+        z /= CC.D65.Z
         # Apply the non-linear transformation function for LAB space
-        fx = x ** (1 / 3) if x > 0.008856 else (7.787 * x) + (16 / 116)
-        fy = y ** (1 / 3) if y > 0.008856 else (7.787 * y) + (16 / 116)
-        fz = z ** (1 / 3) if z > 0.008856 else (7.787 * z) + (16 / 116)
+        fx = x ** (1 / 3) if x > CC.LAB.THRESHOLD else (CC.LAB.SLOPE * x) + CC.LAB.INTERCEPT
+        fy = y ** (1 / 3) if y > CC.LAB.THRESHOLD else (CC.LAB.SLOPE * y) + CC.LAB.INTERCEPT
+        fz = z ** (1 / 3) if z > CC.LAB.THRESHOLD else (CC.LAB.SLOPE * z) + CC.LAB.INTERCEPT
         # Compute final L*, a*, b* values
-        l_val = (116 * fy) - 16
-        a_val = 500 * (fx - fy)
-        b_val = 200 * (fy - fz)
+        l_val = (CC.LAB.SCALE_L * fy) - CC.LAB.OFFSET_L
+        a_val = CC.LAB.SCALE_A * (fx - fy)
+        b_val = CC.LAB.SCALE_B * (fy - fz)
 
         return l_val, a_val, b_val
 
