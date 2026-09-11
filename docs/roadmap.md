@@ -1,0 +1,287 @@
+> **Journal-fragment references below** (`wled-journal-*.md`) point to
+> files that live in the "LED installations" Claude project on claude.ai,
+> not in this repo — they're the pre-2026-09-11 session history/narrative
+> archive. Don't `Read`/`Glob` for them locally; ask the user for a
+> specific one if you genuinely need the full narrative behind an item.
+
+# wled_control — Roadmap, Backlog & Open Items (current state, no session history)
+
+> This doc holds the current-state roadmap/backlog and open items for
+> `wled_control`. See `docs/architecture.md` for the current design/
+> decisions, and this repo's `CLAUDE.md`/`README.md` for the project
+> overview and local dev environment. Per-item entries here are
+> deliberately short — the full story (bugs found, alternatives tried,
+> real-hardware findings) lives in the linked journal fragments (see note
+> above); this doc tracks status, not narrative.
+>
+> **Editing convention:** this doc holds current state only. When an item's
+> status changes, edit that item's own bullet directly — don't append a new
+> dated "Update, DATE: ..." paragraph. Session narrative belongs in a git
+> commit message now. Code built for any item below is documented per
+> `docs/docstring-style.md`.
+
+## What was deliberately left out of the initial pass
+
+Scoped to the core framework only, per the user's choice:
+
+- `HOUSE`/`TREE` named-segment configs (IPs, segment boundaries) were
+  **not** migrated into the package — and won't be: config is
+  user/installation data, not package code. Item 14 section B gives it a
+  home: one JSON file per installation under
+  `~/.wled_control/installations/` (`Installation.load(name)`), with
+  `"enabled": false` for the inactive `h0`/`h1` house entries and the
+  `h2` AIO stand-in. Built and applied 2026-09-11; draft `tree.json`/
+  `lamp.json` were generated from the notebook for the user to copy in
+  (see Open Items).
+- No example/usage scripts were built.
+- The static effect/palette reference lookups (`eff_ref.tsv`, `pal_ref.tsv`
+  from `wled_2.ipynb`) were not carried over.
+
+## Open-sourcing prep
+
+Intent stated to eventually open-source `wled_control`. First pass
+(2026-08-13) scrubbed real IPs (→ RFC 5737 documentation range),
+tree/house/hardware-brand framing, and real segment names from
+docstrings/README/tests/example configs — narrowly scoped to "remove
+references to my specific install," not a full OSS-readiness pass, and
+**due for a re-run** since code added after 2026-08-13 hasn't been
+re-swept. The 2026-09-11 docstring pass brought every `src/` docstring to
+Google style for MkDocs + mkdocstrings and removed journal/roadmap/date
+references from them, but it wasn't an install-name sweep and didn't
+touch `tests/` or `README.md`. Still open before an actual release:
+LICENSE, CI, CONTRIBUTING, an MkDocs site (handler config in
+`docs/docstring-style.md`), publish-name decision (availability
+unchecked). Keeping installation configs in `~/.wled_control/` (item 14
+section B) rather than the repo is part of this.
+
+## Roadmap / backlog: future functionality
+
+Roughly in dependency order (earlier items unblock or simplify later ones).
+
+1. **Enumerate presets — done.** `/presets.json` fetched in
+   `Device.create()`; parsed into typed `State` objects with WLED's
+   segment-bounds padding stripped.
+2. **Missing/unreachable device handling — done.** `Installation.create()`
+   retries `WLEDConnectionError` (default 2×, 2s apart), builds a partial
+   `Installation` from whatever came up, records failures on `.failed`.
+   **Known gap:** retry scope is narrower than transient failures actually
+   seen — the ESP8266 total-failure case needed a separate fix in the
+   fetch strategy's buffer-contention handling (item 8, palette bullet).
+3. **Segment-boundary location tooling — done.** `BoundaryIndexStore` keyed
+   on hardware identity + physical bus/GPIO (not segment id, which is
+   mutable); `ruler_sweep()`/`bisect_boundary()`/`boundary_slider()`/
+   `mark_boundary()`/`get_boundaries()`. See `docs/architecture.md` for the
+   design (including `mark_uniform_boundary()`'s known segment↔bus
+   assumption and `mark_bus_bounds()`, its fix). **Current gap:** only
+   `bus_start`/`bus_end` are actually marked on real `t0`/`t1` — interior
+   region markers need re-recording.
+4. **Setup wizard — v1 done.** Reconstructs named segment configs from
+   recorded boundaries; review-and-paste only, never touches a live
+   device. Verified against real `t0` data (24 segments, 8×3). Output is
+   a one-layout `{"boundary": [...]}` dict whose entries carry the
+   stem/parity auto-tags; see `docs/architecture.md`.
+   **Deferred:** doesn't preserve existing config when regenerating.
+   **Known expressiveness gap (feeds item 14):** the 5 fixed patterns can
+   fragment a bus into regions or leave it whole, but can't compose an
+   arbitrary subset of regions into one unified named segment — the
+   user's real config hand-codes `"single"`/`"split"`/`"split_overlay"`
+   layouts to work around this.
+5. **Formal segment tagging — done, expanded 2026-09-10, persistable
+   2026-09-11.** Additive layer on top of `seg_kwd` addressing, not a
+   replacement. Every name stem plus `"even"`/`"odd"` parity is
+   auto-tagged at print time (`Installation._stem_tags()`), and
+   `Installation.print_cfg_with_rebuilt_tags()` retroactively rebuilds
+   tags on an already-written CFG (and converts an old list-form CFG to
+   dict form). Item 14 batch B adds `tag()`/`untag()`'s `persist=True`
+   and `add_tag_where()` (bulk tagging with `seg()`'s selectors), which
+   write to the config file entry in the controller's active layout;
+   `untag(persist=True)` ends the "declared tag re-merges on the next
+   rebuild" limitation. See `docs/architecture.md` and item 9 below.
+6. **Dynamically generated effect classes — designed, not built.**
+   `dataclasses.make_dataclass` per effect, fields from `/json/fxdata`,
+   generated per-`Device` (firmware differences make ids non-portable
+   across controllers — proven with specific ids: 77/151/161 are
+   different effects on 0.14.4 vs 16.0.1). Open: identifier-sanitizing
+   convention for names like "2D Firenoise." Note: an effect with an
+   empty fxdata string is *undeclared* (UI shows a default control set),
+   not control-less — `parse_effect_metadata()` now flags this.
+7. **Parameter sweep helpers — not started.** Natural fit after item 6.
+   Open question, deferred by the user: fixed dwell time vs.
+   wait-for-advance vs. a live widget slider.
+8. **Installation-level unification — a distinct dimension per resource
+   type, not one monolithic problem. Item 14 below (config data model
+   refactor) is this item's generalization** — a proposed shared
+   substrate all four sub-dimensions below are separately reaching for;
+   see item 14 for the full framing. Each dimension's own status:
+     - **Palettes.** Local-caching layer (`PaletteIndexStore`) built and
+       refined from real-use feedback — see `docs/architecture.md` for the
+       current contract. **Still open:** cross-device content-hash
+       identity for custom palettes (unbuilt — open research question:
+       can WLED target a specific id on upload, or are ids assigned purely
+       by upload order). The segment diff reports cross-device custom
+       palettes as `UNRESOLVED` and has a `DiffContext.palette_identity`
+       hook waiting for this. Built-in ids 0–70 are confirmed identical
+       across the fleet's firmware (item 14 Phase 0). Baseline-compat
+       prereqs (ESP8266 support, version-aware classification) resolved
+       and reconfirmed 5/5 on real hardware.
+     - **Presets.** First implementation done: `sync_save()`/
+       `sync_coverage()`/`clear_synced_store()` (see `docs/architecture.md`).
+       Simpler identity than palettes — keyed on preset id, not
+       content-hash. **Still open:** no actual content-diff drift
+       detection (only checks the synced-store's own records) — the
+       segment diff's `LOOK` kind is the building block for it now;
+       automated cross-device content replay explicitly scoped out in
+       favor of the narrower `ctrl_names` backfill (item 14 D/E).
+     - **Segments.** Done as field-by-field comparison:
+       `segment_diff.py` (2026-09-10) replaces `_attr_equality()` — see
+       item 14. Cross-device segment *identity* (which segment on t2 is
+       "the trunk") is item 14 section D.
+     - **Boundary-index.** Fully resolved — keyed on `DeviceIdentity`+
+       `BusIdentity`, not `ctrl_name`/`seg_id`. Worth eventually unifying
+       segments/presets under the same identity scheme (see item 14).
+9. **Overlay effects with blending — done, redesigned three times.** See
+   `docs/architecture.md` for the current shape.
+10. **Cross-controller effect timebase sync — not started.** Prior
+    research: WLED's `tb` field, UDP sync groups (see journal archive).
+11. **Correct state refresh after preset/playlist loads — done.** Fix
+    applied directly to the live repo (see `docs/architecture.md`,
+    `Device.update()`). Remaining empirical verification: see Open Items.
+12. **Layout short names + named_segments defaults refactor — designed,
+    not built. Superseded by item 14** for the defaults-refactor half
+    ("Idea 2"); the short-names half ("Idea 1") is still independently
+    shippable and small.
+13. **`where_tags` segment-targeting DSL — done, built and applied
+    2026-09-10.** A small boolean expression over a segment's tags
+    (`"(trunk | branch) & even & !overlay"`, `&`/`|`/`!`/parens,
+    precedence matching Python's own `not`/`and`/`or`) alongside today's
+    flat `seg_tags`/`tag_mode="any"/"all"` (kept, not deprecated) for
+    anything needing OR/NOT/nested logic. `src/wled_control/tag_query.py`,
+    wired into `Installation._resolve_selector()` and `seg()`/`eff()`/
+    `pal()`/`speed()` via `where_tags`/`exclude_kwd` parameters; `seg_kwd`
+    also accepts a list. Deliberately independent of item 14 — only reads
+    `name → tags` (`add_tag_where()` reuses the same selectors).
+14. **Config data model refactor — Phase 0, the structured segment diff
+    and section B (batch A device facts, batch B config files + section
+    A's minimal model) done and applied (B: 2026-09-11).** The CFG used
+    to be four disconnected things sharing one name (the pasted dict, what
+    `create()` parsed and then discarded, the derived `seg_idx`/`seg_tags`
+    caches, and the disconnected `print_*` generators) with no single
+    canonical owner — which is why `add_tag_where()` had nowhere real to
+    write to, why new-device onboarding with synced presets has no defined
+    path (item 8, presets), why item 4's wizard can't compose multiple
+    boundary regions into one segment, and why item 12's defaults refactor
+    has nowhere to live. This is item 8's generalization.
+    - **Phase 0:** every `Segment`/`State` field classified from firmware
+      source (0.14.0/0.14.4/0.15.0/16.0.1) with a verdict per context
+      (layout / look / live), plus four decisions (three contexts; state
+      `bri` = look, segment `bri` = per-location tuning; layouts are
+      structure only; name drift warns and the CFG wins). This is the
+      diff's spec — since the 2026-09-11 docstring pass, each
+      `Segment`/`State` field's docstring ends with a `Diff:` line
+      summarizing its row; change the audit, `FIELD_RULES`/`STATE_RULES`
+      and those docstrings together.
+    - **Built 2026-09-10:** list-form `named_segments` removed — dict form
+      `{layout_name: [entries]}` is the only config shape (user
+      decision); `segment_diff.py` (per-field records, `LAYOUT`/`LOOK`/
+      `LIVE`, effect-metadata and `lc` gating, cross-device `fx` by name
+      and palette identity with `UNRESOLVED`); consumers
+      `Installation.layout_drift()` and `Device.changes_since()`.
+    - **Section B batch A — device facts, applied 2026-09-11:**
+      `device_state.py`/`DeviceStateStore` — see `docs/architecture.md`.
+    - **Section B batch B — config files, applied 2026-09-11:**
+      `config.py` — `InstallationConfig`/`ControllerConfig`/`LayoutEntry`,
+      `Installation.load()`/`save_cfg()`/`print_cfg()`, `persist=True`
+      tags, `add_tag_where()` — see `docs/architecture.md`.
+    - **Next:** the user copies the drafted `tree.json`/`lamp.json` into
+      `~/.wled_control/installations/`; real-hardware check (walkthrough
+      cell, then `Installation.load("tree")`); then
+      C/D/E per the brief (C: defaults/short names; the other three
+      `print_*` generators folding into the model's serializer).
+
+**Suggested order:** 1→2→3→4(v1)→5 done → 6 → 7 (once the dwell-strategy
+question is answered) → 8 (palette caching done; presets unblocked;
+custom-palette content-hash identity still open, likely folds into item
+14) → 9 done → 10 → 11 done (pending the empirical timing check in Open
+Items) → 12 (Idea 1 only, if shipped standalone) → 13 (`where_tags`,
+done) → 14 (Phase 0, diff, section B done; next C/D/E).
+
+## Open items / natural next steps
+
+- **`const.py`'s `APIRoutes.PRESETS` isn't used everywhere yet** —
+  `Device.create()` fetches presets via `API.PRESETS`, but
+  `Device._update_presets()`'s later refetch still hardcodes the literal
+  `"/presets.json"`. Same endpoint, harmless as is; small follow-up to
+  switch that call site onto the constant.
+- **`tree.json` copied into `~/.wled_control/installations/` and in light
+  use** (referenced from `scratch.ipynb`; not exercised heavily yet).
+  **`lamp.json` not yet copied over** — still just drafted. Lamp CFG, for
+  the user to decide: `columns` ends at 84 while `single`/`split` end at
+  83 (possible off-by-one), and `split`'s `n=` values differ from its CFG
+  names, so `set_layout("split")` warns each time. The house config
+  (`h0`/`h1`/`h2`) isn't in `scratch.ipynb`; it would come from the
+  `wled_2.ipynb`-era `HOUSE` dict, with `"enabled": false`. The scratch
+  notebook's `TREE`/`TREE_UNNAMED` cells are still list-form and raise;
+  `print_cfg_with_rebuilt_tags(cfg, list_layout_name=...)` converts them.
+- **Real-hardware check of `layout_drift()`/`changes_since()` and the
+  device-facts store** — run `notebooks/item14_drift_walkthrough_cell.py`.
+  Verified only against the fake client so far. One pre-16 and one 16.x
+  controller check is worth doing (bm and `seglc` paths differ).
+- Rendered API docs never previewed (MkDocs/mkdocstrings). Worth one
+  `mkdocs build --strict` (needs `warn_unknown_params: false`; see
+  `docs/docstring-style.md`).
+- Two runtime strings still reference project docs and should be cleaned
+  in a small code change (docstring passes never edit message text): the
+  `DevicePalettes` unpredicted-palette `RuntimeWarning` in `models.py`
+  (names a journal file; `test_palettes.py` only matches its "wasn't
+  predicted" prefix) and `_diff_pal_cross()`'s `UNRESOLVED` reason in
+  `segment_diff.py` ("roadmap item 8").
+- `PaletteIndexStore.is_stale()` only checks `static_count`, not
+  `bb_top_n` presence — a pre-top-N-fix cache entry could silently skip
+  re-trimming. Not yet hit in practice; not yet fixed.
+- Cross-device content-hash identity for custom palettes (item 8) — still
+  unbuilt; the segment diff's `palette_identity` hook is where it plugs in.
+- `handlePresets()` timing race (item 11) — unconfirmed empirically; no
+  dedicated test coverage yet; playlist *ongoing* drift not addressed.
+- Sporadic `WLEDInvalidResponseError` — same root cause as the ESP8266
+  fix; worth one more fleet-probe confirmation (now easy — the machine
+  running Claude Code can reach the LAN directly).
+- `Installation.curr_layout` is installation-wide (set even by a
+  single-controller `set_layout(name, ctrl_name)`) and is now only used by
+  `sync_save(prepend_layout=...)`; the per-controller truth is
+  `Device.active_layout`/`applied_layout`. Worth deciding whether
+  `sync_save()` should switch over.
+- `set_layout()` still leaves `on`/segment-`bri` from a previous look on
+  a reused id — deliberately not part of the structural fix; it's item
+  14 section C's "do defaults fire on a layout switch" question.
+- `State` model: `error` can appear in state responses and isn't modeled
+  (would trip the unknown-field warning).
+- The three standalone printers (`print_installation_config()`,
+  `print_basic_layouts()`, `print_cfg_with_rebuilt_tags()`) still build
+  their own strings; `Installation.print_cfg()` prints the owned model.
+  Folding them together is later item 14 work.
+- Remove the duplicate `reset_offsets()` in `installation.py` — still
+  present (the later definition wins; a comment now marks it).
+- Confirm/fix the 5 custom palette ids from the 0.16 upgrade — original
+  task still open; `PaletteIndexStore`-backed tooling now more capable.
+- Decide whether `Installation` should ever span tree + house once
+  `h0`/`h1` are reactivated.
+- Re-mark interior boundary landmarks on real hardware — only
+  `bus_start`/`bus_end` present on `t0`/`t1` as of the last check.
+- Add the 19 `sync_save()` tests to the live `tests/` directory — offered,
+  not yet requested.
+- Automated cross-device content replay for preset backfill — explicitly
+  scoped out of `sync_save()` as real-but-separate; this is item 14's
+  section D/E, not forgotten, just tracked at the bigger scope now.
+- Decide the effect-class identifier-sanitizing convention (item 6) and
+  the parameter-sweep interaction model (item 7).
+- Consider hardening `mark_uniform_boundary()`'s segment↔bus assumption,
+  and exposing more of `Bus`'s fields for other uses.
+- Research WLED's UDP sync-groups mechanism (item 10 prereq).
+- Before publishing: see Open-sourcing prep above (LICENSE, CI, README,
+  MkDocs site, grep-sweep re-run).
+- Open questions the `where_tags` DSL (item 13) left deliberately
+  unresolved: quoting (no mechanism in v1; tag names are all plain
+  identifiers today, cheapest future fix is restricting tag-name
+  creation rather than adding grammar), and unknown-tag handling
+  (currently silent-no-match, matching `seg_tags`'s existing convention;
+  a `strict=True` validation mode was considered, not built).
