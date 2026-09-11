@@ -19,6 +19,9 @@ Usage:
 
     # Disabled/unused controls are left out entirely rather than listed with
     # enabled=False -- "c2" not in effects[9]["params"] means Aurora ignores it.
+    # EXCEPT for an undeclared effect (empty fxdata string, e.g. "Solid"):
+    # effects[0]["declared"] is False, and "no params" there means "no
+    # metadata", not "uses nothing" -- see parse_effect_metadata().
 
     # name -> id lookup, built the same way as any other reverse index:
     name_to_id = {e["name"]: fx_id for fx_id, e in effects.items()}
@@ -77,7 +80,20 @@ def parse_effect_metadata(name: str, fx_id: int, meta: str) -> dict:
     controls (sliders, checkboxes, colors, palette) are left out of the
     result rather than included with an enabled=False flag -- if a field
     isn't a key in `params`/`colors`, or "palette" is missing entirely,
-    the effect doesn't use it."""
+    the effect doesn't use it.
+
+    That reading only holds for a *declared* effect. An empty metadata
+    string (no ``@`` section in the firmware's mode data -- Solid and
+    Oscillate on 16.0.1) means "undeclared", and WLED's own UI then shows
+    a default set instead (``index.js``: ``controlDefined =
+    fxdata[idx].length``; speed + intensity, all three colour slots, the
+    palette). ``"declared"`` records which case this is, so consumers
+    (``segment_diff.effect_relevance()``) don't read an undeclared effect
+    as using nothing.
+
+    A numeric palette section (e.g. 0.14.4's Police, ``"0"``) hides the
+    palette control in the UI (``isNaN(paOnOff[0])`` is false), so it's
+    treated as "no palette", not as a label."""
     sections = meta.split(";")
     sections += [""] * (5 - len(sections))  # tolerate trailing sections WLED omits
     params_section, colors_section, palette_section, flags_section, defaults_section = sections[:5]
@@ -108,15 +124,25 @@ def parse_effect_metadata(name: str, fx_id: int, meta: str) -> dict:
             for k, v in [pair.split("=", 1)]
         },
         "raw": meta,
+        "declared": meta != "",
     }
 
     if palette_section == "!":
         result["palette"] = {"label": "Palette"}
-    elif palette_section != "":
+    elif palette_section != "" and not _is_numeric(palette_section):
         result["palette"] = {"label": palette_section}
-    # else: effect doesn't use palettes -- "palette" key left out entirely
+    # else: effect doesn't use palettes (or forces one: a numeric section)
+    # -- "palette" key left out entirely
 
     return result
+
+
+def _is_numeric(s: str) -> bool:
+    try:
+        float(s)
+    except ValueError:
+        return False
+    return True
 
 
 def parse_effects(names: list[str], fx_data: list[str]) -> dict:
@@ -167,6 +193,9 @@ if __name__ == "__main__":
     assert aurora["defaults"] == {"sx": "24", "pal": "50"}
 
     assert effects[0]["name"] == "Solid"
+    assert effects[0]["declared"] is False  # "" = undeclared, not "uses nothing"
+    assert aurora["declared"] is True
+    assert "palette" not in parse_effect_metadata("Police", 0, "!,!;!,!;0;1")
     assert effects[0]["params"] == {}
     assert effects[0]["colors"] == {}
     assert "palette" not in effects[0]  # no palette section -> key left out

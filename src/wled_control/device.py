@@ -25,6 +25,7 @@ saved before WLED 0.16 renumbered custom palettes.
 
 from __future__ import annotations
 
+import dataclasses
 import warnings
 from typing import Optional
 
@@ -35,7 +36,24 @@ from yarl import URL
 
 from wled_control.boundary_finder import DeviceIdentity
 from wled_control.colors import Color
-from wled_control.models import Bus, Segment, State, Palette, DevicePalettes
+from wled_control.models import (
+    Bus,
+    Segment,
+    State,
+    Palette,
+    DevicePalettes,
+    _classify_mutable_palette_ids,
+    _parse_wled_version,
+)
+from wled_control.segment_diff import (
+    STRUCTURAL_2D,
+    STRUCTURAL_DEFAULTS,
+    DiffContext,
+    DiffKind,
+    StateDiff,
+    diff_states,
+    layout_command_fields,
+)
 from wled_control.palette_index import PaletteIndexStore
 from wled_control.parse_effect_metadata import parse_effects
 from wled_control._async import _fetch_sequential
@@ -125,6 +143,11 @@ class Device:
         self._pending_prune_from: Optional[int] = None
         self._pending_prune_maxseg: Optional[int] = None
         self._pre_layout_snapshot: Optional[dict] = None
+        # Name of the layout last staged through stage_layout() (set by
+        # Installation.set_layout(); rolled back on a failed push). None in
+        # a fresh session -- nothing records which layout a device was left
+        # on (roadmap item 14 section B); layout_drift() infers it then.
+        self.active_layout: Optional[str] = None
         self.fxdata = kwargs['_fxdata']
         self._effects_metadata = parse_effects(self.effects, kwargs.get("_fxdata") or [])
         self._set_presets_values(kwargs['_presets'])
@@ -612,6 +635,95 @@ class Device:
         await handler.close()
         return self.state.todict()
 
+    async def fetch_live(self) -> dict:
+        """``GET /json`` without applying anything: returns the raw
+        response (``state``/``info``/``effects``/``palettes``) and leaves
+        ``self.state``/``self.info`` untouched. ``status_update()`` replaces
+        ``self.state`` wholesale, which would silently discard a staged
+        ``set_layout()`` that hasn't been synced yet -- read-only tools
+        (``changes_since()``, ``Installation.layout_drift()``) use this
+        instead. Raises ``WLEDInvalidResponseError`` on a truncated
+        response, same check as ``create()``."""
+        handler = WLED(self.ip)
+        try:
+            base = await handler.request(uri="/json", method="GET")
+        finally:
+            await handler.close()
+        if not _json_response_complete(base):
+            keys = sorted(base.keys()) if isinstance(base, dict) else type(base).__name__
+            raise WLEDInvalidResponseError(
+                f"{self.ip}: /json response is missing expected keys (got {keys}); "
+                "see _json_response_complete()'s docstring."
+            )
+        return base
+
+    def diff_context(self, base: Optional[dict] = None) -> DiffContext:
+        """A ``segment_diff.DiffContext`` for this device. Pass a fresh
+        ``fetch_live()`` response as ``base`` whenever segments from that
+        same response are being compared: per-segment light capabilities
+        on pre-16 firmware come from ``info.leds.seglc``, which is
+        positional over that response's segments. Without ``base``, the
+        cached ``info`` is used and ``lc`` comes only from segments that
+        report it themselves (16+) -- unknown otherwise, which disables
+        capability gating rather than guessing."""
+        if base is None:
+            info = dict(self.info or {})
+            # cached seglc may describe a different segment array than
+            # self.state now holds (after a sync or a staged layout) -- drop it
+            info["leds"] = {k: v for k, v in (info.get("leds") or {}).items() if k != "seglc"}
+            base = {
+                "info": info,
+                "state": {"seg": [s.todict() for s in (self.state.seg or [])]},
+                "palettes": self.palette_names,
+            }
+        info = base.get("info") or {}
+        mutable = _classify_mutable_palette_ids(
+            info.get("cpalcount"), info.get("umpalcount"), _parse_wled_version(info.get("ver"))
+        )
+        return DiffContext.from_json(
+            base,
+            effects=self._effects_metadata,
+            label=self.ctrl_name or self.ip,
+            identity=self.device_identity.key,
+            mutable_palettes=mutable,
+        )
+
+    async def changes_since(self, snapshot=None) -> StateDiff:
+        """What changed on the device since ``snapshot`` -- read-only, a
+        ``LIVE`` state diff (``segment_diff.diff_states()``) of a fresh
+        ``fetch_live()`` against the reference. ``snapshot`` may be a
+        ``snapshot()``/``state_history`` dict or a ``State``; ``None``
+        means this device's local model (``self.state``, i.e. whatever
+        wled_control last pushed or fetched), so the answer is "what
+        changed outside wled_control since then" -- e.g. edits in the WLED
+        app. Effect parameters, colour slots and the palette are only
+        reported when the running effect uses them (``/json/fxdata``), and
+        colours/palette/cct only where the segment's light capabilities
+        make them visible; see ``segment_diff`` for the rules.
+
+        With a ``set_layout()`` staged but not synced, ``self.state``
+        holds the staged geometry, not what's live -- pass an explicit
+        ``snapshot`` in that case."""
+        if snapshot is None:
+            if self._pending_prune_from is not None:
+                raise RuntimeError(
+                    f"{self!r}: a set_layout() is staged but not synced, so the local "
+                    "model isn't live state -- sync() first, or pass snapshot="
+                )
+            reference = self.state
+        else:
+            reference = snapshot
+        base = await self.fetch_live()
+        live = State.from_json(base["state"])
+        ctx = self.diff_context(base)
+        return diff_states(
+            reference,
+            live,
+            DiffKind.LIVE,
+            dataclasses.replace(ctx, label="before"),
+            dataclasses.replace(ctx, label="live"),
+        )
+
     async def fetch_buses(self) -> list[Bus]:
         """Fetch this controller's physical bus/output configuration from
         ``GET /json/cfg`` and cache it on ``self.buses``.
@@ -717,23 +829,16 @@ class Device:
     # device -- deserializeSegment() only touches fields present in the
     # command, and setGeometry() deliberately preserves grp/spc/of across a
     # start/stop change -- so a reused segment id would otherwise carry
-    # over whatever a previous preset or look left on it. Defaults are the
-    # Segment constructor's in WLED's FX.h (identical on 0.14.4, 0.15.0 and
-    # 16.0.1): grouping 1, spacing 0, offset 0, reverse/mirror off,
-    # blendMode 0 ("top", i.e. normal). "bm" is only parsed on 16.0+;
-    # older firmware silently ignores the key, so sending it is harmless.
-    _LAYOUT_STRUCTURAL_DEFAULTS = {
-        "rev": False,
-        "mi": False,
-        "grp": 1,
-        "spc": 0,
-        "of": 0,
-        "bm": 0,
-    }
+    # over whatever a previous preset or look left on it. The values are
+    # WLED's Segment constructor defaults, defined once in segment_diff
+    # (STRUCTURAL_DEFAULTS) so the LAYOUT diff normalizes an entry exactly
+    # the way this sends it. "bm" is only parsed on 16.0+; older firmware
+    # silently ignores the key, so sending it is harmless.
+    _LAYOUT_STRUCTURAL_DEFAULTS = STRUCTURAL_DEFAULTS
     # 2D-only structural fields: sent when a layout entry sets them, never
     # defaulted (WLED only reports them on a matrix, and nothing here has
     # been verified against 2D hardware).
-    _LAYOUT_STRUCTURAL_2D = ("startY", "stopY", "rY", "mY", "tp", "m12")
+    _LAYOUT_STRUCTURAL_2D = STRUCTURAL_2D
 
     @classmethod
     def _ignored_layout_fields(cls, name: str, seg: Segment) -> list[str]:
@@ -796,7 +901,11 @@ class Device:
         return best
 
     def stage_layout(
-        self, entries: list[tuple], maxseg: int, inherit_appearance: bool = True
+        self,
+        entries: list[tuple],
+        maxseg: int,
+        inherit_appearance: bool = True,
+        layout_name: Optional[str] = None,
     ) -> None:
         """Locally stage ``entries`` (one layout's resolved ``(name,
         Segment)`` list, in id order -- or ``(name, Segment, tags)`` if the
@@ -878,6 +987,11 @@ class Device:
         discarded here, since those ids may not exist in the new layout
         -- chain appearance calls AFTER ``set_layout()``, not before.
 
+        ``layout_name`` (passed by ``Installation.set_layout()``) becomes
+        ``active_layout`` -- rolled back with everything else if the push
+        fails. ``Installation.layout_drift()`` uses it to know which
+        layout the live segments should match.
+
         Layout entries are structure only (roadmap item 14 Phase 0). Any
         other field set on an entry's ``Segment`` (``fx``, ``col``,
         ``bri``, ``on``, ...), and a ``Segment.n`` that differs from the
@@ -893,6 +1007,7 @@ class Device:
             "named_seg_index": dict(self.named_seg_index),
             "named_tags": dict(self.named_tags),
             "n_seg": self.n_seg,
+            "active_layout": self.active_layout,
         }
         normalized = [_normalize_named_entry(e) for e in entries]
         ignored = {
@@ -912,14 +1027,7 @@ class Device:
         new_segs = []
         for name, seg, _tags in normalized:
             staged = Segment(id=seg.id)
-            fields = {"start": seg.start, "stop": seg.stop, "n": name}
-            for attr, default in self._LAYOUT_STRUCTURAL_DEFAULTS.items():
-                value = getattr(seg, attr)
-                fields[attr] = default if value is None else value
-            for attr in self._LAYOUT_STRUCTURAL_2D:
-                value = getattr(seg, attr)
-                if value is not None:
-                    fields[attr] = value
+            fields = layout_command_fields(name, seg)
             if inherit_appearance and seg.id not in old_by_id:
                 source = self._appearance_source_for(seg, old_segs)
                 if source is not None:
@@ -937,6 +1045,7 @@ class Device:
         self.n_seg = len(normalized)
         self._pending_prune_from = len(normalized)
         self._pending_prune_maxseg = maxseg
+        self.active_layout = layout_name
 
     async def update(self, record_history: bool = True) -> "Device":
         """Push the currently pending diff to the device.
@@ -984,6 +1093,7 @@ class Device:
                 self.named_seg_index = snap["named_seg_index"]
                 self.named_tags = snap["named_tags"]
                 self.n_seg = snap["n_seg"]
+                self.active_layout = snap["active_layout"]
                 self._pending_prune_from = None
                 self._pending_prune_maxseg = None
                 self._pre_layout_snapshot = None

@@ -7,6 +7,7 @@ from wled import WLEDConnectionError
 from wled_control.boundary_finder import BoundaryIndexStore
 from wled_control.installation import Installation
 from wled_control.models import Segment
+from wled_control.segment_diff import Verdict
 from wled_control.tag_query import TagQuerySyntaxError
 from conftest import (
     _assert_black_between_each_light,
@@ -2105,3 +2106,157 @@ async def test_set_layout_chained_seg_overrides_structural_default(fake_wled, tm
     await install.set_layout("tree_lower").seg(seg_kwd="tree_lower", of=12).sync()
 
     assert device.state._seg_map[0].of == 12
+
+
+# --- roadmap item 14: layout_drift() (structured segment diff, first consumer) ---
+
+DRIFT_CFG = {
+    "c0": {
+        "ip": "10.0.1.10",
+        "named_segments": {
+            "halves": [
+                ("left", Segment(id=0, start=0, stop=50)),
+                ("right", Segment(id=1, start=50, stop=100, rev=True)),
+            ],
+            "whole": [("all", Segment(id=0, start=0, stop=100))],
+        },
+    },
+    "c1": {
+        "ip": "10.0.1.11",
+        "named_segments": {"whole": [("c1_all", Segment(id=0, start=0, stop=260))]},
+    },
+}
+
+
+async def test_layout_drift_matches_right_after_set_layout(fake_wled):
+    install = await Installation.create(DRIFT_CFG)
+    await install.set_layout("halves", "c0").set_layout("whole", "c1").sync()
+
+    reports = await install.layout_drift()
+
+    assert reports["c0"].layout_name == "halves" and reports["c0"].source == "active"
+    assert reports["c0"].matches, reports["c0"].summary()
+    assert reports["c1"].matches, reports["c1"].summary()
+    assert install.c0.active_layout == "halves" and install.c1.active_layout == "whole"
+
+
+async def test_layout_drift_reports_device_side_edits(fake_wled):
+    install = await Installation.create(DRIFT_CFG)
+    await install.set_layout("halves", "c0").sync()
+    live = fake_wled._blobs["10.0.1.10"]["state"]["seg"]
+    live[1]["rev"] = False          # someone flipped it in the WLED app
+    live[0]["n"] = "porch"          # ...and renamed a segment
+    live[1]["fx"] = 2               # appearance is never part of a layout
+
+    report = (await install.layout_drift("c0"))["c0"]
+
+    assert not report.matches
+    assert report.segments["right"]["rev"].verdict is Verdict.DRIFT
+    assert report.segments["left"]["n"].b == "porch"
+    assert "fx" not in report.segments["right"]
+    assert {(n, r.field) for n, r in report.drift} == {("left", "n"), ("right", "rev")}
+    assert "DRIFT" in report.summary() and "CFG name wins" in report.summary()
+
+
+async def test_layout_drift_infers_layout_in_a_fresh_session(fake_wled):
+    first = await Installation.create(DRIFT_CFG)
+    await first.set_layout("halves", "c0").sync()
+
+    fresh = await Installation.create(DRIFT_CFG)  # new session: nothing applied
+    assert fresh.c0.active_layout is None
+    report = (await fresh.layout_drift("c0"))["c0"]
+
+    assert report.source == "inferred" and report.layout_name == "halves"
+    assert report.matches
+    assert [c[0] for c in report.candidates] == ["halves", "whole"]
+    assert report.candidates[0][1] == 0  # no geometry mismatches
+
+
+async def test_layout_drift_unmatched_and_extra_segments(fake_wled):
+    install = await Installation.create(DRIFT_CFG)  # live: fake default 2 x 130px
+    report = (await install.layout_drift("c0"))["c0"]
+    assert report.source == "unmatched" and report.layout_name is None
+    assert not report.matches and report.candidates
+
+    explicit = (await install.layout_drift("c0", "whole"))["c0"]
+    assert explicit.source == "explicit"
+    assert explicit.segments["all"]["stop"].verdict is Verdict.DRIFT
+    assert [s.id for s in explicit.extra] == [1]
+    assert "set_layout() would delete" in explicit.summary()
+
+
+async def test_layout_drift_is_read_only_and_keeps_a_staged_layout(fake_wled):
+    install = await Installation.create(DRIFT_CFG)
+    await install.set_layout("halves", "c0").sync()
+    device = install.c0
+    install.set_layout("whole", "c0")  # staged, not synced
+    staged = [s.todict() for s in device.state.seg]
+    posts_before = len(device.post_history)
+
+    report = (await install.layout_drift("c0"))["c0"]
+
+    assert report.layout_name == "halves" and report.source == "active"  # what's live
+    assert report.matches
+    assert any("staged but not synced" in n for n in report.notes)
+    assert [s.todict() for s in device.state.seg] == staged  # local model untouched
+    assert len(device.post_history) == posts_before  # nothing pushed
+    await install.sync()
+    assert device.active_layout == "whole"
+
+
+async def test_layout_drift_unreachable_controller_gets_error_report(fake_wled):
+    from wled import WLEDConnectionError
+
+    install = await Installation.create(DRIFT_CFG)
+    fake_wled._blobs["10.0.1.11"]["_fail_with"] = {"/json": WLEDConnectionError("gone")}
+
+    reports = await install.layout_drift()
+
+    assert isinstance(reports["c1"].error, WLEDConnectionError)
+    assert "could not fetch" in reports["c1"].summary()
+    assert reports["c0"].error is None
+
+
+async def test_layout_drift_argument_validation(fake_wled):
+    install = await Installation.create(DRIFT_CFG)
+    with pytest.raises(KeyError):
+        await install.layout_drift("nope")
+    with pytest.raises(ValueError):
+        await install.layout_drift("c1", "halves")
+    # without ctrl_name, a controller lacking that layout just says so
+    reports = await install.layout_drift(layout_name="halves")
+    assert reports["c1"].layout_name is None and "no layout named" in reports["c1"].notes[0]
+
+
+async def test_layout_drift_ambiguous_inference_is_noted(fake_wled):
+    cfg = {"c0": {"ip": "10.0.1.12", "named_segments": {
+        "a": [("x", Segment(id=0, start=0, stop=260))],
+        "b": [("x", Segment(id=0, start=0, stop=260))],
+    }}}
+    install = await Installation.create(cfg)
+    await install.set_layout("a").sync()
+    fresh = await Installation.create(cfg)
+    report = (await fresh.layout_drift())["c0"]
+    assert report.source == "inferred"
+    assert any("ambiguous" in n for n in report.notes)
+
+
+async def test_active_layout_rolls_back_on_failed_push(fake_wled):
+    install = await Installation.create(DRIFT_CFG)
+    await install.set_layout("halves", "c0").sync()
+    install.set_layout("whole", "c0")
+    assert install.c0.active_layout == "whole"  # staged optimistically
+    fake_wled._blobs["10.0.1.10"]["_fail_with"] = {"/json/state": RuntimeError("boom")}
+    with pytest.raises(RuntimeError):
+        await install.sync()
+    assert install.c0.active_layout == "halves"
+
+
+async def test_print_layout_drift_prints_every_summary(fake_wled, capsys):
+    install = await Installation.create(DRIFT_CFG)
+    await install.set_layout("halves", "c0").sync()
+    capsys.readouterr()
+    reports = await install.print_layout_drift()
+    out = capsys.readouterr().out
+    assert "c0: layout 'halves' (active) -- matches" in out
+    assert set(reports) == {"c0", "c1"}

@@ -25,6 +25,17 @@ from .colors import CTemp, CVal, Color, Colors, LEDUtils, ColorUtils, PaletteCol
 from .device import Device
 from .installation import Installation
 from .models import Segment, State, Palette, StateDefinedPalette, DevicePalettes
+from .segment_diff import (
+    DiffContext,
+    DiffKind,
+    FieldDiff,
+    LayoutDriftReport,
+    SegmentDiff,
+    StateDiff,
+    Verdict,
+    diff_segments,
+    diff_states,
+)
 
 __all__ = [
     "gather_await",
@@ -46,6 +57,15 @@ __all__ = [
     "StateDefinedPalette",
     "DevicePalettes",
     "ColorConstants",
+    "DiffContext",
+    "DiffKind",
+    "FieldDiff",
+    "LayoutDriftReport",
+    "SegmentDiff",
+    "StateDiff",
+    "Verdict",
+    "diff_segments",
+    "diff_states",
 ]
 
 __version__ = "0.1.2"

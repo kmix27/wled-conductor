@@ -3,6 +3,7 @@ import pytest
 from wled_control.colors import Color, Colors
 from wled_control.device import Device, _json_response_complete
 from wled_control.models import DevicePalettes, Segment
+from wled_control.segment_diff import Verdict
 
 from conftest import make_json_blob
 
@@ -742,3 +743,80 @@ async def test_stage_layout_clean_entries_do_not_warn(fake_wled):
         )
 
     assert _layout_warnings(record) == []
+
+
+# --- roadmap item 14: fetch_live() / diff_context() / changes_since() ---
+
+
+async def test_fetch_live_returns_json_without_touching_local_state(fake_wled):
+    d = await make_device(fake_wled, ip="10.0.2.1")
+    fake_wled._blobs["10.0.2.1"]["state"]["seg"][0]["fx"] = 2
+    before = d.state.todict()
+    base = await d.fetch_live()
+    assert base["state"]["seg"][0]["fx"] == 2
+    assert d.state.todict() == before
+
+
+async def test_fetch_live_raises_on_truncated_response(fake_wled):
+    from wled import WLEDInvalidResponseError
+
+    d = await make_device(fake_wled, ip="10.0.2.2")
+    fake_wled._blobs["10.0.2.2"]["_json_override"] = {"state": {}}
+    with pytest.raises(WLEDInvalidResponseError):
+        await d.fetch_live()
+
+
+async def test_diff_context_reads_version_palettes_and_seglc_from_one_response(fake_wled):
+    ip = "10.0.2.3"
+    fake_wled._blobs[ip] = make_json_blob(ip)
+    blob = fake_wled._blobs[ip]
+    blob["info"].update({"ver": "0.14.4", "arch": "esp32", "cpalcount": 1})
+    blob["info"]["leds"]["seglc"] = [1, 7]
+    d = await Device.create(ip)
+    ctx = d.diff_context(await d.fetch_live())
+    assert ctx.version == (0, 14, 4) and ctx.name_max_len == 64
+    assert ctx.seg_lc == {0: 1, 1: 7}
+    assert ctx.mutable_palettes == {255: "custom"}  # pre-16: customs count down from 255
+    assert ctx.effects[0]["name"] == "Solid"
+    assert d.diff_context().seg_lc == {}  # cached info's seglc isn't trusted
+
+
+async def test_changes_since_reports_edits_made_outside_wled_control(fake_wled):
+    d = await make_device(fake_wled, ip="10.0.2.4")
+    seg0 = fake_wled._blobs["10.0.2.4"]["state"]["seg"][0]
+    seg0["fx"] = 2          # Breathe: uses sx/ix, slots 0-1, palette
+    seg0["pal"] = 4
+    seg0["rev"] = True
+    fake_wled._blobs["10.0.2.4"]["state"]["bri"] = 10
+
+    changes = await d.changes_since()
+
+    assert changes.segments[0]["fx"].verdict is Verdict.DRIFT
+    assert changes.segments[0]["pal"].verdict is Verdict.INFO  # changed along with the effect
+    assert changes.segments[0]["rev"].verdict is Verdict.DRIFT
+    assert [r.field for r in changes.state] == ["bri"]
+    assert changes.segments[1].equal
+    assert "before -> live" in changes.summary()
+
+
+async def test_changes_since_gates_parameters_by_the_running_effect(fake_wled):
+    d = await make_device(fake_wled, ip="10.0.2.5")
+    d.state.seg[0].fx = 1  # Blink (sx/ix only) is what wled_control last saw
+    fake_wled._blobs["10.0.2.5"]["state"]["seg"][0].update({"fx": 1, "sx": 5, "c1": 99})
+    changes = await d.changes_since()
+    seg = changes.segments[0]
+    assert seg["sx"].verdict is Verdict.DRIFT
+    assert seg["c1"].verdict is Verdict.IGNORE
+
+
+async def test_changes_since_snapshot_and_staged_guard(fake_wled):
+    d = await make_device(fake_wled, ip="10.0.2.6")
+    snap = d.snapshot()
+    fake_wled._blobs["10.0.2.6"]["state"]["seg"][1]["on"] = False
+    changes = await d.changes_since(snap)
+    assert changes.segments[1]["on"].verdict is Verdict.INFO
+
+    d.stage_layout([("a", Segment(id=0, start=0, stop=10))], maxseg=d.maxseg)
+    with pytest.raises(RuntimeError, match="staged but not synced"):
+        await d.changes_since()
+    assert (await d.changes_since(snap)).removed == ()  # explicit snapshot still works

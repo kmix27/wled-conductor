@@ -84,7 +84,13 @@ from wled_control.boundary_finder import BoundaryIndexStore, BusIdentity, Device
 from wled_control.preset_sync import SyncedPresetStore
 from wled_control.colors import Color, Colors
 from wled_control.device import Device, _normalize_named_entry
-from wled_control.models import Segment
+from wled_control.models import Segment, State
+from wled_control.segment_diff import (
+    Category,
+    LayoutDriftReport,
+    compare_layout,
+    geometry_mismatches,
+)
 from wled_control.tag_query import parse_tag_query
 
 
@@ -1293,6 +1299,12 @@ class Installation:
         ``inherit_appearance=False`` to skip seeding and leave new ids on
         WLED's own built-in default instead.
 
+        Each staged controller records ``layout_name`` as its
+        ``Device.active_layout`` (rolled back with the rest on a failed
+        push) -- what ``layout_drift()`` compares its live segments
+        against. (``self.curr_layout`` is still set too, installation-wide,
+        for ``sync_save(prepend_layout=...)``.)
+
         ``named_seg_index``/``self.seg_idx`` are updated to the new
         layout's names immediately, before this returns -- not deferred
         to ``sync()`` -- so a ``seg_kwd`` call chained right after
@@ -1357,10 +1369,131 @@ class Installation:
                     f"{len(segments)} segments, but this controller's "
                     f"maxseg is {maxseg}."
                 )
-            device.stage_layout(segments, maxseg, inherit_appearance=inherit_appearance)
+            device.stage_layout(
+                segments, maxseg, inherit_appearance=inherit_appearance, layout_name=layout_name
+            )
         self._rebuild_seg_idx()
         self.curr_layout = layout_name
         return self
+
+    async def layout_drift(
+        self, ctrl_name: Optional[str] = None, layout_name: Optional[str] = None
+    ) -> dict[str, LayoutDriftReport]:
+        """Does each controller's live segment array still match its
+        layout? Read-only: one ``GET /json`` per controller (concurrently,
+        via ``Device.fetch_live()``), nothing pushed, and the local model
+        -- including a staged-but-unsynced ``set_layout()`` -- untouched.
+        Returns ``{ctrl_name: LayoutDriftReport}``; ``print_layout_drift()``
+        prints them.
+
+        Which layout each controller is compared against:
+        ``layout_name`` if given (``"explicit"``), else the layout last
+        applied through ``set_layout()`` this session
+        (``Device.active_layout``, ``"active"``), else -- e.g. in a fresh
+        session, since nothing records which layout a device was left on
+        yet (roadmap item 14 section B) -- every registered layout is
+        diffed and the one whose geometry matches with the fewest other
+        differences is picked (``"inferred"``; ``"unmatched"`` if none
+        matches, with the ranked candidates).
+
+        Each layout entry is paired with the live segment at its id and
+        compared with a structure-only ``LAYOUT`` diff (``segment_diff``):
+        geometry, ``rev``/``mi``/``grp``/``spc``/``of``/``bm`` (+ 2D), each
+        normalized exactly as ``set_layout()`` would send it, and the name
+        -- a device-side rename or a cleared name is drift, and the next
+        ``set_layout()`` rewrites it (the CFG name wins). Appearance is
+        never part of a layout. Live segments beyond the layout's ids are
+        reported as ``extra`` (a ``set_layout()`` would delete them).
+
+        ``ctrl_name`` restricts the report to one controller. A controller
+        that can't be reached gets a report with ``error`` set rather than
+        failing the whole call.
+        """
+        if ctrl_name is not None and ctrl_name not in self._ctrl:
+            raise KeyError(
+                f"{ctrl_name!r} is not a controller in this Installation "
+                f"(have: {list(self._ctrl)})."
+            )
+        if ctrl_name is not None and layout_name is not None and layout_name not in self.layouts.get(ctrl_name, {}):
+            raise ValueError(
+                f"{ctrl_name!r} has no layout named {layout_name!r} registered "
+                f"(available: {list(self.layouts.get(ctrl_name, {}))})."
+            )
+        targets = [ctrl_name] if ctrl_name is not None else list(self._ctrl)
+        results = await asyncio.gather(
+            *(self._ctrl[n].fetch_live() for n in targets), return_exceptions=True
+        )
+        reports: dict[str, LayoutDriftReport] = {}
+        for name, result in zip(targets, results):
+            if isinstance(result, (WLEDConnectionError, WLEDInvalidResponseError)):
+                reports[name] = LayoutDriftReport(name, None, "error", error=result)
+            elif isinstance(result, BaseException):
+                raise result
+            else:
+                reports[name] = self._layout_drift_one(name, result, layout_name)
+        return reports
+
+    def _layout_drift_one(
+        self, ctrl_name: str, base: dict, layout_name: Optional[str]
+    ) -> LayoutDriftReport:
+        device = self._ctrl[ctrl_name]
+        layouts = self.layouts.get(ctrl_name, {})
+        live = State.from_json(base["state"]).seg or []
+        ctx = device.diff_context(base)
+        notes: list[str] = []
+        pending = device._pending_prune_from is not None
+        if pending:
+            active = (device._pre_layout_snapshot or {}).get("active_layout")
+            notes.append(
+                f"set_layout({device.active_layout!r}) is staged but not synced; "
+                "compared against what's live now"
+            )
+        else:
+            active = device.active_layout
+        if not layouts:
+            return LayoutDriftReport(ctrl_name, None, "none", notes=notes)
+        if layout_name is not None:
+            if layout_name not in layouts:
+                notes.append(f"no layout named {layout_name!r} registered on this controller")
+                return LayoutDriftReport(ctrl_name, None, "none", notes=notes)
+            chosen, source, candidates = layout_name, "explicit", []
+        elif active is not None and active in layouts:
+            chosen, source, candidates = active, "active", []
+        else:
+            candidates = []
+            for lname, entries in layouts.items():
+                diffs, missing, extra = compare_layout(entries, live, ctx)
+                geo = geometry_mismatches(diffs, missing, extra)
+                other = sum(
+                    1
+                    for d in diffs.values()
+                    for r in d.significant
+                    if r.category is not Category.GEOMETRY
+                )
+                candidates.append((lname, geo, other))
+            candidates.sort(key=lambda c: (c[1], c[2]))
+            if candidates[0][1] != 0:
+                return LayoutDriftReport(
+                    ctrl_name, None, "unmatched", candidates=candidates, notes=notes
+                )
+            chosen, source = candidates[0][0], "inferred"
+            notes.append("no layout applied this session; inferred from live geometry")
+            ties = [c[0] for c in candidates if c[1] == 0 and c[2] == candidates[0][2]]
+            if len(ties) > 1:
+                notes.append(f"ambiguous: {ties} match equally well; pass layout_name= to choose")
+        diffs, missing, extra = compare_layout(layouts[chosen], live, ctx)
+        return LayoutDriftReport(
+            ctrl_name, chosen, source, diffs, missing, extra, candidates, notes
+        )
+
+    async def print_layout_drift(
+        self, ctrl_name: Optional[str] = None, layout_name: Optional[str] = None
+    ) -> dict[str, LayoutDriftReport]:
+        """``layout_drift()``, printed (one summary per controller).
+        Returns the reports."""
+        reports = await self.layout_drift(ctrl_name, layout_name)
+        print("\n".join(r.summary() for r in reports.values()))
+        return reports
 
     async def ruler_sweep(
         self,

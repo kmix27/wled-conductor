@@ -277,11 +277,6 @@ class Segment:
         self._updated.add("id")
         return self
     
-    def _attr_equality(self,attr:str, other: Segment) -> bool:
-        if getattr(self, attr, None) is None:
-            return getattr(other, attr, None) is None
-        return getattr(self, attr, None) == getattr(other, attr, None)
-    
     @property
     def is_padding(self) -> bool:
         """True if this is a WLED-emitted padding/placeholder slot rather
