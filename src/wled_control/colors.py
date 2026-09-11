@@ -112,7 +112,7 @@ class CVal:
                     f"RGB float components must be between 0.0 and 1.0. got {value}"
                 )
             self.normalized_value = self.nv = value
-            self.value = self.v = round(value * 255)
+            self.value = self.v = round(value * CC.MAX_INT_VALUE)
         elif isinstance(value, int):
             if not (
                 CC.MIN_INT_VALUE <= value <= CC.MAX_INT_VALUE
@@ -121,12 +121,12 @@ class CVal:
                     f"RGB int components must be between 0 and 255. Got {value}"
                 )
             self.value = self.v = value
-            self.normalized_value = self.nv = value / 255
+            self.normalized_value = self.nv = value / CC.MAX_INT_VALUE
         else:
             raise TypeError(
                 f"Unable to convert type {type(value)} to CVal, pass int | float"
             )
-        self.linearized_value = self.lv = self.nv**2.2
+        self.linearized_value = self.lv = self.nv**CC.GAMMA_EXPONENT
         self.channel = channel
         self.is_rgbw = is_rgbw
         self.lcv = self.value * (
@@ -212,7 +212,7 @@ class Color:
     def hue_degrees(self) -> int:
         """Hue in degrees (0-360), from HLS; ignores the white channel."""
         # ToDo - handle rgbw
-        return round(self._hls[0] * 360)
+        return round(self._hls[0] * CC.HUE_DEGREE_SCALAR)
 
     @property
     def lightness_percent(self) -> int:
@@ -307,7 +307,7 @@ class PaletteColor(Color):
                 values, as accepted by `Color`.
         """
         self.position = self.pos = args[0]
-        self.normalized_position = self.npos = args[0] / 255
+        self.normalized_position = self.npos = args[0] / CC.MAX_INT_VALUE
         super().__init__(*args[1:])
 
 

@@ -31,6 +31,12 @@ class ColorConstants:
     RGB_HEADROOM = 0.85
     """Headroom scaling factor to prevent overdriving RGB channels when blending with white."""
 
+    GAMMA_EXPONENT = 2.2
+    """The standard power exponent used for gamma decoding to linearize sRGB signal inputs."""
+
+    HUE_DEGREE_SCALAR = 360
+    """Scale factor for converting colorsys.rgb_to_hls hue to degrees"""
+
     # --- D65 White Point Reference Coordinates ---
     class D65:
         """CIE standard D65 illuminant coordinates under the 2-degree standard observer."""
