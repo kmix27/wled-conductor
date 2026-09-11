@@ -371,5 +371,21 @@ def fake_wled(monkeypatch, tmp_path):
         "wled_control.palette_index.DEFAULT_STORE_PATH",
         tmp_path / ".wled_control" / "palette_index.json",
     )
+    # Same for the device-facts store (roadmap item 14 section B): every
+    # successful set_layout() push writes ~/.wled_control/device_state.json
+    # and every Device.create() reads it to seed active_layout, so without
+    # this redirect tests would write the real file and seed from it. The
+    # path is per-test, so separate Installation.create() calls within ONE
+    # test share it -- a "fresh session" there sees the earlier push, like
+    # a real kernel restart; pass device_state_path= for "nothing recorded".
+    monkeypatch.setattr(
+        "wled_control.device_state.DEFAULT_STORE_PATH",
+        tmp_path / ".wled_control" / "device_state.json",
+    )
+    # ...and the installation config files (item 14 section B): load()/
+    # save_cfg()/persist=True default to ~/.wled_control/installations/.
+    monkeypatch.setattr(
+        "wled_control.config.DEFAULT_DIR", tmp_path / ".wled_control" / "installations"
+    )
     yield FakeWLEDClient
     FakeWLEDClient.reset()

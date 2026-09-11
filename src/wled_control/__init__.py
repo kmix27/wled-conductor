@@ -21,8 +21,10 @@ right controller + segment automatically.
 
 from ._async import gather_await
 from .boundary_finder import BoundaryIndexStore, DeviceIdentity
+from .config import ConfigChangedOnDisk, ConfigError, ControllerConfig, InstallationConfig, LayoutEntry
 from .colors import CTemp, CVal, Color, Colors, LEDUtils, ColorUtils, PaletteColor, ColorComponent, ColorConstants
 from .device import Device
+from .device_state import AppliedLayout, DeviceStateStore
 from .installation import Installation
 from .models import Segment, State, Palette, StateDefinedPalette, DevicePalettes
 from .segment_diff import (
@@ -47,7 +49,14 @@ __all__ = [
     "Colors",
     "LEDUtils",
     "Device",
+    "AppliedLayout",
+    "DeviceStateStore",
     "Installation",
+    "InstallationConfig",
+    "ControllerConfig",
+    "LayoutEntry",
+    "ConfigError",
+    "ConfigChangedOnDisk",
     "Segment",
     "State",
     "ColorUtils",

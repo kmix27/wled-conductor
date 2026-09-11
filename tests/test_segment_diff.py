@@ -363,3 +363,50 @@ def test_dormant_beats_not_reported_and_unresolvable():
     # but a used field that one side didn't report is INFO, not drift
     d2 = diff_segments(live_seg(fx=1, sx=None), live_seg(fx=1, sx=40), LIVE, ctx())
     assert d2["sx"].verdict is Verdict.INFO and "not reported" in d2["sx"].reason
+
+
+# --- item 14 section B: INFO rows don't count; applied vs CFG --------------------
+
+
+def test_info_rows_are_shown_but_do_not_make_segments_unequal():
+    from wled_control.segment_diff import DiffKind, Verdict, diff_segments
+
+    a = Segment(id=0, start=0, stop=10, on=True)
+    b = Segment(id=0, start=0, stop=10, on=False)  # transient: INFO in LIVE
+    d = diff_segments(a, b, DiffKind.LIVE)
+    assert [r.verdict for r in d.records] == [Verdict.INFO]
+    assert d.significant and not d.counted
+    assert d.equal
+
+
+def test_info_only_state_differences_are_equal():
+    from wled_control.segment_diff import DiffKind, diff_states
+
+    a = State(on=True, nl={"on": False}, seg=[Segment(id=0, start=0, stop=10)])
+    b = State(on=True, nl={"on": True}, seg=[Segment(id=0, start=0, stop=10)])
+    d = diff_states(a, b, DiffKind.LIVE)
+    assert d.state and d.equal
+    assert "state.nl" in d.summary()
+
+
+def test_layout_entries_changes_pairs_by_id():
+    from wled_control.segment_diff import Verdict, layout_command_fields, layout_entries_changes
+
+    applied = [
+        {"id": 0, **layout_command_fields("a", Segment(id=0, start=0, stop=10))},
+        {"id": 1, **layout_command_fields("b", Segment(id=1, start=10, stop=20))},
+        {"id": 2, **layout_command_fields("c", Segment(id=2, start=20, stop=30))},
+    ]
+    cfg = [
+        ("a", Segment(id=0, start=0, stop=10)),                 # unchanged
+        ("b2", Segment(id=1, start=10, stop=25, of=3)),         # renamed + stop + of
+        ("d", Segment(id=3, start=30, stop=40, startY=0), {"t"}),  # new id (tags ignored)
+    ]
+    changes, added, removed = layout_entries_changes(applied, cfg)
+    assert list(changes) == ["b2"]
+    assert [(r.field, r.a, r.b) for r in changes["b2"]] == [("stop", 20, 25), ("of", 0, 3), ("n", "b", "b2")]
+    assert all(r.verdict is Verdict.DRIFT for r in changes["b2"])
+    assert (added, removed) == (["d"], ["c"])
+    # a 2D field only one side authors counts as a change too
+    changes, _, _ = layout_entries_changes(applied[:1], [("a", Segment(id=0, start=0, stop=10, startY=2))])
+    assert [(r.field, r.a, r.b) for r in changes["a"]] == [("startY", None, 2)]

@@ -55,6 +55,7 @@ from wled_control.segment_diff import (
     layout_command_fields,
 )
 from wled_control.palette_index import PaletteIndexStore
+from wled_control.device_state import AppliedLayout, DeviceStateStore
 from wled_control.parse_effect_metadata import parse_effects
 from wled_control._async import _fetch_sequential
 
@@ -144,10 +145,22 @@ class Device:
         self._pending_prune_maxseg: Optional[int] = None
         self._pre_layout_snapshot: Optional[dict] = None
         # Name of the layout last staged through stage_layout() (set by
-        # Installation.set_layout(); rolled back on a failed push). None in
-        # a fresh session -- nothing records which layout a device was left
-        # on (roadmap item 14 section B); layout_drift() infers it then.
+        # Installation.set_layout(); rolled back on a failed push), or
+        # seeded at create() from the device-facts store (roadmap item 14
+        # section B). active_layout_source says which: "set_layout" /
+        # "stored" / None (nothing known -- layout_drift() infers then).
         self.active_layout: Optional[str] = None
+        self.active_layout_source: Optional[str] = None
+        # What was last *confirmed* pushed by a layout switch: set only
+        # after a successful update() that applied a staged layout, or
+        # seeded from the store at create(). Unlike active_layout it never
+        # describes a staged-but-unsynced layout. See device_state.py.
+        self.applied_layout: Optional[AppliedLayout] = None
+        self._device_state_store: Optional[DeviceStateStore] = kwargs.get("device_state_store")
+        # (layout_name, [pushed entries]) for the layout staged by
+        # stage_layout() -- turned into applied_layout by update() once
+        # the push succeeds.
+        self._staged_layout_record: Optional[tuple[Optional[str], list[dict]]] = None
         self.fxdata = kwargs['_fxdata']
         self._effects_metadata = parse_effects(self.effects, kwargs.get("_fxdata") or [])
         self._set_presets_values(kwargs['_presets'])
@@ -247,12 +260,15 @@ class Device:
                 "right after serving other requests; see "
                 "_json_response_complete()'s docstring."
             )
+        store = kwargs.get("device_state_store")
         self = cls(
             ip=ip,
             _base=async_base,
             _fxdata=async_fxdata,
             _presets=async_presets,
+            device_state_store=store if store is not None else DeviceStateStore(),
         )
+        self._seed_applied_layout()
         # Palette data is now built unconditionally as part of create(),
         # not opt-in the way the old build_palettes() was -- confirmed
         # with the user 2026-08-25. update_palettes() (see its
@@ -266,6 +282,53 @@ class Device:
         # this to stay off the real filesystem -- see conftest.py).
         await self.update_palettes(store=kwargs.get("palette_index_store"))
         return self
+
+    def _seed_applied_layout(self) -> None:
+        """Seed ``applied_layout``/``active_layout`` from the device-facts
+        store (source ``"stored"``) -- what the last successful
+        ``set_layout()`` push recorded for this controller, in any
+        session. Report-only by design: nothing is pushed, and a stored
+        layout that no longer matches the CFG is left for
+        ``Installation.layout_drift()`` to report. An unreadable store
+        (corrupt JSON, a newer schema) warns and seeds nothing rather than
+        failing ``create()`` over a tool-owned cache file."""
+        store = self._device_state_store
+        if store is None:
+            return
+        try:
+            applied = store.applied(self.device_identity)
+        except (OSError, ValueError) as e:
+            warnings.warn(
+                f"{self!r}: couldn't read the device-facts store {store.path} "
+                f"({type(e).__name__}: {e}); the applied layout is unknown this session.",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+            return
+        if applied is not None:
+            self.applied_layout = applied
+            self.active_layout = applied.layout
+            self.active_layout_source = "stored"
+
+    def _record_applied_layout(self, layout_name: Optional[str], entries: list[dict]) -> None:
+        """After a successful push that applied a staged layout: remember
+        it as ``applied_layout`` and write it to the device-facts store.
+        The push already happened, so a store failure only warns."""
+        applied = AppliedLayout.new(layout_name, entries)
+        self.applied_layout = applied
+        store = self._device_state_store
+        if store is None:
+            return
+        try:
+            store.record_applied(self.device_identity, applied)
+        except (OSError, ValueError) as e:
+            warnings.warn(
+                f"{self!r}: layout {layout_name!r} was applied, but recording it in "
+                f"{store.path} failed ({type(e).__name__}: {e}) -- a fresh session "
+                "won't know it was applied.",
+                RuntimeWarning,
+                stacklevel=3,
+            )
 
     def _update_state_history(self):
         if self._pre_layout_snapshot is not None:
@@ -988,9 +1051,12 @@ class Device:
         -- chain appearance calls AFTER ``set_layout()``, not before.
 
         ``layout_name`` (passed by ``Installation.set_layout()``) becomes
-        ``active_layout`` -- rolled back with everything else if the push
-        fails. ``Installation.layout_drift()`` uses it to know which
-        layout the live segments should match.
+        ``active_layout`` (``active_layout_source="set_layout"``) --
+        rolled back with everything else if the push fails. The entries'
+        ``layout_command_fields()`` are kept too: once ``update()``'s push
+        succeeds they become ``applied_layout`` and are written to the
+        device-facts store (``device_state.py``), which is what
+        ``Installation.layout_drift()`` compares live segments against.
 
         Layout entries are structure only (roadmap item 14 Phase 0). Any
         other field set on an entry's ``Segment`` (``fx``, ``col``,
@@ -1008,6 +1074,7 @@ class Device:
             "named_tags": dict(self.named_tags),
             "n_seg": self.n_seg,
             "active_layout": self.active_layout,
+            "active_layout_source": self.active_layout_source,
         }
         normalized = [_normalize_named_entry(e) for e in entries]
         ignored = {
@@ -1025,9 +1092,11 @@ class Device:
                 stacklevel=3,
             )
         new_segs = []
+        pushed_entries = []
         for name, seg, _tags in normalized:
             staged = Segment(id=seg.id)
             fields = layout_command_fields(name, seg)
+            pushed_entries.append({"id": seg.id, **fields})
             if inherit_appearance and seg.id not in old_by_id:
                 source = self._appearance_source_for(seg, old_segs)
                 if source is not None:
@@ -1046,6 +1115,8 @@ class Device:
         self._pending_prune_from = len(normalized)
         self._pending_prune_maxseg = maxseg
         self.active_layout = layout_name
+        self.active_layout_source = "set_layout"
+        self._staged_layout_record = (layout_name, pushed_entries)
 
     async def update(self, record_history: bool = True) -> "Device":
         """Push the currently pending diff to the device.
@@ -1067,6 +1138,11 @@ class Device:
         back to exactly what it was immediately before that
         ``stage_layout()`` call, so a failed switch never leaves the
         local model claiming a layout that was never actually applied.
+
+        Only after a push that applied a staged layout succeeds is it
+        recorded: ``applied_layout`` is set and the pushed structure is
+        written to the device-facts store (``device_state.json``) --
+        never on a failed push, and a store write failure only warns.
         """
         command = self.state.tocommand()
         if self._pending_prune_from is not None:
@@ -1076,6 +1152,7 @@ class Device:
             ]
             if prune_cmds:
                 command["seg"] = command.get("seg", []) + prune_cmds
+        pushed_layout = self._staged_layout_record if self._pending_prune_from is not None else None
         has_deferred_apply = any(k in ("ps", "pl") for k in command)
         has_preset_updates = "psave" in command
         if record_history:
@@ -1094,6 +1171,8 @@ class Device:
                 self.named_tags = snap["named_tags"]
                 self.n_seg = snap["n_seg"]
                 self.active_layout = snap["active_layout"]
+                self.active_layout_source = snap["active_layout_source"]
+                self._staged_layout_record = None
                 self._pending_prune_from = None
                 self._pending_prune_maxseg = None
                 self._pre_layout_snapshot = None
@@ -1101,6 +1180,9 @@ class Device:
         self._pending_prune_from = None
         self._pending_prune_maxseg = None
         self._pre_layout_snapshot = None
+        self._staged_layout_record = None
+        if pushed_layout is not None:
+            self._record_applied_layout(*pushed_layout)
         if has_deferred_apply:
             # WLED applies ps/pl asynchronously -- the response we just got
             # reflects state from *before* the preset/playlist actually

@@ -73,22 +73,40 @@ await install.save(90)  # save current state as WLED preset 90
 | `colors.py` | `Color`, `Colors`, `CVal`, `RGB`, `CTemp`, and `LEDUtils` (the `tinted_white` candle-flicker generator and `even_segs`, a segment-boundary calculator for strings whose data signal is split partway along their physical run). |
 | `models.py` | `Segment` and `State` — typed mirrors of WLED's JSON shapes that track *which* fields you've changed locally, so only a diff gets sent on `.update()` instead of the whole state. |
 | `device.py` | `Device` — one physical WLED controller: connects, reads state, and exposes segment-targeted setters (by id, name, "even"/"odd", or `grp_<n>`). |
-| `installation.py` | `Installation` — a named collection of `Device`s whose named segments are merged into one cross-controller namespace (`seg_idx`), plus `sync_*` methods that fan a command out to every matching controller concurrently. |
+| `installation.py` | `Installation` — a named collection of `Device`s whose named segments are merged into one cross-controller namespace (`seg_idx`); chained commands (`seg()`/`eff()`/`pal()`/`set_layout()`/...) are pushed to every controller concurrently by `sync()`. Also `load()`/`save_cfg()` (config files), tagging (`tag()`/`add_tag_where()`/`where_tags`), `layout_drift()`, and preset sync (`sync_save()`). |
+| `config.py` | `InstallationConfig` — the config as an owned model (`Installation.cfg`) and as a file under `~/.wled_control/installations/`: atomic writes, versioned history, refuses to overwrite a hand edit. |
+| `device_state.py` | `DeviceStateStore` — which layout was last pushed to each controller, and exactly what was sent (`~/.wled_control/device_state.json`). |
+| `segment_diff.py` | Field-by-field segment/state comparison with a verdict per field (what a difference *means*), used by `layout_drift()` and `Device.changes_since()`. |
 | `_async.py` | `gather_await`, the decorator `Installation` uses to run per-controller update coroutines concurrently. |
 
-## Migrating your own per-device configs
+## Your installation's config
 
 `Installation.create(...)` takes `{"controller_name": {"ip": ...,
 "named_segments": {layout_name: [entries]}}}`. The older flat-list
 `named_segments` form (applied at create time) was removed; a list now
 raises `TypeError`. `Installation.print_cfg_with_rebuilt_tags(cfg,
 list_layout_name="strings")` prints an old list-form config back out in the
-dict form. Config data (IPs, named segments, which controllers exist) is
-deliberately not shipped in this package; the natural pattern is to keep it
-in your own module (e.g. `my_install_config.py`) that imports `Segment` from
-here and is never committed alongside code you intend to publish, since it
-typically encodes local network details and physical layout specific to one
-installation.
+dict form.
+
+Config data (IPs, named segments, which controllers exist) is user- and
+installation-specific, so it lives outside the package, in
+`~/.wled_control/installations/<name>.json` — one hand-editable JSON file
+per installation:
+
+```python
+from wled_control import Installation, InstallationConfig
+
+InstallationConfig.from_dict(MY_INSTALL).save("home")  # one-time import; contacts nothing
+install = await Installation.load("home")               # create() from the file
+install.tag("string_00", "porch", persist=True)         # written back to the file
+install.save_cfg()                                      # or save the whole config
+```
+
+Writes are atomic, keep the previous 20 versions in
+`installations/.history/<name>/`, and refuse to overwrite the file if it was
+edited by hand since it was loaded. `"enabled": false` on a controller keeps
+it in the file without connecting to it. `create(dict)` keeps working, and
+`save_cfg("name")` turns a dict-built installation into a file.
 
 ## Bugs fixed while porting
 

@@ -25,7 +25,9 @@ Contexts (``DiffKind``, audit decision 1):
 
 Verdicts (``Verdict``): ``IGNORE`` (differs, but invisible -- a dormant
 effect parameter, a transient flag), ``INFO`` (worth surfacing, never
-blocks), ``PER_DEVICE`` (legitimate per-controller tuning, e.g. segment
+blocks, and never makes two things unequal -- ``.equal``/``.matches``
+count only ``PER_DEVICE`` and above, so e.g. an overlay's ``bm`` on a
+pre-16 controller that doesn't report ``bm`` still matches), ``PER_DEVICE`` (legitimate per-controller tuning, e.g. segment
 ``bri``, audit decision 2), ``UNRESOLVED`` (can't tell whether the two
 values are the same thing -- a custom palette across devices, a kelvin
 colour), ``DRIFT`` (probably changed outside wled_control), ``BLOCK`` (not
@@ -47,7 +49,11 @@ the effect now running on side b uses is still reported, as ``INFO``
 
 Pure module: no I/O, no ``Device`` import. ``Device.diff_context()`` builds
 a ``DiffContext`` from a ``/json`` response; ``Device.changes_since()`` and
-``Installation.layout_drift()`` are the first consumers.
+``Installation.layout_drift()`` are the first consumers. ``layout_drift()``
+also compares what was last pushed (``device_state.AppliedLayout``) with
+the current CFG via ``layout_entries_changes()`` -- a plain comparison of
+the two sides' ``layout_command_fields()``, since both are exactly what
+``set_layout()`` sends.
 """
 
 from __future__ import annotations
@@ -494,6 +500,12 @@ class FieldDiff:
         return f"{self.field}: {self.a!r} -> {self.b!r} [{self.verdict.value}]{why}"
 
 
+def _counts(r: FieldDiff) -> bool:
+    """Does this record make two things unequal? ``INFO`` and ``IGNORE``
+    don't: they're shown (``INFO``) or explained (``IGNORE``), not counted."""
+    return r.verdict.severity > Verdict.INFO.severity
+
+
 def _worst(records: Iterable[FieldDiff]) -> Optional[Verdict]:
     worst = None
     for r in records:
@@ -506,7 +518,9 @@ def _worst(records: Iterable[FieldDiff]) -> Optional[Verdict]:
 class SegmentDiff:
     """Every differing field between two segments, one ``FieldDiff`` each.
     Includes ``IGNORE`` records (differs but invisible, with the reason) so
-    "why wasn't X flagged?" has an answer; ``significant`` drops them."""
+    "why wasn't X flagged?" has an answer; ``significant`` drops them (what
+    summaries print). ``counted`` also drops ``INFO`` -- it's what
+    ``equal`` looks at."""
 
     kind: DiffKind
     records: tuple[FieldDiff, ...]
@@ -518,8 +532,14 @@ class SegmentDiff:
         return tuple(r for r in self.records if r.verdict is not Verdict.IGNORE)
 
     @property
+    def counted(self) -> tuple[FieldDiff, ...]:
+        return tuple(r for r in self.records if _counts(r))
+
+    @property
     def equal(self) -> bool:
-        return not self.significant
+        """No difference at ``PER_DEVICE`` or above (``INFO`` rows don't
+        count)."""
+        return not self.counted
 
     @property
     def worst(self) -> Optional[Verdict]:
@@ -944,7 +964,7 @@ class StateDiff:
         return (
             not self.added
             and not self.removed
-            and not any(r.verdict is not Verdict.IGNORE for r in self.state)
+            and not any(_counts(r) for r in self.state)
             and all(d.equal for d in self.segments.values())
         )
 
@@ -1025,17 +1045,35 @@ def diff_states(
 
 @dataclass
 class LayoutDriftReport:
-    """Does one controller's live segment array still match a registered
-    layout? Built by ``Installation.layout_drift()``; read-only (nothing is
-    pushed, and the local model isn't touched).
+    """Does one controller's live segment array still match its layout,
+    and has the CFG changed since that layout was applied? Built by
+    ``Installation.layout_drift()``; read-only (nothing is pushed, and the
+    local model isn't touched).
 
-    ``source``: ``"active"`` (the layout last applied through
-    ``set_layout()`` this session), ``"explicit"`` (caller named it),
-    ``"inferred"`` (no known active layout -- e.g. a fresh session -- so
-    every registered layout was tried and the best geometry match
-    picked), ``"unmatched"`` (tried, none matches the live geometry), or
-    ``"none"`` (no layouts registered). ``segments`` pairs each layout
-    entry with the live segment at its id, keyed by CFG name.
+    ``source`` -- which layout was picked: ``"active"`` (applied through
+    ``set_layout()`` this session), ``"stored"`` (the last applied layout
+    recorded in ``device_state.json``, from any session), ``"explicit"``
+    (caller named it), ``"inferred"`` (nothing known -- every registered
+    layout was tried and the best geometry match picked), ``"unmatched"``
+    (tried, none matches the live geometry), or ``"none"`` (no layouts).
+
+    ``reference`` -- what the live segments were compared against:
+    ``"applied"`` (the structure last pushed for this layout -- so
+    ``segments``/``missing``/``extra`` are pure *device drift*) or
+    ``"cfg"`` (the current CFG layout, when nothing was recorded as
+    applied for it). ``segments`` pairs each reference entry with the live
+    segment at its id, keyed by name.
+
+    ``cfg_changes``/``cfg_added``/``cfg_removed`` -- only with
+    ``reference="applied"``: how the current CFG layout differs from what
+    was applied (applied -> CFG, per entry name; entry ids added to or
+    removed from the layout since). ``layout_in_cfg`` is ``False`` when the
+    applied layout has since been renamed or removed from the CFG.
+
+    ``matches`` -- no device drift and no CFG edit since applied, i.e. the
+    live segments are what the current CFG layout describes (a
+    ``set_layout()`` would change nothing structural). ``INFO`` rows never
+    count (see ``SegmentDiff.equal``).
     """
 
     ctrl_name: str
@@ -1047,20 +1085,45 @@ class LayoutDriftReport:
     candidates: list[tuple[str, int, int]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     error: Optional[BaseException] = None
+    reference: str = "cfg"
+    applied_at: Optional[str] = None
+    cfg_changes: dict[str, tuple[FieldDiff, ...]] = field(default_factory=dict)
+    cfg_added: list[str] = field(default_factory=list)
+    cfg_removed: list[str] = field(default_factory=list)
+    layout_in_cfg: bool = True
+
+    @property
+    def device_drift(self) -> bool:
+        """Live segments differ from the reference (see ``reference``)."""
+        return bool(self.missing or self.extra or any(not d.equal for d in self.segments.values()))
+
+    @property
+    def cfg_edited(self) -> bool:
+        """The CFG layout changed (or disappeared) since it was applied."""
+        return bool(self.cfg_changes or self.cfg_added or self.cfg_removed or not self.layout_in_cfg)
 
     @property
     def matches(self) -> bool:
         return (
             self.error is None
             and self.layout_name is not None
-            and not self.missing
-            and not self.extra
-            and all(d.equal for d in self.segments.values())
+            and not self.device_drift
+            and not self.cfg_edited
         )
 
     @property
     def drift(self) -> list[tuple[str, FieldDiff]]:
         return [(n, r) for n, d in self.segments.items() for r in d.significant]
+
+    def _status(self) -> str:
+        if self.matches:
+            return "matches"
+        if not self.cfg_edited:
+            return "DRIFT"
+        edit = "layout no longer in the CFG" if not self.layout_in_cfg else "CFG edited since applied"
+        if self.device_drift:
+            return f"DRIFT, and {edit}"
+        return f"matches what was applied; {edit}"
 
     def summary(self) -> str:
         head = f"{self.ctrl_name}: "
@@ -1071,26 +1134,78 @@ class LayoutDriftReport:
                 self.source, "no layout"
             )
         else:
-            head += f"layout {self.layout_name!r} ({self.source}) -- " + ("matches" if self.matches else "DRIFT")
+            head += f"layout {self.layout_name!r} ({self.source}) -- " + self._status()
         lines = [head]
         lines.extend(f"  note: {n}" for n in self.notes)
+        vs = "applied" if self.reference == "applied" else "CFG"
         for name, d in self.segments.items():
-            if not d.equal:
+            if d.significant:
                 lines.append(f"  {name}:")
                 lines.extend(f"    {r}" for r in d.significant)
         if self.missing:
-            lines.append(f"  missing on device (no live segment at their id): {self.missing}")
+            lines.append(f"  missing on device (no live segment at their id; {vs} layout): {self.missing}")
         if self.extra:
             lines.append(
                 "  extra live segments (not in the layout; set_layout() would delete them): "
                 + ", ".join(f"id {s.id} [{s.start}-{s.stop})" + (f" {s.n!r}" if s.n else "") for s in self.extra)
             )
+        if self.cfg_changes or self.cfg_added or self.cfg_removed:
+            lines.append("  CFG edits since applied (applied -> CFG; the next set_layout() sends these):")
+            for name, recs in self.cfg_changes.items():
+                lines.append(f"    {name}: " + "; ".join(f"{r.field} {r.a!r} -> {r.b!r}" for r in recs))
+            if self.cfg_added:
+                lines.append(f"    added to the layout: {self.cfg_added}")
+            if self.cfg_removed:
+                lines.append(f"    removed from the layout: {self.cfg_removed}")
         if self.candidates and self.source in ("inferred", "unmatched"):
             lines.append(
                 "  candidates (layout, geometry mismatches, other differences): "
                 + ", ".join(f"{n} ({g}, {o})" for n, g, o in self.candidates)
             )
         return "\n".join(lines)
+
+
+def _entry_field_order(keys: Iterable[str]) -> list[str]:
+    order = ["id"] + list(FIELD_RULES)
+    return sorted(keys, key=lambda k: (order.index(k) if k in order else len(order), k))
+
+
+def layout_entries_changes(
+    applied: Iterable[Mapping[str, Any]],
+    entries: list,
+) -> tuple[dict[str, tuple[FieldDiff, ...]], list[str], list[str]]:
+    """What the next ``set_layout()`` would send differently from the last
+    push: ``applied`` is the pushed structure (``{"id": ..., **
+    layout_command_fields()}`` per entry, as recorded in
+    ``device_state.json``), ``entries`` the current CFG layout
+    (``(name, Segment[, tags])``). Both sides are exactly what
+    ``set_layout()`` sends, so this is plain equality per field -- no
+    firmware normalization involved (that's the live side's business).
+
+    Paired by segment id, like ``compare_layout()``. Returns ``(changes by
+    CFG entry name -- one DRIFT FieldDiff per changed field, a = applied,
+    b = CFG; entry names only in the CFG; entry names only in the applied
+    layout)``. A renamed entry shows up as an ``n`` change.
+    """
+    applied_by_id = {e["id"]: dict(e) for e in applied}
+    cfg_by_id: dict[int, dict] = {}
+    for entry in entries:
+        name, seg = entry[0], entry[1]
+        cfg_by_id[seg.id] = {"id": seg.id, **layout_command_fields(name, seg)}
+    changes: dict[str, tuple[FieldDiff, ...]] = {}
+    for sid in sorted(applied_by_id.keys() & cfg_by_id.keys()):
+        a, b = applied_by_id[sid], cfg_by_id[sid]
+        records = []
+        for k in _entry_field_order(a.keys() | b.keys()):
+            if a.get(k) != b.get(k):
+                rule = FIELD_RULES.get(k)
+                category = rule.category if rule is not None else Category.STRUCTURAL
+                records.append(FieldDiff(k, category, Verdict.DRIFT, a.get(k), b.get(k), "CFG edited since applied"))
+        if records:
+            changes[b["n"]] = tuple(records)
+    added = [cfg_by_id[i]["n"] for i in sorted(cfg_by_id.keys() - applied_by_id.keys())]
+    removed = [applied_by_id[i].get("n") or f"id {i}" for i in sorted(applied_by_id.keys() - cfg_by_id.keys())]
+    return changes, added, removed
 
 
 def compare_layout(

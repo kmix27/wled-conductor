@@ -2158,12 +2158,13 @@ async def test_layout_drift_reports_device_side_edits(fake_wled):
     assert "DRIFT" in report.summary() and "CFG name wins" in report.summary()
 
 
-async def test_layout_drift_infers_layout_in_a_fresh_session(fake_wled):
+async def test_layout_drift_infers_layout_when_nothing_is_recorded(fake_wled, tmp_path):
     first = await Installation.create(DRIFT_CFG)
     await first.set_layout("halves", "c0").sync()
 
-    fresh = await Installation.create(DRIFT_CFG)  # new session: nothing applied
-    assert fresh.c0.active_layout is None
+    # new session with no device facts recorded (a different, empty store)
+    fresh = await Installation.create(DRIFT_CFG, device_state_path=tmp_path / "none.json")
+    assert fresh.c0.active_layout is None and fresh.c0.applied_layout is None
     report = (await fresh.layout_drift("c0"))["c0"]
 
     assert report.source == "inferred" and report.layout_name == "halves"
@@ -2228,14 +2229,14 @@ async def test_layout_drift_argument_validation(fake_wled):
     assert reports["c1"].layout_name is None and "no layout named" in reports["c1"].notes[0]
 
 
-async def test_layout_drift_ambiguous_inference_is_noted(fake_wled):
+async def test_layout_drift_ambiguous_inference_is_noted(fake_wled, tmp_path):
     cfg = {"c0": {"ip": "10.0.1.12", "named_segments": {
         "a": [("x", Segment(id=0, start=0, stop=260))],
         "b": [("x", Segment(id=0, start=0, stop=260))],
     }}}
     install = await Installation.create(cfg)
     await install.set_layout("a").sync()
-    fresh = await Installation.create(cfg)
+    fresh = await Installation.create(cfg, device_state_path=tmp_path / "none.json")
     report = (await fresh.layout_drift())["c0"]
     assert report.source == "inferred"
     assert any("ambiguous" in n for n in report.notes)
@@ -2260,3 +2261,164 @@ async def test_print_layout_drift_prints_every_summary(fake_wled, capsys):
     out = capsys.readouterr().out
     assert "c0: layout 'halves' (active) -- matches" in out
     assert set(reports) == {"c0", "c1"}
+
+
+# --- roadmap item 14 section B, batch A: device facts in layout_drift() ---------
+
+
+def _drift_cfg(**overrides):
+    """DRIFT_CFG with c0's layouts replaced/extended (a CFG edited between
+    sessions)."""
+    cfg = {"c0": dict(DRIFT_CFG["c0"]), "c1": DRIFT_CFG["c1"]}
+    cfg["c0"]["named_segments"] = {**DRIFT_CFG["c0"]["named_segments"], **overrides}
+    return cfg
+
+
+async def test_layout_drift_uses_the_stored_layout_in_a_fresh_session(fake_wled):
+    first = await Installation.create(DRIFT_CFG)
+    await first.set_layout("halves", "c0").sync()
+
+    fresh = await Installation.create(DRIFT_CFG)  # same (per-test) device_state.json
+    report = (await fresh.layout_drift("c0"))["c0"]
+
+    assert (report.layout_name, report.source, report.reference) == ("halves", "stored", "applied")
+    assert report.matches and not report.device_drift and not report.cfg_edited
+    assert report.applied_at == fresh.c0.applied_layout.at
+    assert report.candidates == []  # no inference needed
+    assert "c0: layout 'halves' (stored) -- matches" in report.summary()
+
+
+async def test_stored_layout_resolves_what_inference_cannot(fake_wled):
+    # two layouts with identical geometry: inference can only say "ambiguous";
+    # the store knows which one was actually applied
+    cfg = {"c0": {"ip": "10.0.1.12", "named_segments": {
+        "a": [("x", Segment(id=0, start=0, stop=260))],
+        "b": [("x", Segment(id=0, start=0, stop=260))],
+    }}}
+    install = await Installation.create(cfg)
+    await install.set_layout("b").sync()
+    fresh = await Installation.create(cfg)
+    report = (await fresh.layout_drift())["c0"]
+    assert (report.layout_name, report.source) == ("b", "stored")
+    assert not any("ambiguous" in n for n in report.notes)
+
+
+async def test_cfg_edited_since_applied_is_separate_from_device_drift(fake_wled):
+    first = await Installation.create(DRIFT_CFG)
+    await first.set_layout("halves", "c0").sync()
+
+    edited = _drift_cfg(halves=[
+        ("left", Segment(id=0, start=0, stop=50, grp=2)),      # grouping added
+        ("right_side", Segment(id=1, start=50, stop=100, rev=True)),  # renamed
+        ("tail", Segment(id=2, start=100, stop=260)),          # new entry
+    ])
+    fresh = await Installation.create(edited)
+    report = (await fresh.layout_drift("c0"))["c0"]
+
+    assert report.reference == "applied"
+    assert not report.device_drift  # the device still holds exactly what was pushed
+    assert report.cfg_edited and not report.matches
+    assert {n: [(r.field, r.a, r.b) for r in recs] for n, recs in report.cfg_changes.items()} == {
+        "left": [("grp", 1, 2)],
+        "right_side": [("n", "right", "right_side")],
+    }
+    assert report.cfg_added == ["tail"] and report.cfg_removed == []
+    summary = report.summary()
+    assert "matches what was applied; CFG edited since applied" in summary
+    assert "grp 1 -> 2" in summary and "added to the layout: ['tail']" in summary
+    assert fresh.c0.post_history == []  # report only: nothing re-applied
+
+
+async def test_device_drift_and_cfg_edit_reported_together(fake_wled):
+    first = await Installation.create(DRIFT_CFG)
+    await first.set_layout("halves", "c0").sync()
+    live = fake_wled._blobs["10.0.1.10"]["state"]["seg"]
+    live[0]["rev"] = True  # flipped in the WLED app
+
+    edited = _drift_cfg(halves=[
+        ("left", Segment(id=0, start=0, stop=50)),
+        ("right", Segment(id=1, start=50, stop=100, rev=False)),  # CFG edit
+    ])
+    fresh = await Installation.create(edited)
+    report = (await fresh.layout_drift("c0"))["c0"]
+
+    # device drift is measured against what was applied, not the edited CFG:
+    # "right" is still rev=True live == applied, so it isn't device drift
+    assert [(n, r.field) for n, r in report.drift] == [("left", "rev")]
+    assert [(n, [r.field for r in recs]) for n, recs in report.cfg_changes.items()] == [("right", ["rev"])]
+    assert "DRIFT, and CFG edited since applied" in report.summary()
+
+
+async def test_applied_layout_removed_from_cfg_is_reported_not_reapplied(fake_wled):
+    first = await Installation.create(DRIFT_CFG)
+    await first.set_layout("halves", "c0").sync()
+
+    cfg = {"c0": {"ip": "10.0.1.10", "named_segments": {
+        "whole": [("all", Segment(id=0, start=0, stop=100))],
+    }}}
+    fresh = await Installation.create(cfg)
+    assert fresh.c0.active_layout == "halves"  # seeded anyway (report only)
+    report = (await fresh.layout_drift("c0"))["c0"]
+
+    assert (report.layout_name, report.source, report.reference) == ("halves", "stored", "applied")
+    assert not report.layout_in_cfg and report.cfg_edited and not report.device_drift
+    assert not report.matches
+    assert "layout no longer in the CFG" in report.summary()
+    assert any("no longer in the CFG" in n for n in report.notes)
+    assert fresh.c0.post_history == []
+
+
+async def test_stored_layout_whose_geometry_changed_outside_set_layout(fake_wled):
+    first = await Installation.create(DRIFT_CFG)
+    await first.set_layout("halves", "c0").sync()
+    # e.g. a preset carrying segment geometry loaded from the WLED app
+    fake_wled._blobs["10.0.1.10"]["state"]["seg"] = [
+        {"id": 0, "start": 0, "stop": 100, "n": "all", "grp": 1, "spc": 0, "of": 0,
+         "rev": False, "mi": False, "on": True, "fx": 0}
+    ]
+    fresh = await Installation.create(DRIFT_CFG)
+    report = (await fresh.layout_drift("c0"))["c0"]
+    assert report.source == "stored" and report.device_drift
+    assert any("fits ['whole']" in n for n in report.notes)
+
+
+async def test_explicit_other_layout_compares_against_the_cfg(fake_wled):
+    install = await Installation.create(DRIFT_CFG)
+    await install.set_layout("halves", "c0").sync()
+    report = (await install.layout_drift("c0", "whole"))["c0"]
+    assert (report.source, report.reference) == ("explicit", "cfg")
+    assert any("last layout applied to this controller is 'halves'" in n for n in report.notes)
+    # and naming the applied layout explicitly still splits the two questions
+    same = (await install.layout_drift("c0", "halves"))["c0"]
+    assert (same.source, same.reference, same.matches) == ("explicit", "applied", True)
+
+
+async def test_overlay_bm_on_a_controller_that_does_not_report_bm_still_matches(fake_wled):
+    # the fake, like pre-16 firmware, doesn't report bm: the INFO row is shown
+    # but no longer keeps the layout from matching
+    cfg = {"c0": {"ip": "10.0.1.13", "named_segments": {"ov": [
+        ("base", Segment(id=0, start=0, stop=130)),
+        ("glitter", Segment(id=1, start=0, stop=130, bm=3), {"overlay"}),
+    ]}}}
+    install = await Installation.create(cfg)
+    await install.set_layout("ov").sync()
+    for s in fake_wled._blobs["10.0.1.13"]["state"]["seg"]:
+        s.pop("bm", None)
+
+    report = (await install.layout_drift())["c0"]
+
+    assert report.segments["glitter"]["bm"].verdict is Verdict.INFO
+    assert report.matches
+    assert "blend modes need WLED 16+" in report.summary()
+
+
+async def test_staged_layout_does_not_change_the_applied_reference(fake_wled):
+    install = await Installation.create(DRIFT_CFG)
+    await install.set_layout("halves", "c0").sync()
+    install.set_layout("whole", "c0")  # staged only
+    assert install.c0.active_layout == "whole"
+    assert install.c0.applied_layout.layout == "halves"
+    report = (await install.layout_drift("c0"))["c0"]
+    assert (report.layout_name, report.source, report.reference) == ("halves", "active", "applied")
+    await install.sync()
+    assert install.c0.applied_layout.layout == "whole"

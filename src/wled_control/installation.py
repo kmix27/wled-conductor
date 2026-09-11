@@ -82,6 +82,8 @@ from wled import WLEDConnectionError, WLEDInvalidResponseError
 from wled_control._async import gather_await
 from wled_control.boundary_finder import BoundaryIndexStore, BusIdentity, DeviceIdentity
 from wled_control.preset_sync import SyncedPresetStore
+from wled_control.device_state import DeviceStateStore
+from wled_control.config import InstallationConfig, LayoutEntry
 from wled_control.colors import Color, Colors
 from wled_control.device import Device, _normalize_named_entry
 from wled_control.models import Segment, State
@@ -90,6 +92,7 @@ from wled_control.segment_diff import (
     LayoutDriftReport,
     compare_layout,
     geometry_mismatches,
+    layout_entries_changes,
 )
 from wled_control.tag_query import parse_tag_query
 
@@ -128,6 +131,17 @@ class Installation:
             self.ctrl_by_identity_key[v.device_identity.key] = k
         self._rebuild_seg_idx()
         self._synced_presets = SyncedPresetStore(kwargs.get("synced_preset_store_path"))
+        # Device facts (roadmap item 14 section B): which layout each
+        # controller was last pushed, shared with every Device created by
+        # create(). Read-only from here; Device.update() writes it.
+        self.device_state: DeviceStateStore = kwargs.get("device_state") or DeviceStateStore()
+        # The config itself (roadmap item 14 section A's minimal model),
+        # kept after create()/load(): every controller -- including ones
+        # that failed to connect or are "enabled": false -- and every
+        # authored layout, including ones self.layouts doesn't register
+        # because they exceed maxseg. File-backed once load()/save_cfg()
+        # has run (self.cfg.path). See config.py.
+        self.cfg: InstallationConfig = kwargs.get("cfg") or InstallationConfig()
 
     def _available_preset_sync_slots(self, ctrl_names=None) -> set:
         """Preset ids free on EVERY targeted controller (all registered
@@ -170,9 +184,12 @@ class Installation:
         than a replace, calling ``untag()`` to remove a tag that's
         declared directly in a device's ``named_tags`` (rather than added
         at runtime) only removes it until the next rebuild re-merges it
-        back in. To permanently drop a device-declared tag, remove it from
-        the CFG/layout definition itself -- ``untag()`` is for runtime-only
-        tags, or for temporarily overriding a declared one between syncs.
+        back in. To permanently drop a device-declared tag, use
+        ``untag(name, tag, persist=True)`` (a file-backed installation;
+        it edits the config entry and the device's declared tags), or edit
+        the CFG/layout definition itself -- plain ``untag()`` is for
+        runtime-only tags, or for temporarily overriding a declared one
+        between syncs.
         """
         self.seg_idx = {}
         for i, device in enumerate(self.ctrl):
@@ -196,11 +213,12 @@ class Installation:
     @classmethod
     async def create(
         cls,
-        ctr_conf: dict,
+        ctr_conf: "dict | InstallationConfig",
         retries: int = 2,
         retry_delay: float = 2.0,
         boundary_store_path: Optional[Path] = None,
         synced_preset_store_path: Optional[Path] = None,
+        device_state_path: Optional[Path] = None,
     ) -> "Installation":
         """Build an Installation from a config dict, e.g. ``{"h0": {"ip": ...,
         "named_segments": {"strings": [...], "split": [...]}}, "h1":
@@ -237,6 +255,22 @@ class Installation:
         defaults to ``~/.wled_control/synced_presets.json`` if not
         given.
 
+        ``device_state_path`` overrides where device facts are kept
+        (``~/.wled_control/device_state.json``; see ``device_state.py``):
+        every successful ``set_layout()`` push records the layout and the
+        exact structure sent, and ``create()`` seeds each controller's
+        ``active_layout``/``applied_layout`` from it (source
+        ``"stored"``). Report-only: nothing is pushed, and a stored layout
+        the CFG no longer matches is left for ``layout_drift()`` to
+        report.
+
+        ``ctr_conf`` may also be an ``InstallationConfig`` (``load()``
+        passes one). Either way the parsed config is kept as ``self.cfg``
+        -- all of it, including controllers that fail to connect and
+        layouts too big to register -- so ``save_cfg()``/``persist=True``
+        never drop anything authored. A controller with ``"enabled":
+        False`` is kept in ``cfg`` but never contacted.
+
         ``named_segments`` must be a ``{layout_name: [entries]}`` dict --
         one or more named layouts per controller (see
         ``print_basic_layouts()``/``set_layout()``). Nothing is applied at
@@ -265,42 +299,34 @@ class Installation:
         capacities), it just won't be selectable via ``set_layout()`` on
         this particular controller.
         """
-        for ctr_name, conf in ctr_conf.items():
-            named_segments = conf.get("named_segments")
-            if named_segments is not None and not isinstance(named_segments, dict):
-                raise TypeError(
-                    f"Installation.create(): {ctr_name!r} named_segments is a "
-                    f"{type(named_segments).__name__}; it must be a "
-                    "{layout_name: [entries]} dict (list form was removed). "
-                    f"Wrap it, e.g. \"named_segments\": {{\"strings\": [...]}}, "
-                    "and apply it with set_layout(\"strings\").sync() -- or run "
-                    "Installation.print_cfg_with_rebuilt_tags(cfg) to print a "
-                    "converted CFG."
-                )
+        # Parsed (and validated -- a list-form named_segments raises
+        # TypeError here) before any controller is contacted.
+        cfg = InstallationConfig.from_dict(ctr_conf)
+        enabled = {n: c for n, c in cfg.controllers.items() if c.enabled}
 
-        async def _create_one(ctr_name, conf):
-            layouts_conf = conf.get("named_segments")
+        async def _create_one(ctr_name, cc):
             attempt = 0
             while True:
                 try:
-                    dev = await Device.create(conf["ip"])
-                    dev.maxseg_override = conf.get("maxseg")
-                    return ctr_name, dev, layouts_conf
+                    dev = await Device.create(cc.ip, device_state_store=device_state)
+                    dev.maxseg_override = cc.maxseg
+                    return ctr_name, dev, cc.layouts
                 except (WLEDConnectionError,WLEDInvalidResponseError)  as e:
                     if attempt >= retries:
                         return ctr_name, e, None
                     attempt += 1
                     await asyncio.sleep(retry_delay)
 
-        results = await asyncio.gather(*(_create_one(n, c) for n, c in ctr_conf.items()))
+        device_state = DeviceStateStore(device_state_path)
+        results = await asyncio.gather(*(_create_one(n, c) for n, c in enabled.items()))
         ctrl = {n: v for n, v, _lc in results if isinstance(v, Device)}
         failed = {n: v for n, v, _lc in results if not isinstance(v, Device)}
         layouts_conf_by_ctrl = {
-            n: lc for n, v, lc in results if isinstance(v, Device) and lc is not None
+            n: lc for n, v, lc in results if isinstance(v, Device) and lc
         }
         if failed:
             warnings.warn(
-                f"Installation.create(): {len(failed)}/{len(ctr_conf)} "
+                f"Installation.create(): {len(failed)}/{len(enabled)} "
                 f"controller(s) unreachable after {retries + 1} attempt(s) "
                 "each, continuing without them: "
                 + ", ".join(
@@ -312,10 +338,12 @@ class Installation:
             ctrl=ctrl,
             boundary_store_path=boundary_store_path,
             synced_preset_store_path=synced_preset_store_path,
+            device_state=device_state,
+            cfg=cfg,
         )
         inst.failed = failed
         for ctr_name, lc in layouts_conf_by_ctrl.items():
-            layouts_by_name = {name: list(entries) for name, entries in lc.items()}
+            layouts_by_name = {name: [e.as_tuple() for e in entries] for name, entries in lc.items()}
             # A layout that can't physically fit this controller's maxseg
             # is dropped here (warned, not silently), same filter
             # print_basic_layouts()/print_installation_basic_layouts()
@@ -328,6 +356,66 @@ class Installation:
                 ctrl[ctr_name], layouts_by_name
             )
         return inst
+
+    @classmethod
+    async def load(
+        cls,
+        name: Optional[str] = None,
+        *,
+        path: Optional[Path] = None,
+        directory: Optional[Path] = None,
+        **create_kwargs,
+    ) -> "Installation":
+        """Build an Installation from its config file,
+        ``~/.wled_control/installations/<name>.json`` (``path``/
+        ``directory`` override where) -- ``create()`` with the file's
+        contents, plus the file backing that ``persist=True``/
+        ``save_cfg()`` write back to. Other keyword arguments go to
+        ``create()`` (``retries``, store paths, ...).
+
+        Nothing is pushed: like ``create()``, controllers keep whatever is
+        live until ``set_layout()``. Each controller's last applied layout
+        comes back from the device-facts store (``active_layout``, source
+        ``"stored"``); if the file no longer matches it (layout renamed,
+        entries edited), ``layout_drift()`` reports that -- report only.
+        ``"enabled": false`` controllers are kept in ``cfg`` but not
+        contacted. See ``config.py`` for the file format.
+        """
+        cfg = InstallationConfig.load(name, path=path, directory=directory)
+        return await cls.create(cfg, **create_kwargs)
+
+    def save_cfg(
+        self,
+        name: Optional[str] = None,
+        *,
+        path: Optional[Path] = None,
+        directory: Optional[Path] = None,
+        overwrite: bool = False,
+    ) -> Path:
+        """Write this installation's config (``self.cfg`` -- the CFG as
+        authored, not runtime-only tags) to
+        ``~/.wled_control/installations/<name>.json``, and back the
+        installation with that file from now on (``persist=True``,
+        ``Installation.load(name)``). Atomic; a replaced version goes to
+        ``installations/.history/<name>/`` (newest 20 kept).
+
+        ``name`` defaults to the file it's already backed by. Refuses
+        (``ConfigChangedOnDisk``) if that file was edited since it was
+        loaded, and (``FileExistsError``) to replace a different existing
+        file unless ``overwrite=True``. For a CFG dict with controllers
+        that are offline or shouldn't be contacted, use the no-network
+        path instead: ``InstallationConfig.from_dict(CFG).save(name)``.
+        Returns the path written."""
+        return self.cfg.save(name, path=path, directory=directory, overwrite=overwrite)
+
+    def print_cfg(self, var: str = "CFG") -> str:
+        """Print (and return) ``self.cfg`` as a pasteable Python literal --
+        the ``create()`` dict in the notebook's ``(name, Segment(...),
+        {tags})`` style, including persisted tag edits. Needs ``Segment``
+        in scope to evaluate."""
+        text = self.cfg.to_python(var)
+        print(text)
+        return text
 
     def _identity_for(self, ctr_name: str) -> DeviceIdentity:
         """Build a DeviceIdentity for a configured controller -- delegates
@@ -1388,22 +1476,41 @@ class Installation:
 
         Which layout each controller is compared against:
         ``layout_name`` if given (``"explicit"``), else the layout last
-        applied through ``set_layout()`` this session
-        (``Device.active_layout``, ``"active"``), else -- e.g. in a fresh
-        session, since nothing records which layout a device was left on
-        yet (roadmap item 14 section B) -- every registered layout is
-        diffed and the one whose geometry matches with the fewest other
+        applied to it (``Device.applied_layout``) -- this session
+        (``"active"``) or recorded in ``device_state.json`` by any earlier
+        session (``"stored"``) -- else every registered layout is diffed
+        and the one whose geometry matches with the fewest other
         differences is picked (``"inferred"``; ``"unmatched"`` if none
         matches, with the ranked candidates).
 
-        Each layout entry is paired with the live segment at its id and
-        compared with a structure-only ``LAYOUT`` diff (``segment_diff``):
-        geometry, ``rev``/``mi``/``grp``/``spc``/``of``/``bm`` (+ 2D), each
+        Two separate questions (roadmap item 14 section B), answered when
+        the chosen layout is the applied one:
+
+        - **device drift** -- live vs *what was applied* (the exact
+          structure pushed, from ``applied_layout``). ``report.segments``/
+          ``missing``/``extra``; ``report.reference == "applied"``.
+        - **CFG edited since applied** -- what was applied vs the current
+          CFG layout (``report.cfg_changes``/``cfg_added``/
+          ``cfg_removed``; ``layout_in_cfg=False`` if the layout has since
+          been renamed or removed). Report only: nothing is re-applied.
+
+        With nothing recorded for the chosen layout (inferred, or an
+        explicit layout other than the applied one) the live segments are
+        compared with the CFG layout directly (``reference == "cfg"``). If
+        live geometry doesn't fit the applied layout but exactly fits
+        another registered one, a note says so (e.g. a preset that carried
+        segment geometry was loaded since).
+
+        Each entry is paired with the live segment at its id and compared
+        with a structure-only ``LAYOUT`` diff (``segment_diff``): geometry,
+        ``rev``/``mi``/``grp``/``spc``/``of``/``bm`` (+ 2D), each
         normalized exactly as ``set_layout()`` would send it, and the name
         -- a device-side rename or a cleared name is drift, and the next
         ``set_layout()`` rewrites it (the CFG name wins). Appearance is
         never part of a layout. Live segments beyond the layout's ids are
         reported as ``extra`` (a ``set_layout()`` would delete them).
+        ``INFO`` rows (e.g. ``bm`` on a pre-16 controller, which doesn't
+        report it) are shown but don't break ``matches``.
 
         ``ctrl_name`` restricts the report to one controller. A controller
         that can't be reached gets a report with ``error`` set rather than
@@ -1433,6 +1540,24 @@ class Installation:
                 reports[name] = self._layout_drift_one(name, result, layout_name)
         return reports
 
+    @staticmethod
+    def _rank_layouts(layouts: dict, live: list, ctx) -> list[tuple[str, int, int]]:
+        """``(layout name, geometry mismatches, other counted differences)``
+        for every registered layout against ``live``, best first."""
+        candidates = []
+        for lname, entries in layouts.items():
+            diffs, missing, extra = compare_layout(entries, live, ctx)
+            geo = geometry_mismatches(diffs, missing, extra)
+            other = sum(
+                1
+                for d in diffs.values()
+                for r in d.counted
+                if r.category is not Category.GEOMETRY
+            )
+            candidates.append((lname, geo, other))
+        candidates.sort(key=lambda c: (c[1], c[2]))
+        return candidates
+
     def _layout_drift_one(
         self, ctrl_name: str, base: dict, layout_name: Optional[str]
     ) -> LayoutDriftReport:
@@ -1441,50 +1566,71 @@ class Installation:
         live = State.from_json(base["state"]).seg or []
         ctx = device.diff_context(base)
         notes: list[str] = []
-        pending = device._pending_prune_from is not None
-        if pending:
-            active = (device._pre_layout_snapshot or {}).get("active_layout")
+        if device._pending_prune_from is not None:
             notes.append(
                 f"set_layout({device.active_layout!r}) is staged but not synced; "
                 "compared against what's live now"
             )
-        else:
-            active = device.active_layout
-        if not layouts:
-            return LayoutDriftReport(ctrl_name, None, "none", notes=notes)
+        # applied_layout is only ever set by a confirmed push (or the
+        # store), so a staged-but-unsynced layout never shows up here.
+        applied = device.applied_layout
+        if applied is not None and applied.layout is None:
+            applied = None
+        candidates: list[tuple[str, int, int]] = []
         if layout_name is not None:
             if layout_name not in layouts:
                 notes.append(f"no layout named {layout_name!r} registered on this controller")
                 return LayoutDriftReport(ctrl_name, None, "none", notes=notes)
-            chosen, source, candidates = layout_name, "explicit", []
-        elif active is not None and active in layouts:
-            chosen, source, candidates = active, "active", []
+            chosen, source = layout_name, "explicit"
+        elif applied is not None:
+            chosen = applied.layout
+            source = "active" if applied.source == "session" else "stored"
+        elif not layouts:
+            return LayoutDriftReport(ctrl_name, None, "none", notes=notes)
         else:
-            candidates = []
-            for lname, entries in layouts.items():
-                diffs, missing, extra = compare_layout(entries, live, ctx)
-                geo = geometry_mismatches(diffs, missing, extra)
-                other = sum(
-                    1
-                    for d in diffs.values()
-                    for r in d.significant
-                    if r.category is not Category.GEOMETRY
-                )
-                candidates.append((lname, geo, other))
-            candidates.sort(key=lambda c: (c[1], c[2]))
+            candidates = self._rank_layouts(layouts, live, ctx)
             if candidates[0][1] != 0:
                 return LayoutDriftReport(
                     ctrl_name, None, "unmatched", candidates=candidates, notes=notes
                 )
             chosen, source = candidates[0][0], "inferred"
-            notes.append("no layout applied this session; inferred from live geometry")
+            notes.append("no applied layout recorded; inferred from live geometry")
             ties = [c[0] for c in candidates if c[1] == 0 and c[2] == candidates[0][2]]
             if len(ties) > 1:
                 notes.append(f"ambiguous: {ties} match equally well; pass layout_name= to choose")
-        diffs, missing, extra = compare_layout(layouts[chosen], live, ctx)
-        return LayoutDriftReport(
-            ctrl_name, chosen, source, diffs, missing, extra, candidates, notes
-        )
+
+        report = LayoutDriftReport(ctrl_name, chosen, source, candidates=candidates, notes=notes)
+        if applied is not None and applied.layout == chosen:
+            report.reference = "applied"
+            report.applied_at = applied.at
+            reference_entries = applied.as_layout_entries()
+            when = "this session" if applied.source == "session" else "recorded in device_state"
+            notes.append(f"compared against what was applied at {applied.at} ({when})")
+            if chosen in layouts:
+                report.cfg_changes, report.cfg_added, report.cfg_removed = layout_entries_changes(
+                    applied.entries, layouts[chosen]
+                )
+            else:
+                report.layout_in_cfg = False
+                notes.append(
+                    f"layout {chosen!r} is no longer in the CFG (renamed or removed since it "
+                    "was applied); nothing is re-applied automatically"
+                )
+        else:
+            reference_entries = layouts[chosen]
+            if applied is not None:
+                notes.append(f"the last layout applied to this controller is {applied.layout!r}")
+        report.segments, report.missing, report.extra = compare_layout(reference_entries, live, ctx)
+        if source in ("active", "stored") and layouts and geometry_mismatches(
+            report.segments, report.missing, report.extra
+        ):
+            fits = [c[0] for c in self._rank_layouts(layouts, live, ctx) if c[1] == 0]
+            if fits:
+                notes.append(
+                    f"live geometry doesn't fit {chosen!r} but fits {fits} -- changed outside "
+                    "set_layout() (e.g. a preset carrying segment geometry)?"
+                )
+        return report
 
     async def print_layout_drift(
         self, ctrl_name: Optional[str] = None, layout_name: Optional[str] = None
@@ -2053,6 +2199,20 @@ class Installation:
         'eave' except names containing 'accent'" still needs
         ``exclude_kwd``; ``where_tags`` can't express it).
         """
+        return self._ctrl_indexed_set(
+            self._select_names(seg_kwd, seg_tags, tag_mode, where_tags, exclude_kwd)
+        )
+
+    def _select_names(
+        self,
+        seg_kwd: Optional[str | list[str]] = None,
+        seg_tags: Optional[list[str]] = None,
+        tag_mode: str = "any",
+        where_tags: Optional[str] = None,
+        exclude_kwd: Optional[str] = None,
+    ) -> set[str]:
+        """The named segments ``_resolve_selector()`` would target, as
+        names (see its docstring for the filters)."""
         names = set(self.seg_idx.keys())
         if seg_kwd is not None:
             kwds = [seg_kwd] if isinstance(seg_kwd, str) else list(seg_kwd)
@@ -2070,39 +2230,56 @@ class Installation:
             names = {n for n in names if query.matches(self.seg_tags.get(n, set()))}
         if exclude_kwd is not None:
             names = {n for n in names if exclude_kwd not in n}
-        return self._ctrl_indexed_set(names)
+        return names
 
-    def tag(self, name: str, *tags: str) -> "Installation":
-        """Add one or more tags to an already-named segment, in memory
-        only -- no CFG involved, no network I/O, nothing sent to WLED
-        (tags are a ``wled_control``-only bookkeeping concept, never part
-        of a ``Segment``'s wire format). Raises ``KeyError`` if ``name``
-        isn't a currently-live named segment, same convention
-        ``Device._target_seg()`` uses for an unknown name.
+    def tag(self, name: str, *tags: str, persist: bool = False) -> "Installation":
+        """Add one or more tags to an already-named segment -- no network
+        I/O, nothing sent to WLED (tags are ``wled_control``-only
+        bookkeeping, never part of a ``Segment``'s wire format). Raises
+        ``KeyError`` if ``name`` isn't a currently-live named segment,
+        same convention ``Device._target_seg()`` uses for an unknown name.
 
-        Survives subsequent ``sync()``/``_rebuild_seg_idx()`` calls as
-        long as ``name`` stays live -- see that method's docstring for
-        the one caveat around a device-declared tag re-merging after
-        ``untag()``.
+        ``persist=False`` (default): session-only. Survives
+        ``sync()``/``_rebuild_seg_idx()`` calls as long as ``name`` stays
+        live, and is gone in a new session.
+
+        ``persist=True``: also written to the config file, on the entry
+        named ``name`` in its controller's *active* layout only (roadmap
+        item 14 section B) -- the same name in other layouts is left
+        alone. Needs a file-backed installation (``load()``, or
+        ``save_cfg(name)`` once); see ``_persist_tag_edits()`` for what is
+        refused and when. Nothing changes -- in memory or on disk -- if
+        the write is refused.
         """
         if name not in self.seg_idx:
             raise KeyError(f"{name!r} is not a named segment (have: {list(self.seg_idx)}).")
+        if persist:
+            self._persist_tag_edits({name: (set(tags), set())})
         self.seg_tags.setdefault(name, set()).update(tags)
         for t in tags:
             self.tag_idx.setdefault(t, set()).add(name)
         return self
 
-    def untag(self, name: str, *tags: str) -> "Installation":
+    def untag(self, name: str, *tags: str, persist: bool = False) -> "Installation":
         """Remove one or more tags from a named segment, or every tag it
         has if none are given. A no-op for a tag the segment didn't have.
         Raises ``KeyError`` for a name that isn't a currently-live named
-        segment. See ``_rebuild_seg_idx()``'s docstring for the one
-        caveat: removing a tag that's declared directly on the device
-        (via ``named_segments``/a layout's own entries) only sticks until
-        the next rebuild re-merges it back in from that source of truth.
+        segment.
+
+        ``persist=False`` (default): session-only. Removing a tag that's
+        declared in the layout's own entries only sticks until the next
+        rebuild re-merges it from that source of truth (see
+        ``_rebuild_seg_idx()``).
+
+        ``persist=True``: removed from the config file's entry in the
+        active layout too (and from the controller's declared tags), so
+        it stays gone -- in this session and the next. Same rules and
+        refusals as ``tag(..., persist=True)``.
         """
         if name not in self.seg_idx:
             raise KeyError(f"{name!r} is not a named segment (have: {list(self.seg_idx)}).")
+        if persist:
+            self._persist_tag_edits({name: (set(), set(tags) if tags else None)})
         current = self.seg_tags.get(name, set())
         remove = set(tags) if tags else set(current)
         current -= remove
@@ -2117,6 +2294,107 @@ class Installation:
                 if not names:
                     self.tag_idx.pop(t, None)
         return self
+
+    def add_tag_where(
+        self,
+        *tags: str,
+        seg_kwd: Optional[str | list[str]] = None,
+        seg_tags: Optional[list[str]] = None,
+        tag_mode: str = "any",
+        where_tags: Optional[str] = None,
+        exclude_kwd: Optional[str] = None,
+        persist: bool = False,
+    ) -> "Installation":
+        """Add ``tags`` to every live named segment the selector matches --
+        the same filters as ``seg()``/``eff()`` (``seg_kwd``, ``seg_tags``/
+        ``tag_mode``, ``where_tags``, ``exclude_kwd``; combined with AND).
+        At least one filter is required, so a bare call can't tag
+        everything by accident. No match is a silent no-op (the
+        ``seg_tags`` convention); check with ``names_with_tag()``.
+
+            install.add_tag_where("canopy", where_tags="branch & (upper | mid)", persist=True)
+
+        ``persist=True`` writes every matched entry in one file write (one
+        history version), with the same rules as
+        ``tag(..., persist=True)``: active layout only, file-backed only,
+        all-or-nothing.
+        """
+        if not tags:
+            raise ValueError("add_tag_where() needs at least one tag to add")
+        if seg_kwd is None and seg_tags is None and where_tags is None and exclude_kwd is None:
+            raise ValueError(
+                "add_tag_where() needs a selector (seg_kwd=, seg_tags=, where_tags= or "
+                "exclude_kwd=) -- use tag(name, ...) for a single segment"
+            )
+        names = self._select_names(seg_kwd, seg_tags, tag_mode, where_tags, exclude_kwd)
+        if persist and names:
+            self._persist_tag_edits({n: (set(tags), set()) for n in names})
+        for n in sorted(names):
+            self.tag(n, *tags)
+        return self
+
+    def _cfg_entries_for(self, name: str) -> tuple[str, str, list[LayoutEntry]]:
+        """``(ctrl_name, layout_name, entries)`` -- the config entries named
+        ``name`` in its controller's active layout (what ``persist=True``
+        writes to). Raises ``ValueError`` if there's no such entry, e.g.
+        the layout was set on ``self.layouts`` by hand rather than coming
+        from the config."""
+        device = self.ctrl[self.seg_idx[name]["cidx"]]
+        ctrl, layout = device.ctrl_name, device.active_layout
+        cc = self.cfg.controllers.get(ctrl)
+        entries = [e for e in (cc.layouts.get(layout, []) if cc and layout else []) if e.name == name]
+        if not entries:
+            raise ValueError(
+                f"can't persist a tag on {name!r}: its controller {ctrl!r} has no config entry "
+                f"named {name!r} in its active layout {layout!r}"
+            )
+        return ctrl, layout, entries
+
+    def _persist_tag_edits(self, edits: dict[str, tuple[set[str], Optional[set[str]]]]) -> None:
+        """Apply ``{name: (tags to add, tags to remove -- None = all)}`` to
+        the config entries in each name's active layout and write the file
+        once. All-or-nothing: refused before anything changes if the
+        installation isn't file-backed (``ValueError``), the file changed
+        on disk since load (``ConfigChangedOnDisk``), or a name has no
+        config entry (``ValueError``); if the write itself fails the
+        entries are restored. On success, the registered layout and the
+        device's declared tags follow, so the next ``_rebuild_seg_idx()``
+        agrees with the file. The caller updates the runtime
+        ``seg_tags``/``tag_idx`` afterwards."""
+        if self.cfg.path is None:
+            raise ValueError(
+                "persist=True needs a file-backed installation -- use Installation.load(name), "
+                "or call save_cfg(name) once to create the file"
+            )
+        self.cfg.check_unchanged()
+        targets = []
+        for name, (add, remove) in edits.items():
+            ctrl, layout, entries = self._cfg_entries_for(name)
+            targets.append((name, ctrl, layout, entries, add, remove))
+        before = [(e, set(e.tags)) for *_, entries, _a, _r in targets for e in entries]
+        for _name, _ctrl, _layout, entries, add, remove in targets:
+            for e in entries:
+                if remove is None:
+                    e.tags.clear()
+                else:
+                    e.tags -= remove
+                e.tags |= add
+        try:
+            self.cfg.save()
+        except BaseException:
+            for e, tags in before:
+                e.tags = tags
+            raise
+        for name, ctrl, layout, entries, _add, _remove in targets:
+            cc = self.cfg.controllers[ctrl]
+            if layout in self.layouts.get(ctrl, {}):
+                self.layouts[ctrl][layout] = [e.as_tuple() for e in cc.layouts[layout]]
+            device = self._ctrl[ctrl]
+            declared = set().union(*(e.tags for e in entries))
+            if declared:
+                device.named_tags[name] = declared
+            else:
+                device.named_tags.pop(name, None)
 
     def tags_for(self, name: str) -> set[str]:
         """Every tag currently on a named segment (empty set if none)."""
