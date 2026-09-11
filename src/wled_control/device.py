@@ -46,6 +46,7 @@ from wled_control.palette_index import PaletteIndexStore
 from wled_control.device_state import AppliedLayout, DeviceStateStore
 from wled_control.parse_effect_metadata import parse_effects
 from wled_control._async import _fetch_sequential
+from wled_control.const import APIRoutes as API
 
 
 def _json_response_complete(resp) -> bool:
@@ -139,7 +140,6 @@ class Device:
         """Commands pushed by `post_state()`, newest first (up to 100)."""
         self.n_seg = len(self.state.seg)
         """Number of segments in the local model."""
-        self.state_uri = "/json/state"
         self.named_seg_index: dict[str, int] = {}
         """`{segment_name: segment_id}` for the active layout."""
         self.named_tags: dict[str, set[str]] = {}
@@ -262,7 +262,7 @@ class Device:
                 expected keys (see `_json_response_complete()`).
         """
         async_base, async_fxdata, async_presets = await _fetch_sequential(
-            ip, ["/json", "/json/fxdata", "/presets.json"]
+            ip, [API.JSON, API.FXDATA, API.PRESETS]
         )
         if not _json_response_complete(async_base):
             keys = (
@@ -425,7 +425,7 @@ class Device:
             The parsed page: `{"m": max_page, "p": {id: stops, ...}}`.
         """
         # python-wled has no /json/palx paging support: frenck/python-wled#2097.
-        url = URL.build(scheme="http", host=self.ip, port=80, path="/json/palx", query={"page": page})
+        url = URL.build(scheme="http", host=self.ip, port=80, path=API.PALX, query={"page": page})
         async with aiohttp.ClientSession() as session:
             async with session.request(
                 "GET", url, headers={"Accept": "application/json, text/plain, */*"}
@@ -608,7 +608,7 @@ class Device:
         Args:
             data: The `/json/state` command body.
         """
-        new_state = await self.post(uri=self.state_uri, data=data)
+        new_state = await self.post(uri=API.STATE, data=data)
         self.state = State.from_json(new_state)
         self._update_post_history(data=data)
 
@@ -622,7 +622,7 @@ class Device:
             The refreshed state, as `state.todict()`.
         """
         handler = WLED(self.ip)
-        self._base = await handler.request(uri="/json", method="GET")
+        self._base = await handler.request(uri=API.JSON, method="GET")
         self.info = self._base["info"]
         self.effects = self._base["effects"]
         self.palette_names = self._base["palettes"]
@@ -646,7 +646,7 @@ class Device:
         """
         handler = WLED(self.ip)
         try:
-            base = await handler.request(uri="/json", method="GET")
+            base = await handler.request(uri=API.JSON, method="GET")
         finally:
             await handler.close()
         if not _json_response_complete(base):
@@ -752,7 +752,7 @@ class Device:
         """
         handler = WLED(self.ip)
         try:
-            cfg = await handler.request(uri="/json/cfg", method="GET")
+            cfg = await handler.request(uri=API.CFG, method="GET")
         finally:
             await handler.close()
         ins = ((cfg.get("hw") or {}).get("led") or {}).get("ins") or []

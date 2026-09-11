@@ -149,3 +149,45 @@ class PaletteConstants:
     """Highest usermod palette id on WLED 16.0.0+ (usermods count down)."""
     WLED_USERMOD_PALETTE_MAX_COUNT = WLED_USERMOD_PALETTE_ID_BASE - WLED_CUSTOM_PALETTE_ID_BASE  # 55
     """Cap on usermod palettes (255 - 200), matching python-wled's cap."""
+
+
+class APIRoutes:
+    """Valid paths for the wled api."""
+
+    PRESETS = "/presets.json"
+    """Device presets"""
+    
+    FXDATA = "/json/fxdata"
+    """[Effect metadata](https://kno.wled.ge/interfaces/json-api/#effect-metadata)"""
+
+    JSON = "/json"
+    """State, info, effect names and built-in palette names combined in one object."""
+
+    PALX = "/json/palx"
+    """Palette color previews, including custom and usermod palettes. Paginated, use ?page= and the m key in the response (highest page number)."""
+    
+    CFG = "/json/cfg"
+    """The configuration object for the device (not wled_control.Installation cfg)"""
+    
+    STATE = "/json/state"
+    """The [state object](https://kno.wled.ge/interfaces/json-api/#state-object)."""
+    
+    INFO = "/json/info"
+    """The [info object](https://kno.wled.ge/interfaces/json-api/#info-object)."""
+
+    SI = "/json/si"
+    """State and info combined. """
+
+    NODES = "/json/nodes"
+    """Other WLED devices discovered on the network."""
+
+    PINS = "/json/pins"
+    """Pin allocations. (available since 16.0.0)"""
+
+    LIVE = "/json/live"
+    """Current colors of the LEDs, for a live preview. Only in builds with the WLED_ENABLE_JSONLIVE flag."""
+
+    EFF = "/json/eff"
+    """Array of effect names."""
+
+
