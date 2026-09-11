@@ -1,4 +1,4 @@
-"""Small async helper shared by Installation's fan-out methods."""
+"""Async helpers: concurrent fan-out and sequential per-device fetching."""
 
 from __future__ import annotations
 
@@ -11,8 +11,17 @@ logger = logging.getLogger(__name__)
 
 
 def gather_await(func):
-    """Decorate an async function that returns a list of coroutines; runs
-    them all concurrently via ``asyncio.gather`` and returns the results."""
+    """Run the coroutines an async function returns, concurrently.
+
+    The decorated function returns a list of coroutines (one per device,
+    typically); the wrapper awaits them with `asyncio.gather()`.
+
+    Args:
+        func: An async function returning a list of coroutines.
+
+    Returns:
+        An async function returning the gathered results, in order.
+    """
 
     @wraps(func)
     async def wrapper(*args, **kwargs):
@@ -23,11 +32,15 @@ def gather_await(func):
 
 
 def _describe_result(uri: str, r) -> str:
-    """One-line summary of a single fetched result, for the diagnostic
-    logging below. Kept from the pre-2026-08-27 concurrent-fetch design
-    (see ``_fetch_sequential()``'s docstring) -- still useful for
-    spotting a wrong-shape response at a glance, even though nothing
-    here retries on it anymore; that's the caller's job now."""
+    """Summarize one fetched result in a line, for debug logging.
+
+    Args:
+        uri: The endpoint fetched.
+        r: The result (or exception).
+
+    Returns:
+        E.g. `"/json -> dict, keys=[...]"`.
+    """
     if isinstance(r, Exception):
         return f"{uri} -> {type(r).__name__}: {r}"
     if isinstance(r, dict):
@@ -38,49 +51,28 @@ def _describe_result(uri: str, r) -> str:
 
 
 async def _fetch_sequential(ip: str, uris: list[str]) -> list:
-    """Fetch each of ``uris`` from ``ip``, IN ORDER, on one connection.
+    """Fetch several endpoints from one device, in order, on one connection.
 
-    Replaces the original ``_fetch_concurrent()`` (2026-08-14 through
-    2026-08-26), which fired all ``uris`` at a device SIMULTANEOUSLY.
-    Retired 2026-08-27 after three separate real-hardware bug hunts
-    turned out to be the same root cause, confirmed via WLED firmware
-    source (``wled00/util.cpp``'s ``requestJSONBufferLock()``): every
-    ``/json*`` endpoint on one controller shares exactly one JSON
-    buffer/lock, so the device was NEVER going to service more than one
-    of these requests at a time no matter how they arrived. Concurrent
-    fetching bought no real parallelism here -- it only raced sockets for
-    a lock that only one could hold, and the losers failed in one of
-    three ways, all seen on real hardware: outright rejection
-    (``WLEDError(503, {"error": 3})``, ERR_NOBUF -- 100% reproducible on
-    ESP8266, whose lock-wait path skips waiting entirely outside a
-    yield-safe context), sporadic malformed bodies
-    (``WLEDInvalidResponseError``, seen on ESP32), or -- found
-    2026-08-27, the one that finally motivated this rewrite -- a
-    response that parses fine but is silently missing a key, no
-    exception raised at all (ArduinoJson dropping the tail of a shared,
-    size-limited JsonDocument under heap pressure). Fetching sequentially
-    removes the failure mode at the source instead of detecting and
-    retrying around it after the fact. See
-    ``wled-journal-2026-08-27-sequential-fetch-simplification.md`` for
-    the full history this replaces (including the short-lived
-    ``validators``/``max_retries`` retry apparatus this rewrite deletes).
+    Every `/json*` endpoint on a controller shares a single JSON buffer
+    lock, so concurrent requests to one device gain nothing and fail in
+    ways seen on real hardware: 503 `ERR_NOBUF` rejections (ESP8266),
+    malformed bodies (ESP32), or a response silently missing a key under
+    heap pressure. Fetching sequentially avoids all three.
 
-    Order matters for a response WLED builds into a shared, size-limited
-    buffer that can be truncated under heap pressure (see
-    ``Device.create()``'s own ``/json`` completeness check, in
-    ``device.py``) -- list that uri FIRST so it's fetched while the
-    device's heap is freshest, before this same call has made it serve
-    anything else.
+    List an endpoint whose response can be truncated under heap pressure
+    (`/json`) first, so it's served while the heap is freshest.
 
-    Does NOT defend against contention from OUTSIDE this call (e.g. the
-    WLED app, or another ``wled_control`` call, hitting the same device
-    at the same moment) -- that's a real, separate possibility this
-    function was never meant to guard against. A single connection can't
-    contend with itself, but it can still be genuinely busy from
-    elsewhere; ``Installation._create_one()``'s existing outer retry
-    (``installation.py``) already covers exactly this class of failure
-    (``WLEDConnectionError``/``WLEDInvalidResponseError``) one layer up,
-    around the whole ``Device.create()`` attempt.
+    Args:
+        ip: The controller's IP address or hostname.
+        uris: The endpoints to fetch, in order.
+
+    Returns:
+        The parsed responses, in `uris` order.
+
+    Raises:
+        WLEDError: If a request fails. Contention from outside this call
+            (e.g. the WLED app) isn't retried here; `Installation.create()`
+            retries connection failures around `Device.create()`.
     """
     h = WLED(ip)
     try:

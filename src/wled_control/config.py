@@ -1,58 +1,54 @@
-"""The installation config as an owned, structured model -- and as a file
-(roadmap item 14, section A's minimal model + section B's persistence).
+"""The installation config as a structured model, and as a file.
 
-Before this, the CFG dict was read once by ``Installation.create()`` and
-discarded, so a runtime change (``tag()``, ``add_tag_where()``) had nowhere
-real to go, a controller that failed to connect vanished from the only
-copy, and nothing could write a CFG back out except by re-printing it.
-``InstallationConfig`` is that copy: ``Installation.cfg`` keeps it after
-``create()``/``load()``, it holds every controller (including offline and
-``enabled: false`` ones) and every layout (including ones dropped for
-``maxseg``), and it round-trips through both a ``create()``-shaped dict and
-a JSON file without losing anything that was authored.
+`InstallationConfig` is the authored config, kept as `Installation.cfg`
+after `create()`/`load()`. It holds every controller (including offline
+and disabled ones) and every layout (including ones too big for a
+controller's `maxseg`), and round-trips through a `create()`-shaped dict
+and a JSON file without losing anything authored. The config is
+authoritative for everything authored: device facts (`device_state`)
+never modify it, and device-side names never flow back into it.
 
-Trust order (item 14 section B): the CFG is authoritative for everything
-authored. Device facts (``device_state.py``) never modify it, and
-device-side names never flow back into it.
+The file: one per installation, `~/.wled_control/installations/<name>.json`.
+Under `"controllers"` it's the `create()` dict, JSON-encoded, with each
+layout entry as one flat object on one line: `name`, the `Segment` fields
+as authored, and `tags` (sorted; omitted when empty).
 
-**The file.** One per installation, ``~/.wled_control/installations/
-<name>.json`` (``directory=``/``path=`` override it). Under
-``"controllers"`` it is today's ``create()`` dict, JSON-encoded; each
-layout entry is one flat object on one line -- ``name``, the ``Segment``
-fields as authored, and ``tags`` (sorted; omitted when empty):
-
-    {
-      "schema": 1,
-      "controllers": {
-        "t0": {
-          "ip": "192.0.2.10",
-          "named_segments": {
-            "split": [
-              {"name": "t0_trunk", "id": 0, "start": 0, "stop": 150, "bm": 0, "tags": ["primary", "trunk"]},
-              {"name": "t0_top", "id": 1, "start": 150, "stop": 260, "rev": true}
-            ]
-          }
-        },
-        "h0": {"ip": "192.0.2.20", "enabled": false, "named_segments": {}}
+```json
+{
+  "schema": 1,
+  "controllers": {
+    "t0": {
+      "ip": "192.0.2.10",
+      "named_segments": {
+        "split": [
+          {"name": "t0_trunk", "id": 0, "start": 0, "stop": 150, "rev": true},
+          {"name": "t0_top", "id": 1, "start": 150, "stop": 260, "tags": ["x"]}
+        ]
       }
-    }
+    },
+    "h0": {"ip": "192.0.2.20", "enabled": false, "named_segments": {}}
+  }
+}
+```
 
-Hand-editable. Unknown keys on an entry are an error (a typo like
-``"strat"`` would otherwise silently become a missing field); unknown
-keys on a controller or at the top level are preserved untouched.
-``"enabled": false`` keeps a controller in the file without ``load()``
-ever connecting to it (the inactive house controllers).
+The file is hand-editable. Unknown keys on an entry are an error (so a
+typo like `"strat"` can't silently become a missing field); unknown keys
+on a controller or at the top level are preserved. `"enabled": false`
+keeps a controller in the file without `load()` connecting to it.
 
-**Tool writes** (``save()``, and ``Installation``'s ``persist=True``
-paths) are atomic, copy the version being replaced into
-``installations/.history/<name>/<UTC timestamp>.json`` (the newest
-``HISTORY_DEPTH`` kept), and are refused with ``ConfigChangedOnDisk`` if
-the file's content changed since it was loaded or last written by this
-object -- a hand edit is never clobbered. ``"schema"`` newer than
-``SCHEMA_VERSION`` is refused for reading and writing.
+Tool writes (`save()` and `Installation`'s `persist=True` paths) are
+atomic, archive the replaced version under
+`installations/.history/<name>/` (newest `HISTORY_DEPTH` kept), and are
+refused with `ConfigChangedOnDisk` if the file changed since it was
+loaded or last written, so a hand edit is never clobbered. A `"schema"`
+newer than `SCHEMA_VERSION` is refused.
 
-**Offline import** (no controller contacted): ``InstallationConfig.
-from_dict(CFG).save("tree")``.
+Example:
+    Import a config dict without contacting any controller:
+
+    ```python
+    InstallationConfig.from_dict(CFG).save("tree")
+    ```
 """
 
 from __future__ import annotations
@@ -71,8 +67,11 @@ from wled_control._jsonfile import atomic_write_text, check_schema
 from wled_control.models import Segment
 
 DEFAULT_DIR = Path.home() / ".wled_control" / "installations"
+"""Where installation config files live by default."""
 SCHEMA_VERSION = 1
+"""The config file schema this version reads and writes."""
 HISTORY_DEPTH = 20
+"""How many archived versions of each config file are kept."""
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 _SEGMENT_FIELDS = tuple(f.name for f in dataclasses.fields(Segment) if not f.name.startswith("_"))
@@ -80,25 +79,40 @@ _CONTROLLER_KEYS = ("ip", "maxseg", "enabled", "named_segments")
 
 
 class ConfigError(ValueError):
-    """A config (dict or file) that can't be turned into the model --
-    the message names where (file, controller, layout, entry)."""
+    """A config dict or file that can't be turned into the model.
+
+    The message names where: file, controller, layout and entry.
+    """
 
 
 class ConfigChangedOnDisk(RuntimeError):
-    """The file changed on disk since this config was loaded or last
-    saved (most likely a hand edit). Nothing was written. Reload with
-    ``Installation.load()`` / ``InstallationConfig.load()`` and redo the
-    change, or save with ``overwrite=True`` to replace it deliberately
-    (the replaced version still goes to history)."""
+    """The config file changed on disk since it was loaded or last saved.
+
+    Most likely a hand edit. Nothing was written. Reload with
+    `Installation.load()` or `InstallationConfig.load()` and redo the
+    change, or save with `overwrite=True` to replace it deliberately (the
+    replaced version still goes to history).
+    """
 
 
 def _sha256(text: str) -> str:
+    """Return the hex SHA-256 of a string (UTF-8)."""
     return hashlib.sha256(text.encode()).hexdigest()
 
 
 def check_name(name: str) -> str:
-    """An installation name must be a plain file stem: letters, digits,
-    ``_``, ``-``, ``.``, not starting with ``.`` or ``-``."""
+    """Validate an installation name as a plain file stem.
+
+    Args:
+        name: Letters, digits, `_`, `-` and `.`, not starting with `.` or
+            `-`.
+
+    Returns:
+        The name, unchanged.
+
+    Raises:
+        ValueError: If the name isn't a plain file stem.
+    """
     if not isinstance(name, str) or not _NAME_RE.match(name):
         raise ValueError(
             f"installation name {name!r} must be a plain file name (letters, digits, "
@@ -108,8 +122,15 @@ def check_name(name: str) -> str:
 
 
 def list_names(directory: Optional[Path] = None) -> list[str]:
-    """Installation names with a file in ``directory`` (default
-    ``~/.wled_control/installations``)."""
+    """List the installation names that have a config file.
+
+    Args:
+        directory: Where to look. Defaults to
+            `~/.wled_control/installations/`.
+
+    Returns:
+        The names, sorted.
+    """
     d = Path(directory) if directory else DEFAULT_DIR
     return sorted(p.stem for p in d.glob("*.json")) if d.is_dir() else []
 
@@ -119,17 +140,33 @@ def list_names(directory: Optional[Path] = None) -> list[str]:
 
 @dataclass
 class LayoutEntry:
-    """One layout entry, exactly as authored: the CFG name, the
-    ``Segment`` (every field written, kept for round-trip -- what
-    ``set_layout()`` actually sends is decided by
-    ``segment_diff.layout_command_fields()``), and the CFG-declared tags."""
+    """One layout entry, exactly as authored."""
 
     name: str
+    """The segment's config name (also sent as `n`)."""
     segment: Segment
+    """The segment, with every authored field kept for round-trips.
+
+    What `set_layout()` actually sends is decided by
+    `segment_diff.layout_command_fields()`.
+    """
     tags: set[str] = field(default_factory=set)
+    """Tags declared in the config."""
 
     @classmethod
     def from_tuple(cls, entry: Any, where: str) -> "LayoutEntry":
+        """Build an entry from the `create()` tuple shape.
+
+        Args:
+            entry: `(name, Segment)` or `(name, Segment, tags)`.
+            where: Location for error messages.
+
+        Returns:
+            The entry.
+
+        Raises:
+            ConfigError: If `entry` isn't one of those shapes.
+        """
         if not isinstance(entry, (tuple, list)) or len(entry) not in (2, 3):
             raise ConfigError(f"{where}: an entry must be (name, Segment) or (name, Segment, tags), got {entry!r}")
         name, seg = entry[0], entry[1]
@@ -139,11 +176,20 @@ class LayoutEntry:
         return cls(name, seg, tags)
 
     def as_tuple(self) -> tuple:
-        """The ``create()``/``set_layout()`` entry shape: ``(name, Segment)``,
-        or ``(name, Segment, tags)`` when there are tags."""
+        """Return the `create()`/`set_layout()` entry shape.
+
+        Returns:
+            `(name, Segment)`, or `(name, Segment, tags)` with tags.
+        """
         return (self.name, self.segment, set(self.tags)) if self.tags else (self.name, self.segment)
 
     def to_json(self) -> dict:
+        """Return the file shape: one flat object.
+
+        Returns:
+            `{"name": ..., "id": ..., "start": ..., "stop": ..., <other
+            fields>, "tags": [...]}`, with `tags` omitted when empty.
+        """
         seg = self.segment.todict()
         out: dict[str, Any] = {"name": self.name}
         for k in ("id", "start", "stop"):
@@ -156,6 +202,19 @@ class LayoutEntry:
 
     @classmethod
     def from_json(cls, obj: Any, where: str) -> "LayoutEntry":
+        """Build an entry from its file shape.
+
+        Args:
+            obj: The entry object.
+            where: Location for error messages.
+
+        Returns:
+            The entry.
+
+        Raises:
+            ConfigError: If the object has unknown keys, or `name`, `id`
+                or `tags` are missing or the wrong type.
+        """
         if not isinstance(obj, dict):
             raise ConfigError(f"{where}: an entry must be an object, got {type(obj).__name__}")
         unknown = sorted(k for k in obj if k not in ("name", "tags") and k not in _SEGMENT_FIELDS)
@@ -175,18 +234,40 @@ class LayoutEntry:
 
 @dataclass
 class ControllerConfig:
-    """One controller's config. ``layouts`` holds every authored layout
-    (``Installation.layouts`` is the registered subset that fits the
-    controller's ``maxseg``). ``extra`` preserves unknown keys."""
+    """One controller's config."""
 
     ip: str
+    """The controller's IP address or hostname."""
     layouts: dict[str, list[LayoutEntry]] = field(default_factory=dict)
+    """Every authored layout, by name.
+
+    `Installation.layouts` holds the registered subset that fits the
+    controller's `maxseg`.
+    """
     maxseg: Optional[int] = None
+    """Segment cap override for firmware that doesn't report `maxseg`."""
     enabled: bool = True
+    """`False` keeps the controller in the config without connecting."""
     extra: dict[str, Any] = field(default_factory=dict)
+    """Unknown keys, preserved as-is."""
 
     @classmethod
     def from_dict(cls, ctrl_name: str, conf: Any) -> "ControllerConfig":
+        """Parse one controller from a `create()`-shaped dict.
+
+        Args:
+            ctrl_name: The controller's name.
+            conf: Its config dict.
+
+        Returns:
+            The controller config.
+
+        Raises:
+            TypeError: If `named_segments` isn't a dict (the removed list
+                form).
+            ConfigError: If `conf` isn't a dict, lacks `ip`, or has a
+                malformed entry.
+        """
         if not isinstance(conf, dict):
             raise ConfigError(f"controller {ctrl_name!r}: expected a dict, got {type(conf).__name__}")
         named = conf.get("named_segments")
@@ -215,6 +296,11 @@ class ControllerConfig:
         )
 
     def to_dict(self) -> dict:
+        """Return the `create()` dict shape, with `Segment` objects.
+
+        Returns:
+            The controller's config dict.
+        """
         out: dict[str, Any] = {"ip": self.ip}
         if self.maxseg is not None:
             out["maxseg"] = self.maxseg
@@ -227,6 +313,11 @@ class ControllerConfig:
         return out
 
     def to_json(self) -> dict:
+        """Return the file shape, with entries as flat objects.
+
+        Returns:
+            The controller's JSON object.
+        """
         out = {k: v for k, v in self.to_dict().items() if k != "named_segments"}
         out["named_segments"] = {
             lname: [e.to_json() for e in entries] for lname, entries in self.layouts.items()
@@ -235,6 +326,19 @@ class ControllerConfig:
 
     @classmethod
     def from_json(cls, ctrl_name: str, obj: Any, where: str) -> "ControllerConfig":
+        """Parse one controller from its file shape.
+
+        Args:
+            ctrl_name: The controller's name.
+            obj: Its JSON object.
+            where: Location for error messages.
+
+        Returns:
+            The controller config.
+
+        Raises:
+            ConfigError: If the object is malformed.
+        """
         if not isinstance(obj, dict):
             raise ConfigError(f"{where}: controller {ctrl_name!r} must be an object")
         if not isinstance(obj.get("ip"), str):
@@ -263,24 +367,39 @@ class ControllerConfig:
 
 @dataclass
 class InstallationConfig:
-    """The whole installation config. ``name``/``path`` are set once it's
-    backed by a file (``load()``/``save()``); ``_disk_sha`` is the file
-    content's hash as of that load/save -- the on-disk-change guard."""
+    """The whole installation config, optionally backed by a file."""
 
     controllers: dict[str, ControllerConfig] = field(default_factory=dict)
+    """Every controller, by name."""
     extra: dict[str, Any] = field(default_factory=dict)
+    """Unknown top-level file keys, preserved as-is."""
     name: Optional[str] = None
+    """The installation name, once backed by a file."""
     path: Optional[Path] = None
+    """The backing file, once `load()` or `save()` has run."""
     _disk_sha: Optional[str] = field(default=None, repr=False)
+    """Hash of the file as last loaded or saved (the on-disk-change guard)."""
 
     # -- dict (create()'s input shape) --
 
     @classmethod
     def from_dict(cls, cfg: Any) -> "InstallationConfig":
-        """Parse a ``create()``-shaped dict (``{ctrl_name: {"ip": ...,
-        "named_segments": {layout: [entries]}, ...}}``). No I/O. Keeps the
-        caller's ``Segment`` objects (no copies), like ``create()`` always
-        has."""
+        """Parse a `create()`-shaped dict. No I/O.
+
+        Keeps the caller's `Segment` objects rather than copying them.
+
+        Args:
+            cfg: `{ctrl_name: {"ip": ..., "named_segments": {layout:
+                [entries]}, ...}}`, or an `InstallationConfig` (returned
+                as-is).
+
+        Returns:
+            The config.
+
+        Raises:
+            ConfigError: If `cfg` or a controller is malformed.
+            TypeError: If a `named_segments` is in the removed list form.
+        """
         if isinstance(cfg, InstallationConfig):
             return cfg
         if not isinstance(cfg, dict):
@@ -288,13 +407,22 @@ class InstallationConfig:
         return cls({n: ControllerConfig.from_dict(n, c) for n, c in cfg.items()})
 
     def to_dict(self) -> dict:
-        """Back to a ``create()``-shaped dict (``Segment`` objects and tag
-        sets; ``"enabled": False`` only for disabled controllers)."""
+        """Return a `create()`-shaped dict.
+
+        Returns:
+            `{ctrl_name: {...}}` with `Segment` objects and tag sets;
+            `"enabled": False` only for disabled controllers.
+        """
         return {n: c.to_dict() for n, c in self.controllers.items()}
 
     # -- JSON --
 
     def to_json(self) -> dict:
+        """Return the file's JSON object.
+
+        Returns:
+            `{"schema": ..., "controllers": {...}, <extra keys>}`.
+        """
         return {
             "schema": SCHEMA_VERSION,
             "controllers": {n: c.to_json() for n, c in self.controllers.items()},
@@ -303,6 +431,20 @@ class InstallationConfig:
 
     @classmethod
     def from_json(cls, data: Any, where: str = "<config>") -> "InstallationConfig":
+        """Parse a config file's JSON object.
+
+        Args:
+            data: The parsed file.
+            where: Location for error messages.
+
+        Returns:
+            The config (not yet backed by a file).
+
+        Raises:
+            ConfigError: If the object is malformed.
+            SchemaVersionError: If the schema is newer than supported.
+            ValueError: If `data` isn't an object or `"schema"` is invalid.
+        """
         check_schema(data, Path(where), SCHEMA_VERSION)
         controllers = data.get("controllers")
         if not isinstance(controllers, dict):
@@ -313,13 +455,21 @@ class InstallationConfig:
         )
 
     def dumps(self) -> str:
-        """The file text: indented structure, one layout entry per line."""
+        """Return the file text: indented, one layout entry per line."""
         return _dumps(self.to_json()) + "\n"
 
     def to_python(self, var: str = "CFG") -> str:
-        """A pasteable Python literal of the ``create()`` dict (needs
-        ``Segment`` in scope), in the notebook's ``(name, Segment(...),
-        {tags})`` style."""
+        """Render the `create()` dict as a pasteable Python literal.
+
+        In `(name, Segment(...), {tags})` style; evaluating it needs
+        `Segment` in scope.
+
+        Args:
+            var: The variable name to assign.
+
+        Returns:
+            The source text.
+        """
         lines = [f"{var} = {{"]
         for cname, c in self.controllers.items():
             lines.append(f"    {cname!r}: {{")
@@ -347,14 +497,40 @@ class InstallationConfig:
 
     @staticmethod
     def path_for(name: str, directory: Optional[Path] = None) -> Path:
+        """Return the config file path for an installation name.
+
+        Args:
+            name: The installation name (validated by `check_name()`).
+            directory: The config directory. Defaults to
+                `~/.wled_control/installations/`.
+
+        Returns:
+            `<directory>/<name>.json`.
+        """
         return (Path(directory) if directory else DEFAULT_DIR) / f"{check_name(name)}.json"
 
     @classmethod
     def load(
         cls, name: Optional[str] = None, *, path: Optional[Path] = None, directory: Optional[Path] = None
     ) -> "InstallationConfig":
-        """Read ``installations/<name>.json`` (or ``path``) into the model
-        and remember its hash for the on-disk-change guard."""
+        """Read a config file and back the config with it.
+
+        Args:
+            name: The installation name.
+            path: An explicit file path, instead of `name`.
+            directory: The directory to look up `name` in. Defaults to
+                `~/.wled_control/installations/`.
+
+        Returns:
+            The config, backed by the file.
+
+        Raises:
+            ValueError: If neither `name` nor `path` is given.
+            ConfigError: If the file isn't valid JSON or is malformed.
+            SchemaVersionError: If the file's schema is newer than
+                supported.
+            FileNotFoundError: If the file doesn't exist.
+        """
         if path is None:
             if name is None:
                 raise ValueError("load() needs a name or a path")
@@ -372,8 +548,12 @@ class InstallationConfig:
         return cfg
 
     def changed_on_disk(self) -> bool:
-        """True if the backing file's content differs from what this object
-        last loaded or wrote (or the file is gone)."""
+        """Return whether the backing file changed since last load or save.
+
+        Returns:
+            `True` if its content differs or it's gone; `False` if it's
+            unchanged or the config isn't file-backed.
+        """
         if self.path is None or self._disk_sha is None:
             return False
         try:
@@ -382,6 +562,11 @@ class InstallationConfig:
             return True
 
     def check_unchanged(self) -> None:
+        """Refuse to continue if the backing file changed on disk.
+
+        Raises:
+            ConfigChangedOnDisk: If `changed_on_disk()` is true.
+        """
         if self.changed_on_disk():
             raise ConfigChangedOnDisk(
                 f"{self.path} changed on disk since it was loaded (a hand edit?) -- "
@@ -398,16 +583,29 @@ class InstallationConfig:
         overwrite: bool = False,
         history: int = HISTORY_DEPTH,
     ) -> Path:
-        """Write the config to ``installations/<name>.json`` (or ``path``;
-        default: the file it's already backed by). Atomic; the version
-        being replaced is copied to ``.history/<name>/`` first (newest
-        ``history`` kept).
+        """Write the config atomically and back the config with the file.
 
-        Refused (nothing written) with ``ConfigChangedOnDisk`` if this
-        object's own backing file changed on disk since load/last save, and
-        with ``FileExistsError`` if the target is some other existing file
-        -- ``overwrite=True`` skips both checks (the old content still goes
-        to history). Afterwards this object is backed by the target."""
+        The replaced version is archived under `.history/<name>/` first.
+
+        Args:
+            name: The installation name. Defaults to the backing file.
+            path: An explicit file path, instead of `name`.
+            directory: The directory to write `name` into. Defaults to
+                `~/.wled_control/installations/`.
+            overwrite: Skip both refusal checks below (the old content is
+                still archived).
+            history: How many archived versions to keep.
+
+        Returns:
+            The path written.
+
+        Raises:
+            ConfigChangedOnDisk: If the backing file changed on disk since
+                load or last save.
+            FileExistsError: If the target is a different existing file.
+            ValueError: If no name is given and the config isn't
+                file-backed, or the name is invalid.
+        """
         if path is None:
             if name is None:
                 if self.path is None:
@@ -434,7 +632,16 @@ class InstallationConfig:
         return path
 
     def history(self, name: Optional[str] = None, directory: Optional[Path] = None) -> list[Path]:
-        """This config's archived versions, oldest first."""
+        """List this config's archived versions.
+
+        Args:
+            name: The installation name. Defaults to this config's name.
+            directory: The config directory. Defaults to the backing
+                file's directory.
+
+        Returns:
+            Archived file paths, oldest first.
+        """
         name = name or self.name
         if name is None:
             return []
@@ -447,6 +654,7 @@ class InstallationConfig:
 
 
 def _archive(path: Path, name: str, keep: int) -> None:
+    """Copy a config file into its history directory, pruning to `keep`."""
     hist = path.parent / ".history" / name
     hist.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
@@ -462,8 +670,11 @@ def _archive(path: Path, name: str, keep: int) -> None:
 
 
 def _dumps(value: Any, indent: int = 0) -> str:
-    """JSON with dicts indented, lists of objects one object per line, and
-    everything else compact -- so a layout reads one entry per line."""
+    """Serialize JSON so each layout entry reads on one line.
+
+    Dicts are indented, lists of objects get one object per line, and
+    everything else is compact.
+    """
     pad, inner = "  " * indent, "  " * (indent + 1)
     if isinstance(value, dict):
         if not value:

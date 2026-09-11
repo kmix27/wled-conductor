@@ -1,66 +1,54 @@
-"""Device facts: which layout was last pushed to each controller, and
-exactly what was sent (roadmap item 14 section B, decision 5).
+"""Device facts: which layout was last pushed to each controller.
 
-The first fact that dies with a Python session is which layout each
-controller is on. ``layout_drift()`` can infer it from live geometry, but
-inference is ambiguous for layouts that share geometry and blind after a
-reboot without a boot preset -- and a ``LAYOUT`` diff against the *current*
-CFG can't tell "the device drifted" from "the CFG was edited since the
-layout was applied". This store remembers what was actually pushed, so
-both questions have an answer in a fresh session.
+Which layout a controller is on is lost when a Python session ends.
+`layout_drift()` can infer it from live geometry, but that's ambiguous
+for layouts sharing geometry, and a diff against the current config
+can't tell "the device drifted" from "the config was edited since". This
+store remembers exactly what was pushed, so both questions have an answer
+in a fresh session.
 
-Trust order: the CFG (dict or file) stays authoritative for everything
-authored. This store only describes what was pushed and when -- it never
-modifies the CFG, device-side names never flow back into it, and nothing
-is ever pushed from it automatically.
+The config stays authoritative for everything authored: this store only
+describes what was pushed and when, and nothing is ever pushed from it.
+It's written by `Device.update()` after a successful layout push and read
+by `Device.create()` to seed `active_layout`/`applied_layout` (source
+`"stored"`).
 
-Written only by ``Device.update()`` after a push that applied a staged
-layout succeeded (``Installation.set_layout(...).sync()``); read by
-``Device.create()`` to seed ``active_layout``/``applied_layout``
-(source ``"stored"``).
+Stored at `~/.wled_control/device_state.json`, keyed by
+`DeviceIdentity.key` (MAC, else IP) rather than the config's controller
+name. Every call re-reads the file and every write is an atomic
+read-modify-write, so two devices or notebook kernels never overwrite
+each other with a stale copy.
 
-On-disk location: ``~/.wled_control/device_state.json`` (overridable per
-store). Keyed by ``DeviceIdentity.key`` (mac, else ip) -- not the CFG's
-``ctrl_name`` label, same reasoning as the other stores. Unlike
-``BoundaryIndexStore``/``SyncedPresetStore`` it re-reads the file on every
-call and writes read-modify-write atomically, so two ``Device`` objects
-(or two notebook kernels) recording pushes never overwrite each other's
-entries with a stale in-memory copy.
-
-On-disk shape (``"schema"`` = ``SCHEMA_VERSION``; a newer schema is
-refused, see ``_jsonfile.check_schema()``):
-
-    {
-      "schema": 1,
-      "devices": {
-        "mac:aabbccddeeff": {
-          "ip": "192.0.2.10",
-          "name": "t0",
-          "applied": {
-            "layout": "split",
-            "at": "2026-09-11T02:14:05.123456+00:00",
-            "fingerprint": "3f2a9c...",
-            "entries": [
-              {"id": 0, "start": 0, "stop": 150, "n": "t0_trunk",
-               "rev": false, "mi": false, "grp": 1, "spc": 0, "of": 0, "bm": 0},
-              ...
-            ]
-          },
-          "log": [
-            {"at": "...", "layout": "split", "fingerprint": "3f2a9c...", "segments": 6},
-            ...
-          ]
-        }
-      }
+```json
+{
+  "schema": 1,
+  "devices": {
+    "mac:aabbccddeeff": {
+      "ip": "192.0.2.10",
+      "name": "t0",
+      "applied": {
+        "layout": "split",
+        "at": "2026-09-11T02:14:05.123456+00:00",
+        "fingerprint": "3f2a9c...",
+        "entries": [
+          {"id": 0, "start": 0, "stop": 150, "n": "t0_trunk",
+           "rev": false, "mi": false, "grp": 1, "spc": 0, "of": 0, "bm": 0}
+        ]
+      },
+      "log": [
+        {"at": "...", "layout": "split", "fingerprint": "3f2a9c...",
+         "segments": 6}
+      ]
     }
+  }
+}
+```
 
-``entries`` are ``{"id": ..., **segment_diff.layout_command_fields()}``
-per layout entry -- the structure ``set_layout()`` sends (geometry, the
-CFG name as ``n``, the structural fields with firmware defaults filled in,
-2D fields when set). Appearance seeded onto brand-new ids
-(``inherit_appearance``) is deliberately not recorded: a layout is
-structure only. ``log`` keeps the last ``LOG_LIMIT`` pushes (oldest first);
-``ip``/``name`` are last-seen metadata only.
+`entries` are `{"id": ..., **segment_diff.layout_command_fields()}` per
+layout entry: exactly the structure `set_layout()` sends. Appearance
+seeded onto new ids is not recorded, since a layout is structure only.
+`log` keeps the last `LOG_LIMIT` pushes, oldest first; `ip`/`name` are
+last-seen metadata only. A newer `"schema"` is refused.
 """
 
 from __future__ import annotations
@@ -77,37 +65,53 @@ from wled_control.boundary_finder import DeviceIdentity
 from wled_control.models import Segment
 
 DEFAULT_STORE_PATH = Path.home() / ".wled_control" / "device_state.json"
+"""Where the device-facts store lives by default."""
 SCHEMA_VERSION = 1
+"""The store file schema this version reads and writes."""
 LOG_LIMIT = 20
+"""How many pushes each controller's log keeps."""
 
 
 def fingerprint(entries: Sequence[dict]) -> str:
-    """Stable short hash of a list of pushed entries (key order doesn't
-    matter). Equal fingerprints mean ``set_layout()`` would send exactly
-    the same structure."""
+    """Return a stable short hash of pushed layout entries.
+
+    Key order doesn't matter. Equal fingerprints mean `set_layout()` would
+    send exactly the same structure.
+
+    Args:
+        entries: The pushed entries.
+
+    Returns:
+        A 16-character hex digest.
+    """
     blob = json.dumps(list(entries), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
 @dataclass(frozen=True)
 class AppliedLayout:
-    """What was last pushed to one controller by ``set_layout()``.
-
-    ``source`` is ``"session"`` when this ``Device`` pushed it itself,
-    ``"stored"`` when it was read from ``device_state.json`` at
-    ``create()`` time. ``layout`` can be ``None`` for a push made through
-    ``Device.stage_layout()`` without a layout name."""
+    """What `set_layout()` last pushed to one controller."""
 
     layout: Optional[str]
+    """The layout name; `None` for a `stage_layout()` push without one."""
     entries: tuple[dict, ...]
+    """The pushed entries, `{"id": ..., **layout_command_fields()}` each."""
     at: str
+    """When it was pushed, as a UTC ISO 8601 timestamp."""
     fingerprint: str
+    """`fingerprint()` of `entries`."""
     source: str = "session"
+    """`"session"` if pushed by this `Device`, `"stored"` if read from disk."""
 
     def as_layout_entries(self) -> list[tuple[str, Segment]]:
-        """The pushed entries as ``(name, Segment)`` layout entries, so
-        they can go through the same ``LAYOUT`` comparison as a CFG layout
-        (``segment_diff.compare_layout()``)."""
+        """Return the pushed entries as `(name, Segment)` layout entries.
+
+        Lets them go through the same `LAYOUT` comparison as a config
+        layout (`segment_diff.compare_layout()`).
+
+        Returns:
+            The entries, named by their pushed `n`.
+        """
         out = []
         for e in self.entries:
             fields = {k: v for k, v in e.items() if k != "id"}
@@ -115,6 +119,11 @@ class AppliedLayout:
         return out
 
     def to_record(self) -> dict:
+        """Return the store's `"applied"` record for this layout.
+
+        Returns:
+            `{"layout", "at", "fingerprint", "entries"}`.
+        """
         return {
             "layout": self.layout,
             "at": self.at,
@@ -124,6 +133,15 @@ class AppliedLayout:
 
     @classmethod
     def from_record(cls, rec: dict, source: str = "stored") -> "AppliedLayout":
+        """Build from a store `"applied"` record.
+
+        Args:
+            rec: The record.
+            source: The `source` to set.
+
+        Returns:
+            The applied layout (fingerprint recomputed if missing).
+        """
         entries = tuple(dict(e) for e in rec.get("entries") or [])
         return cls(
             layout=rec.get("layout"),
@@ -135,6 +153,15 @@ class AppliedLayout:
 
     @classmethod
     def new(cls, layout: Optional[str], entries: Sequence[dict]) -> "AppliedLayout":
+        """Build a record for a push made now, in this session.
+
+        Args:
+            layout: The layout name.
+            entries: The pushed entries.
+
+        Returns:
+            The applied layout, timestamped now.
+        """
         entries = tuple(dict(e) for e in entries)
         return cls(
             layout=layout,
@@ -146,11 +173,19 @@ class AppliedLayout:
 
 
 class DeviceStateStore:
-    """Read-on-every-call, atomic read-modify-write on every record -- see
-    the module docstring for why this store (unlike the older ones) never
-    trusts an in-memory copy."""
+    """The device-facts store (see the module docstring).
+
+    Re-reads the file on every call and writes atomically, never trusting
+    an in-memory copy.
+    """
 
     def __init__(self, path: Optional[Path] = None, log_limit: int = LOG_LIMIT):
+        """Open (or lazily create) a store file.
+
+        Args:
+            path: The store file. Defaults to `DEFAULT_STORE_PATH`.
+            log_limit: How many pushes each controller's log keeps.
+        """
         self.path = Path(path) if path else DEFAULT_STORE_PATH
         self.log_limit = log_limit
 
@@ -158,6 +193,7 @@ class DeviceStateStore:
         return f"DeviceStateStore({self.path})"
 
     def _load(self) -> dict:
+        """Read and validate the store (empty if the file doesn't exist)."""
         if not self.path.exists():
             return {"schema": SCHEMA_VERSION, "devices": {}}
         data = read_json(self.path)
@@ -168,17 +204,47 @@ class DeviceStateStore:
         return data
 
     def applied(self, identity: DeviceIdentity) -> Optional[AppliedLayout]:
-        """The last layout recorded for this controller, or ``None``."""
+        """Return the last layout recorded for a controller.
+
+        Args:
+            identity: The controller's identity.
+
+        Returns:
+            The applied layout (source `"stored"`), or `None`.
+
+        Raises:
+            ValueError: If the store file is malformed.
+            SchemaVersionError: If the store's schema is too new.
+        """
         rec = (self._load()["devices"].get(identity.key) or {}).get("applied")
         return AppliedLayout.from_record(rec, source="stored") if rec else None
 
     def log(self, identity: DeviceIdentity) -> list[dict]:
-        """This controller's push log, oldest first (at most ``log_limit``)."""
+        """Return a controller's push log.
+
+        Args:
+            identity: The controller's identity.
+
+        Returns:
+            `{"at", "layout", "fingerprint", "segments"}` records, oldest
+            first, at most `log_limit`.
+        """
         return list((self._load()["devices"].get(identity.key) or {}).get("log") or [])
 
     def record_applied(self, identity: DeviceIdentity, applied: AppliedLayout) -> None:
-        """Record a successful layout push: replaces the controller's
-        ``applied`` record and appends to its bounded log."""
+        """Record a successful layout push.
+
+        Replaces the controller's `applied` record and appends to its
+        bounded log.
+
+        Args:
+            identity: The controller's identity.
+            applied: The pushed layout.
+
+        Raises:
+            OSError: If the file can't be written.
+            ValueError: If the existing store file is malformed.
+        """
         data = self._load()
         data["schema"] = SCHEMA_VERSION
         dev = data["devices"].setdefault(identity.key, {})
@@ -198,8 +264,11 @@ class DeviceStateStore:
         atomic_write_json(self.path, data, sort_keys=True)
 
     def forget(self, identity: DeviceIdentity) -> None:
-        """Drop everything recorded for one controller (e.g. hardware
-        retired). Nothing else calls this."""
+        """Drop everything recorded for one controller (e.g. retired hardware).
+
+        Args:
+            identity: The controller's identity.
+        """
         data = self._load()
         if data["devices"].pop(identity.key, None) is not None:
             atomic_write_json(self.path, data, sort_keys=True)

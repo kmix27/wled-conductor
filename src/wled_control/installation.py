@@ -1,72 +1,63 @@
-"""Multi-controller installation: the layer that solves "WLED is per-device."
+"""Multi-controller installation: one namespace across many WLED devices.
 
-Provides an interface to send unified commands to multiple configured 
-WLED devices through the JSON API.  
+WLED's UI and JSON API are scoped to a single controller. An
+`Installation` owns several `Device` instances and merges their named
+segments into one flat namespace (`seg_idx`), so a single call can target
+segments by name, substring or tag across every controller.
 
-An ``Installation`` owns two or more
-``Device`` instances and merges each of their named segments into one flat
-namespace (``self.seg_idx``), so a single call can target segments by name or
-substring across every controller in the installation instead of you having
-to loop over devices by hand.
-
-Takes a chained approach to building commands, most methods return an Installation object allowing you 
-to accumulate changes that can be sent once. 
-
-Sending a concurrent single command to all devices keeps motion effects better aligned than WLED's 
-own UDP send/receive as there's no introduced latency between nodes.
+Most methods queue changes and return the installation, so commands
+chain; `sync()` pushes them to every controller concurrently. A single
+concurrent push keeps motion effects better aligned than WLED's own UDP
+sync, which adds latency between nodes.
 
 Example:
-```
-# configure two WLED devices each driving 8 strings of 130 pixels.
-# named_segments is always a {layout_name: [entries]} dict -- one or more
-# named layouts per controller, applied with set_layout().
+    ```python
+    # Two controllers, each driving 8 strings of 130 pixels.
+    # named_segments is a {layout_name: [entries]} dict, applied with
+    # set_layout().
+    CFG = {
+        "device_1": {"ip": "<device_1_ip>",
+            "named_segments": {
+                "strings": [
+                    ("string_00", Segment(id=0, start=0, stop=130)),
+                    ("string_01", Segment(id=1, start=130, stop=260)),
+                    # ...
+                    ("string_07", Segment(id=7, start=910, stop=1040)),
+                ],
+            },
+        },
+        "device_2": {"ip": "<device_2_ip>",
+            "named_segments": {
+                "strings": [
+                    ("string_10", Segment(id=0, start=0, stop=130)),
+                    # ...
+                    ("string_17", Segment(id=7, start=910, stop=1040)),
+                ],
+            },
+        },
+    }
 
-CFG = {
-    "device_1": {"ip": "<device_1_ip>",
-         "named_segments": {
-             "strings": [('string_00', Segment(id=0, start=0, stop=130)),
-                         ('string_01', Segment(id=1, start=130, stop=260)),
-                         # ...
-                         ('string_07', Segment(id=7, start=910, stop=1040))],
-         },
-    },
-    "device_2": {"ip": "<device_2_ip>",
-         "named_segments": {
-             "strings": [('string_10', Segment(id=0, start=0, stop=130)),
-                         # ...
-                         ('string_17', Segment(id=7, start=910, stop=1040))],
-         },
-    },
-}
+    inst = await Installation.create(CFG)
 
-# register the installation providing controll over the entire space at once
-my_installation = await Installation.create(CFG)
+    # create() never pushes geometry; pick a layout (one POST per controller).
+    await inst.set_layout("strings").sync()
 
-# create() never pushes geometry -- pick a layout (one POST per controller)
-await my_installation.set_layout("strings").sync()
+    # Chain a command; sync() sends it to both controllers concurrently.
+    # Only fields that differ from the current state are sent.
+    await inst.seg(fx=102, bri=255).pal(27).sync()
 
-# chain together a command 
-# the final call to .sync() sends the command to both controllers concurrently
-await my_installation.seg(fx=102, bri=255).pal(27).sync()
+    # Step back through previous states.
+    await inst.revert(steps=1)
 
-# Tracks past present and desired future state of your devices
-# commands built and sent with .sync() are diff'd against the present state of all configured controllers
-# only the necessary changes are sent
-# .revert() allows you to easilly return to previous states
-await my_installation.revert(steps=1)
+    # set_layout() is local until sync(), so a layout switch and a look
+    # can be pushed together as one command per controller.
+    await inst.set_layout("strings").state(ps=21).sync()
 
-# set_layout() is chainable the same way -- it's a synchronous, local-only
-# call (see its docstring), so a layout switch and an appearance update can
-# be built up and pushed together as one command per controller:
-await my_installation.set_layout("string").state(ps=21).sync()
-
-# set_layout()'s optional ctrl_name restricts a switch to one controller --
-# for an asymmetric Installation where different controllers want different
-# layouts applied in the same chain:
-await my_installation.set_layout("layout_a", "device_1") \
-    .set_layout("layout_b", "device_2") \
-    .sync()
-```
+    # ctrl_name restricts a switch to one controller.
+    await inst.set_layout("layout_a", "device_1") \\
+        .set_layout("layout_b", "device_2") \\
+        .sync()
+    ```
 """
 
 from __future__ import annotations
@@ -98,31 +89,65 @@ from wled_control.tag_query import parse_tag_query
 
 
 class Installation:
-    """A named collection of :class:`Device` controllers treated as one unit."""
+    """A named collection of `Device` controllers treated as one unit.
+
+    Build one with `Installation.create()` (from a config dict) or
+    `Installation.load()` (from a config file). Each connected controller
+    is also an attribute named after its config key (`inst.h0`).
+
+    Methods that take segment selectors resolve them across every
+    controller: `seg_kwd` (name substring, or a list of them),
+    `seg_tags`/`tag_mode` (flat tag match), `where_tags` (a boolean tag
+    expression, see `tag_query`) and `exclude_kwd`.
+    """
 
     def __init__(self, **kwargs):
+        """Initialize from already-connected devices.
+
+        Prefer `Installation.create()` or `Installation.load()`.
+
+        Args:
+            ctrl (required): `{ctrl_name: Device}` for every connected
+                controller.
+            boundary_store_path (optional): Path for the boundary index
+                store. Defaults to `~/.wled_control/boundary_indices.json`.
+            synced_preset_store_path (optional): Path for the synced preset
+                store. Defaults to `~/.wled_control/synced_presets.json`.
+            device_state (optional): The shared `DeviceStateStore`.
+                Defaults to one at `~/.wled_control/device_state.json`.
+            cfg (optional): The `InstallationConfig` this was built from.
+                Defaults to an empty config.
+        """
         self._ctrl: dict[str, Device] = kwargs["ctrl"]
         self.ctrl: list[Device] = []
+        """Connected devices, in config order."""
         self.seg_idx: dict[str, dict] = {}
-        # Roadmap item 5 (tagging). self.seg_tags is the single source of
-        # truth for every named segment's tags, both device-declared (via
-        # named_segments/layout entries -- see Device.named_tags) and
-        # runtime-added (via tag()/untag() below); self.tag_idx mirrors it
-        # the other way, {tag: {name, ...}}, the same "forward index +
-        # reverse index" shape self.seg_idx already uses for names. Both
-        # rebuilt by _rebuild_seg_idx().
+        """`{segment_name: {"cidx": ctrl_index, "sidx": segment_id}}`.
+
+        The flat name index every selector resolves against; rebuilt after
+        layout changes.
+        """
         self.seg_tags: dict[str, set[str]] = {}
+        """`{segment_name: {tag, ...}}`: declared plus runtime tags."""
         self.tag_idx: dict[str, set[str]] = {}
+        """`{tag: {segment_name, ...}}`: the reverse of `seg_tags`."""
         self.failed: dict[str, Exception] = {}
+        """`{ctrl_name: exception}` for controllers that were unreachable."""
         self.boundaries = BoundaryIndexStore(kwargs.get("boundary_store_path"))
-        # {ctr_name: {layout_name: [(name, Segment), ...]}} -- populated
-        # from the CFG's "named_segments" dict at create() time (the only
-        # accepted shape since list-form was removed, 2026-09-10), or by
-        # hand, and consumed by set_layout().
+        """Recorded segment-boundary indices (see `mark_boundary()`)."""
         self.layouts: dict[str, dict[str, list[tuple[str, Segment]]]] = {}
+        """`{ctrl_name: {layout_name: [(name, Segment), ...]}}`.
+
+        The layouts `set_layout()` can apply, registered from the config's
+        `named_segments` (minus any that exceed the controller's
+        `maxseg`).
+        """
         self.curr_layout = None
+        """The last layout name passed to `set_layout()`, installation-wide."""
         self.identity_by_ctrl: dict[str, DeviceIdentity] = {}
+        """`{ctrl_name: DeviceIdentity}` for connected controllers."""
         self.ctrl_by_identity_key: dict[str, str] = {}
+        """`{DeviceIdentity.key: ctrl_name}`, the reverse of the above."""
         for k, v in self._ctrl.items():
             self.ctrl.append(v)
             setattr(self, k, v)
@@ -131,65 +156,50 @@ class Installation:
             self.ctrl_by_identity_key[v.device_identity.key] = k
         self._rebuild_seg_idx()
         self._synced_presets = SyncedPresetStore(kwargs.get("synced_preset_store_path"))
-        # Device facts (roadmap item 14 section B): which layout each
-        # controller was last pushed, shared with every Device created by
-        # create(). Read-only from here; Device.update() writes it.
         self.device_state: DeviceStateStore = kwargs.get("device_state") or DeviceStateStore()
-        # The config itself (roadmap item 14 section A's minimal model),
-        # kept after create()/load(): every controller -- including ones
-        # that failed to connect or are "enabled": false -- and every
-        # authored layout, including ones self.layouts doesn't register
-        # because they exceed maxseg. File-backed once load()/save_cfg()
-        # has run (self.cfg.path). See config.py.
+        """Which layout each controller was last pushed (shared with devices).
+
+        Read-only here; `Device.update()` writes it.
+        """
         self.cfg: InstallationConfig = kwargs.get("cfg") or InstallationConfig()
+        """The installation's config, as authored.
+
+        Includes controllers that failed to connect or are disabled, and
+        layouts too big to register. File-backed once `load()` or
+        `save_cfg()` has run (`cfg.path`).
+        """
 
     def _available_preset_sync_slots(self, ctrl_names=None) -> set:
-        """Preset ids free on EVERY targeted controller (all registered
-        controllers if ctrl_names is None) -- the id space sync_save()
-        can write to without needing overwrite=True. Deliberately an
-        intersection, not a union: an id only counts as "available" if
-        it's free EVERYWHERE it needs to be, so writing to it can never
-        silently clobber an existing preset on some other controller."""
+        """Return preset ids free on every targeted controller.
+
+        An intersection, not a union, so writing to one of these ids can
+        never clobber an existing preset on another controller.
+
+        Args:
+            ctrl_names: Controllers to check. Defaults to all connected.
+
+        Returns:
+            The free preset ids.
+        """
         names = ctrl_names if ctrl_names is not None else list(self._ctrl)
         if not names:
             return set()
         return set.intersection(*(self._ctrl[n]._available_preset_slots for n in names))
 
     def _rebuild_seg_idx(self) -> None:
-        """Rebuild ``self.seg_idx`` (the flat ``{name: {"cidx":, "sidx":}}``
-        map every seg_kwd/name lookup reads) from each controller's current
-        ``named_seg_index``. Called at construction time, and again after
-        ``set_layout()`` changes what's actually live on a controller --
-        without this, name-based lookups (``installation.seg(seg_kwd=...)``,
-        etc.) would keep pointing at whatever layout was active when the
-        Installation was first created.
+        """Rebuild `seg_idx`, `seg_tags` and `tag_idx` from the devices.
 
-        Also rebuilds ``self.seg_tags``/``self.tag_idx`` (roadmap item 5,
-        tagging) in the same pass, since both are keyed by the same
-        segment names that just changed:
+        Called at construction and after every `sync()`, so name lookups
+        follow layout changes. Tags for names no longer live are dropped
+        (so they can't leak onto a segment that later reuses the name),
+        and each device's declared `named_tags` are merged in by union,
+        so runtime tags on still-live names survive.
 
-        - Any tag entry for a name no longer present in the fresh
-          ``seg_idx`` is dropped -- a segment name a layout switch just
-          retired shouldn't leave an orphaned tag behind that could later
-          "leak" onto an unrelated segment that happens to reuse the name.
-        - Each still-live device's ``named_tags`` (its CFG/layout-declared
-          tags -- e.g. the basic-layouts generator's auto-applied
-          ``"overlay"`` tag) are merged in with set union, never a wipe --
-          so tags added at runtime via ``tag()`` on a name that's still
-          live survive repeated ``_rebuild_seg_idx()`` calls (every
-          ``sync()`` triggers one, whether or not that particular sync
-          touched layouts at all).
-
-        Known, accepted limitation: because the merge is a union rather
-        than a replace, calling ``untag()`` to remove a tag that's
-        declared directly in a device's ``named_tags`` (rather than added
-        at runtime) only removes it until the next rebuild re-merges it
-        back in. To permanently drop a device-declared tag, use
-        ``untag(name, tag, persist=True)`` (a file-backed installation;
-        it edits the config entry and the device's declared tags), or edit
-        the CFG/layout definition itself -- plain ``untag()`` is for
-        runtime-only tags, or for temporarily overriding a declared one
-        between syncs.
+        Note:
+            Because declared tags are re-merged, a plain `untag()` of a
+            declared tag only lasts until the next rebuild. Use
+            `untag(..., persist=True)` or edit the config to remove one
+            permanently.
         """
         self.seg_idx = {}
         for i, device in enumerate(self.ctrl):
@@ -220,87 +230,52 @@ class Installation:
         synced_preset_store_path: Optional[Path] = None,
         device_state_path: Optional[Path] = None,
     ) -> "Installation":
-        """Build an Installation from a config dict, e.g. ``{"h0": {"ip": ...,
-        "named_segments": {"strings": [...], "split": [...]}}, "h1":
-        {...}}``.
+        """Connect to every enabled controller in a config.
 
-        A controller that fails with ``wled.WLEDConnectionError`` (which
-        covers its ``WLEDConnectionTimeoutError`` subclass too -- an
-        unreachable/offline device, not a bug) is retried up to ``retries``
-        more times, waiting ``retry_delay`` seconds between attempts. Any
-        other exception type propagates immediately instead of being
-        retried or absorbed, so a real bug doesn't get silently mistaken
-        for a flaky device.
+        Nothing is pushed: each controller keeps its live segments until
+        `set_layout()`. Each controller's last applied layout is seeded
+        from the device-facts store (`active_layout`, source `"stored"`),
+        report-only.
 
-        If a controller is still unreachable after all attempts, the
-        Installation is still built from whichever controllers *did* come
-        up. The missing controller just never gets its named attribute set
-        (``installation.h1`` raises a normal ``AttributeError`` if code
-        tries to use it), every failure is warned about once
-        (``RuntimeWarning``), and all of them are collected on
-        ``installation.failed`` (``{ctr_name: exception}``) so they're
-        queryable later too, not just visible in a warning that scrolled
-        past.
+        Unreachable controllers (`WLEDConnectionError`, including
+        timeouts, or a truncated `/json`) are retried; if still down, the
+        installation is built from the rest, a `RuntimeWarning` names each
+        failure, and they're collected on `failed`. Any other exception
+        propagates, so a real bug isn't mistaken for a flaky device.
 
-        ``boundary_store_path`` overrides where found segment-boundary
-        indices (see ``mark_boundary``/``ruler_sweep`` below) are persisted
-        -- defaults to ``~/.wled_control/boundary_indices.json`` if not
-        given. Records are keyed by controller hardware identity (MAC),
-        so they survive re-running ``create()`` regardless of this path
-        staying the same.
+        Every layout in `named_segments` is registered on `layouts`,
+        except one with more segments than that controller's `maxseg`,
+        which is dropped with a `RuntimeWarning` (see
+        `_drop_oversized_layouts()`).
 
-        ``synced_preset_store_path`` overrides where sync_save()'s
-        Installation-synced-preset bookkeeping (see ``sync_save``/
-        ``sync_coverage``/``clear_synced_store``) is persisted --
-        defaults to ``~/.wled_control/synced_presets.json`` if not
-        given.
+        Args:
+            ctr_conf: A config dict, e.g. `{"h0": {"ip": ...,
+                "named_segments": {"strings": [...]}}, ...}`, or an
+                `InstallationConfig`. `named_segments` must be a
+                `{layout_name: [entries]}` dict; other per-controller keys
+                are ignored but preserved. Kept in full as `cfg`, so
+                `save_cfg()` never drops anything authored. Controllers
+                with `"enabled": False` are kept but never contacted.
+            retries: Extra connection attempts per unreachable controller.
+            retry_delay: Seconds between attempts.
+            boundary_store_path: Where boundary indices are stored.
+                Defaults to `~/.wled_control/boundary_indices.json`.
+                Records are keyed by hardware identity, not by path.
+            synced_preset_store_path: Where `sync_save()` bookkeeping is
+                stored. Defaults to `~/.wled_control/synced_presets.json`.
+            device_state_path: Where applied layouts are stored. Defaults
+                to `~/.wled_control/device_state.json`.
 
-        ``device_state_path`` overrides where device facts are kept
-        (``~/.wled_control/device_state.json``; see ``device_state.py``):
-        every successful ``set_layout()`` push records the layout and the
-        exact structure sent, and ``create()`` seeds each controller's
-        ``active_layout``/``applied_layout`` from it (source
-        ``"stored"``). Report-only: nothing is pushed, and a stored layout
-        the CFG no longer matches is left for ``layout_drift()`` to
-        report.
+        Returns:
+            The installation.
 
-        ``ctr_conf`` may also be an ``InstallationConfig`` (``load()``
-        passes one). Either way the parsed config is kept as ``self.cfg``
-        -- all of it, including controllers that fail to connect and
-        layouts too big to register -- so ``save_cfg()``/``persist=True``
-        never drop anything authored. A controller with ``"enabled":
-        False`` is kept in ``cfg`` but never contacted.
-
-        ``named_segments`` must be a ``{layout_name: [entries]}`` dict --
-        one or more named layouts per controller (see
-        ``print_basic_layouts()``/``set_layout()``). Nothing is applied at
-        create time: each controller keeps whatever segments are already
-        live on it until ``set_layout()`` is called explicitly, e.g.
-        ``await (await Installation.create(CFG)).set_layout("strings").sync()``.
-        The old flat-list form (applied immediately at create time via
-        ``make_named_segs()``) was removed 2026-09-10 -- it honored a
-        different field set than ``set_layout()`` (sent every non-None
-        ``Segment`` field, including appearance, and the ``Segment``'s own
-        ``n`` instead of the CFG name). A list now raises ``TypeError``
-        before any controller is contacted; wrap it as ``{"<name>":
-        [...]}``, or run ``print_cfg_with_rebuilt_tags(cfg)``, which prints
-        a list-form CFG back out in dict form. A controller with no
-        ``named_segments`` key is fine (no layouts registered). Other
-        per-controller keys besides ``"ip"``/``"named_segments"``/
-        ``"maxseg"`` are ignored (e.g. a leftover ``"uniform_len_segs"``).
-
-        Every layout in the dict is registered on
-        ``self.layouts[ctr_name]``, EXCEPT one whose segment count exceeds
-        that controller's ``maxseg`` (live field, or this conf's
-        ``"maxseg"`` override) -- that layout is dropped with a
-        ``RuntimeWarning`` instead, since it could never actually be
-        applied (see ``_drop_oversized_layouts()``); the CFG can still
-        name it (e.g. a config shared across controllers with different
-        capacities), it just won't be selectable via ``set_layout()`` on
-        this particular controller.
+        Raises:
+            TypeError: If a controller's `named_segments` is a list (the
+                removed list form), before any controller is contacted.
+                Wrap it as `{"<name>": [...]}` or convert it with
+                `print_cfg_with_rebuilt_tags()`.
         """
-        # Parsed (and validated -- a list-form named_segments raises
-        # TypeError here) before any controller is contacted.
+        # Validated (list-form named_segments raises) before any controller is contacted.
         cfg = InstallationConfig.from_dict(ctr_conf)
         enabled = {n: c for n, c in cfg.controllers.items() if c.enabled}
 
@@ -344,14 +319,7 @@ class Installation:
         inst.failed = failed
         for ctr_name, lc in layouts_conf_by_ctrl.items():
             layouts_by_name = {name: [e.as_tuple() for e in entries] for name, entries in lc.items()}
-            # A layout that can't physically fit this controller's maxseg
-            # is dropped here (warned, not silently), same filter
-            # print_basic_layouts()/print_installation_basic_layouts()
-            # apply before printing -- so a stale/hand-edited CFG that
-            # still names an oversized layout doesn't register it as
-            # available (and therefore selectable via set_layout()) only
-            # to fail validation later when someone actually tries to
-            # apply it.
+            # Same maxseg filter the layout printers apply, so oversized layouts aren't selectable.
             inst.layouts[ctr_name] = inst._drop_oversized_layouts(
                 ctrl[ctr_name], layouts_by_name
             )
@@ -366,20 +334,30 @@ class Installation:
         directory: Optional[Path] = None,
         **create_kwargs,
     ) -> "Installation":
-        """Build an Installation from its config file,
-        ``~/.wled_control/installations/<name>.json`` (``path``/
-        ``directory`` override where) -- ``create()`` with the file's
-        contents, plus the file backing that ``persist=True``/
-        ``save_cfg()`` write back to. Other keyword arguments go to
-        ``create()`` (``retries``, store paths, ...).
+        """Connect to an installation described by its config file.
 
-        Nothing is pushed: like ``create()``, controllers keep whatever is
-        live until ``set_layout()``. Each controller's last applied layout
-        comes back from the device-facts store (``active_layout``, source
-        ``"stored"``); if the file no longer matches it (layout renamed,
-        entries edited), ``layout_drift()`` reports that -- report only.
-        ``"enabled": false`` controllers are kept in ``cfg`` but not
-        contacted. See ``config.py`` for the file format.
+        `create()` with the file's contents, plus the file backing that
+        `persist=True` and `save_cfg()` write back to. Nothing is pushed.
+        If the file no longer matches a controller's stored applied
+        layout (layout renamed, entries edited), `layout_drift()` reports
+        it. See `config` for the file format.
+
+        Args:
+            name: The installation name; reads
+                `~/.wled_control/installations/<name>.json`.
+            path: An explicit config file path, instead of `name`.
+            directory: The directory to look up `name` in.
+            retries (optional): Passed to `create()`. Defaults to 2.
+            retry_delay (optional): Passed to `create()`. Defaults to 2.0.
+            boundary_store_path (optional): Passed to `create()`.
+                Defaults to `~/.wled_control/boundary_indices.json`.
+            synced_preset_store_path (optional): Passed to `create()`.
+                Defaults to `~/.wled_control/synced_presets.json`.
+            device_state_path (optional): Passed to `create()`. Defaults
+                to `~/.wled_control/device_state.json`.
+
+        Returns:
+            The installation, backed by the config file.
         """
         cfg = InstallationConfig.load(name, path=path, directory=directory)
         return await cls.create(cfg, **create_kwargs)
@@ -392,43 +370,68 @@ class Installation:
         directory: Optional[Path] = None,
         overwrite: bool = False,
     ) -> Path:
-        """Write this installation's config (``self.cfg`` -- the CFG as
-        authored, not runtime-only tags) to
-        ``~/.wled_control/installations/<name>.json``, and back the
-        installation with that file from now on (``persist=True``,
-        ``Installation.load(name)``). Atomic; a replaced version goes to
-        ``installations/.history/<name>/`` (newest 20 kept).
+        """Write the config to a file and back the installation with it.
 
-        ``name`` defaults to the file it's already backed by. Refuses
-        (``ConfigChangedOnDisk``) if that file was edited since it was
-        loaded, and (``FileExistsError``) to replace a different existing
-        file unless ``overwrite=True``. For a CFG dict with controllers
-        that are offline or shouldn't be contacted, use the no-network
-        path instead: ``InstallationConfig.from_dict(CFG).save(name)``.
-        Returns the path written."""
+        Writes `cfg` (the config as authored, not runtime-only tags) and
+        uses that file for later `persist=True` edits and
+        `Installation.load(name)`. The write is atomic; a replaced version
+        goes to `installations/.history/<name>/` (newest 20 kept). To save
+        a config without connecting to anything, use
+        `InstallationConfig.from_dict(CFG).save(name)`.
+
+        Args:
+            name: The installation name. Defaults to the file already
+                backing the installation.
+            path: An explicit file path, instead of `name`.
+            directory: The directory to write `name` into. Defaults to
+                `~/.wled_control/installations/`.
+            overwrite: Whether to replace a different existing file.
+
+        Returns:
+            The path written.
+
+        Raises:
+            ConfigChangedOnDisk: If the backing file was edited since it
+                was loaded.
+            FileExistsError: If the target is a different existing file
+                and `overwrite` is false.
+        """
         return self.cfg.save(name, path=path, directory=directory, overwrite=overwrite)
 
     def print_cfg(self, var: str = "CFG") -> str:
-        """Print (and return) ``self.cfg`` as a pasteable Python literal --
-        the ``create()`` dict in the notebook's ``(name, Segment(...),
-        {tags})`` style, including persisted tag edits. Needs ``Segment``
-        in scope to evaluate."""
+        """Print the config as a pasteable Python literal.
+
+        The `create()` dict in `(name, Segment(...), {tags})` style,
+        including persisted tag edits. Evaluating it needs `Segment` in
+        scope.
+
+        Args:
+            var: The variable name to assign in the printed code.
+
+        Returns:
+            The printed text.
+        """
         text = self.cfg.to_python(var)
         print(text)
         return text
 
     def _identity_for(self, ctr_name: str) -> DeviceIdentity:
-        """Build a DeviceIdentity for a configured controller -- delegates
-        to Device.device_identity, the canonical construction path (see
-        that property's docstring)."""
+        """Return a connected controller's `DeviceIdentity`."""
         return self._ctrl[ctr_name].device_identity
 
     async def _bus_identity_for(self, device: Device, global_index: int) -> BusIdentity:
-        """Resolve which physical bus/output a global pixel index lives on,
-        fetching ``device.buses`` first if it hasn't been already (see
-        ``Device.fetch_buses()``). This is what lets boundary records stay
-        correctly scoped per physical string instead of clobbering across
-        segments/strings that happen to share a label."""
+        """Resolve which physical bus a global pixel index lives on.
+
+        Fetches `device.buses` first if needed. Keeps boundary records
+        scoped per physical string.
+
+        Args:
+            device: The controller.
+            global_index: A device-wide pixel index.
+
+        Returns:
+            The covering bus's identity.
+        """
         if device.buses is None:
             await device.fetch_buses()
         return BusIdentity.from_bus(device.bus_for_index(global_index))
@@ -436,22 +439,24 @@ class Installation:
     async def mark_boundary(
         self, ctr_name: str, label: str, index: int, seg_id: int = 0
     ) -> None:
-        """Record a found segment-boundary index for a controller (see
-        roadmap item 3 / ruler_sweep below), scoped to the PHYSICAL bus/
-        output it's actually on -- so the same label recorded on different
-        physical strings (e.g. "trunk_end" on string 1 and string 3) is
-        kept independent instead of clobbering, regardless of how the
-        pixel space is currently sliced into segments. Persisted
-        immediately so it survives re-running Installation.create().
+        """Record a found segment-boundary index on a controller.
 
-        ``index`` is the segment-LOCAL pixel index -- the same one
-        illuminate_index/ruler_sweep/bisect_boundary/boundary_slider all
-        work in (WLED's "i" field addresses within a segment, not the
-        whole device -- confirmed via kno.wled.ge's JSON API docs).
-        ``seg_id`` identifies which segment's current ``start`` offset to
-        resolve that local index against, in order to (a) find the
-        physical bus it lands on and (b) derive the global index -- both
-        get stored alongside the local one.
+        Scoped to the physical bus the pixel is on, so the same label on
+        different strings (e.g. `"trunk_end"` on strings 1 and 3) is kept
+        separately, however the pixel space is currently sliced into
+        segments. Persisted immediately.
+
+        Args:
+            ctr_name: The controller.
+            label: The boundary label, e.g. `"trunk_end"`. Use the
+                `<stem>_start`/`<stem>_end` convention so the setup wizard
+                can reconstruct regions.
+            index: The segment-local pixel index (the space
+                `illuminate_index()`, `ruler_sweep()`, `bisect_boundary()`
+                and `boundary_slider()` work in).
+            seg_id: The segment whose current `start` the local index is
+                relative to. Determines the bus and the global index,
+                which are stored alongside the local index.
         """
         device = self._ctrl[ctr_name]
         global_index = device.state.seg[seg_id].start + index
@@ -459,11 +464,16 @@ class Installation:
         self.boundaries.mark(self._identity_for(ctr_name), bus, label, index, global_index)
     
     async def mark_uniform_boundary(self, ctr_name:str, label:str,  index:int ) -> None:
-        """ Applies the same boundary label for all bus locations (strings) on a controller at the given index. 
-            ``index`` is the segment-LOCAL pixel index -- the same one
-            illuminate_index/ruler_sweep/bisect_boundary/boundary_slider all
-            work in (WLED's "i" field addresses within a segment, not the
-            whole device -- confirmed via kno.wled.ge's JSON API docs).
+        """Record the same boundary label at the same index on every segment.
+
+        Calls `mark_boundary()` once per segment, so it's only correct when
+        segments map 1:1 onto physical strings. `mark_bus_bounds()` avoids
+        that assumption.
+
+        Args:
+            ctr_name: The controller.
+            label: The boundary label.
+            index: The segment-local pixel index, applied to each segment.
         """
         device = self._ctrl[ctr_name]
         for i in range(device.n_seg):
@@ -472,30 +482,22 @@ class Installation:
     async def mark_bus_bounds(
         self, ctr_name: str, start_label: str = "bus_start", end_label: str = "bus_end"
     ) -> None:
-        """Mark every physical bus/string on a controller with its own
-        first-pixel and last-pixel boundary, derived directly from
-        confirmed bus geometry (``Device.buses``, from ``GET /json/cfg``)
-        rather than resolved through a segment's ``start`` offset the way
-        ``mark_boundary``/``mark_uniform_boundary`` do.
+        """Mark every physical bus's first and last pixel as boundaries.
 
-        This sidesteps the segment<->bus 1:1 assumption
-        ``mark_uniform_boundary`` makes (true on the tree install today
-        only by coincidence of routing constraints -- not true in general;
-        see ``wled-journal-2026-08-15-physical-bus-scoping.md``) by reading
-        each bus's own ``start``/``len`` straight off its ``Bus`` record
-        instead of going through ``device.state.seg[seg_id].start``. Every
-        bus gets exactly two entries regardless of how many segments
-        currently overlay it.
+        Derived from bus geometry (`Device.buses`, from `/json/cfg`)
+        rather than through a segment's `start`, so it doesn't assume
+        segments map 1:1 onto strings. Every bus gets exactly two entries.
+        These also serve as known-correct reference points next to
+        hand-marked boundaries in `get_boundaries_all()`. Fetches
+        `device.buses` first if needed.
 
-        Also doubles as a guaranteed-correct reference point next to any
-        hand-marked boundary -- e.g. a mis-marked ``upper_branch_end``
-        sitting one past a bus's real last pixel is immediately visible
-        next to a correctly-derived ``bus_end`` via ``get_boundaries_all()``.
+        Args:
+            ctr_name: The controller.
+            start_label: Label for each bus's first pixel.
+            end_label: Label for each bus's last pixel.
 
-        Fetches ``device.buses`` first if it hasn't been already. Labels
-        default to ``"bus_start"``/``"bus_end"``; override if you'd rather
-        use different names (e.g. to match ``"string_start"``/
-        ``"string_end"`` terminology).
+        Raises:
+            ValueError: If a bus is missing `start`/`len` data.
         """
         device = self._ctrl[ctr_name]
         if device.buses is None:
@@ -514,23 +516,35 @@ class Installation:
             )
 
     async def get_boundaries(self, ctr_name: str, seg_id: int = 0) -> dict[str, dict]:
-        """``{label: {"local": idx, "global": idx}}`` previously recorded
-        for the physical bus that segment ``seg_id`` currently lives on
-        (resolved via its current ``start`` offset -- works regardless of
-        how segments have been split/renamed since the boundary was
-        marked, since the physical bus itself is what's actually being
-        looked up). Use ``get_boundaries_all()`` to see every physical
-        bus's boundaries on a controller at once."""
+        """Return the boundaries recorded for the bus a segment lives on.
+
+        The bus is resolved from the segment's current `start`, so this
+        works however segments were split or renamed since marking. May
+        fetch `device.buses`.
+
+        Args:
+            ctr_name: The controller.
+            seg_id: A segment on the bus of interest.
+
+        Returns:
+            `{label: {"local": index, "global": index}}`.
+        """
         device = self._ctrl[ctr_name]
         global_index = device.state.seg[seg_id].start
         bus = await self._bus_identity_for(device, global_index)
         return self.boundaries.get(self._identity_for(ctr_name), bus)
 
     def get_boundaries_all(self, ctr_name: str) -> dict[str, dict[str, dict]]:
-        """``{bus_key: {label: {"local":, "global":}}}`` across every
-        physical bus recorded for a controller -- doesn't need to resolve
-        a specific segment/bus, so (unlike ``get_boundaries()``) this
-        doesn't touch the network."""
+        """Return every recorded boundary on a controller, grouped by bus.
+
+        Unlike `get_boundaries()`, never touches the network.
+
+        Args:
+            ctr_name: The controller.
+
+        Returns:
+            `{bus_key: {label: {"local": index, "global": index}}}`.
+        """
         return self.boundaries.get_all_buses(self._identity_for(ctr_name))
 
     def _partition_bus_into_regions(
@@ -540,29 +554,29 @@ class Installation:
         bus_start_label: str,
         bus_end_label: str,
     ) -> list[tuple[str, int, int]]:
-        """Reconstruct the named regions that partition one physical bus,
-        from its recorded boundary markers plus the bus's own ground-truth
-        start/len (``Device.buses``) as an always-available fallback pair
-        of sentinels -- so this works even for a bus ``mark_bus_bounds()``
-        was never run on.
+        """Reconstruct the named regions that partition one physical bus.
 
-        Algorithm: every marker whose label matches ``"<stem>_start"``/
-        ``"<stem>_end"`` (a label that doesn't fit this convention -- e.g.
-        a future freeform landmark, see roadmap item 5 -- is skipped with
-        a warning, not silently dropped) is combined with two synthetic
-        sentinel markers at the bus's own first/last local pixel, then
-        sorted by local index. Walking consecutive pairs: a pair exactly 1
-        index apart is a seam between two regions (no room for a region of
-        its own -- e.g. one region's ``_end`` sitting right next to the
-        next region's ``_start``); a pair further apart is one region,
-        named from whichever side isn't the sentinel stem (falling back to
-        a placeholder name if both sides are the sentinel -- i.e. no
-        interior markers at all yet on this bus).
+        Every `<stem>_start`/`<stem>_end` marker is combined with two
+        sentinels at the bus's own first and last pixel (so this works
+        even without `mark_bus_bounds()`) and sorted by index. Consecutive
+        markers 1 apart are a seam; further apart, they bound a region
+        named after the non-sentinel stem (`"unnamed"` if there is none).
 
-        Returns ``[(region_name, local_start, local_end), ...]`` sorted by
-        ``local_start``, both ends inclusive (matching how boundaries are
-        already recorded -- e.g. ``trunk_end=39`` is the trunk's own last
-        pixel, not one past it).
+        Args:
+            bus: The physical bus.
+            bus_boundaries: `{label: {"local": ..., "global": ...}}`
+                recorded on this bus.
+            bus_start_label: The label treated as the start sentinel.
+            bus_end_label: The label treated as the end sentinel.
+
+        Returns:
+            `[(region_name, local_start, local_end), ...]` sorted by start,
+            both ends inclusive (as boundaries are recorded).
+
+        Warns:
+            RuntimeWarning: For labels outside the `_start`/`_end`
+                convention (skipped), and for regions whose two sides name
+                different stems.
         """
         sentinel_stem = (
             bus_start_label[: -len("_start")]
@@ -624,42 +638,26 @@ class Installation:
         bus_start_label: str = "bus_start",
         bus_end_label: str = "bus_end",
     ) -> list[tuple[str, int, int, int]]:
-        """Roadmap item 4 ("setup wizard") core: reconstruct one
-        controller's named regions from previously-recorded boundaries
-        (``mark_boundary()``/``mark_uniform_boundary()``/
-        ``mark_bus_bounds()``) as structured ``(name, seg_id, global_start,
-        global_stop)`` tuples, in id order. This is the single source of
-        truth ``_generate_segment_config()`` (formats these into pasteable
-        source lines) and ``_generate_basic_layout_records()``'s
-        ``"boundary"`` pattern both build on.
+        """Reconstruct a controller's named regions from recorded boundaries.
 
-        Reconstructs each physical bus's named regions via a fencepost
-        walk over its ``"<stem>_start"``/``"<stem>_end"`` markers (see
-        ``_partition_bus_into_regions()`` for the algorithm) -- a bus with
-        no interior markers yet still gets one placeholder segment
-        spanning its whole range (named ``"<ctr>_s<i>_unnamed"``), so
-        every physical string shows up ready to rename/subdivide, rather
-        than being silently skipped.
+        The setup wizard's core, shared by `_generate_segment_config()`
+        and the `"boundary"` basic-layout pattern. Each bus is partitioned
+        by `_partition_bus_into_regions()`; a bus with no interior markers
+        still gets one whole-bus `"<ctr>_s<i>_unnamed"` segment. Names are
+        `"<ctr_name>_s<i>_<region>"`, where `<i>` is the bus's position in
+        ascending `start` order (the order strings are configured in
+        WLED), not its GPIO pin. Names are unique but share the region
+        word, so `seg(seg_kwd="trunk")` works across controllers.
+        Produces one non-overlapping partition per bus and never touches a
+        live device (beyond fetching buses if needed).
 
-        Segment names are built as ``"<ctr_name>_s<i>_<region>"``,
-        where ``<i>`` is NOT the physical GPIO pin -- it's that bus's
-        position when every bus on the controller is sorted by ascending
-        global ``start``, i.e. the order the strings were actually
-        configured in WLED. Pin number is real hardware identity (what
-        ``BoundaryIndexStore`` keys boundaries on) but isn't a stable or
-        meaningful ordering for a human-facing name -- string index is.
-        Every generated name is globally unique (controller + string
-        index + region), while still sharing the plain region word as a
-        substring, so e.g. ``installation.seg(seg_kwd="trunk", ...)`` keeps
-        working as a cross-controller selector once this config is in
-        place.
+        Args:
+            ctr_name: The controller.
+            bus_start_label: The label treated as each bus's start.
+            bus_end_label: The label treated as each bus's end.
 
-        Never applies anything to a live device itself.
-
-        Deliberately produces a single non-overlaying partition per bus
-        -- generating multiple overlaying named layouts from the same
-        boundary data is a noted future extension (see roadmap item 9),
-        not built here.
+        Returns:
+            `[(name, seg_id, global_start, global_stop), ...]` in id order.
         """
         device = self._ctrl[ctr_name]
         if device.buses is None:
@@ -684,36 +682,24 @@ class Installation:
                 seg_id += 1
         return records
 
-    # Matches a name stem that's a run of letters followed by a run of
-    # digits (e.g. "t0", "s2", "h1") -- the shape every controller/string
-    # index stem in this codebase's naming convention takes.
+    # A stem like "t0", "s2" or "h1": letters followed by a digit run.
     _STEM_INDEX_RE = re.compile(r"^[a-zA-Z]+(\d+)$")
 
     @staticmethod
     def _stem_tags(name: str) -> set[str]:
-        """Derive auto-tags from a segment name's underscore-separated
-        stems (roadmap item 5, expanded).
+        """Derive auto-tags from a segment name's underscore-separated stems.
 
-        Every non-empty stem becomes its own tag verbatim, e.g.
-        ``"t0_s2_upper_branch"`` -> ``{"t0", "s2", "upper", "branch"}`` --
-        so a segment can be targeted by controller, string index, or any
-        word in its name without a hand-maintained tag for each.
+        Every stem becomes a tag (`"t0_s2_upper_branch"` gives `{"t0",
+        "s2", "upper", "branch"}`), and each `<letters><digits>` stem adds
+        `"even"` or `"odd"` from its digits. If stems disagree on parity,
+        both parity tags are present; combine with a stem tag to
+        disambiguate. A pure function of the name.
 
-        Additionally, any stem shaped like ``<letters><digits>`` (e.g.
-        ``"t0"``, ``"s2"``, ``"h1"``) contributes a parity tag --
-        ``"even"`` or ``"odd"`` -- based on its trailing digit run, so
-        "every even string" or "every odd controller" is a plain
-        ``seg_tags`` query rather than something hand-tagged per segment.
-        If a name's stems disagree on parity (e.g. an odd controller, even
-        string), both parity tags end up in the set -- there's no single
-        correct parity for the whole name, so both stay available for a
-        more specific query (``tag_mode="all"`` against a stem tag plus a
-        parity tag) to disambiguate.
+        Args:
+            name: The segment name.
 
-        Pure function of the name -- no device/segment state needed, so
-        it's equally usable while generating a fresh layout and while
-        rebuilding tags on an already-hand-edited CFG (see
-        ``print_cfg_with_rebuilt_tags()``).
+        Returns:
+            The derived tags.
         """
         tags: set[str] = set()
         for stem in name.split("_"):
@@ -737,43 +723,30 @@ class Installation:
         mi: Optional[bool] = False,
         extra: Optional[dict] = None,
     ) -> str:
-        """One segment record as a pasteable ``("name", Segment(id=..,
-        start=.., stop=.., rev=False, mi=False, bm=0), {tags})`` source
-        line -- used by ``_generate_segment_records()``'s 4-tuples (``bm``
-        defaults to ``0``, no explicit ``tags``) and ``_generate_basic_
-        layout_records()``'s 6-tuples (``bm`` always passed explicitly --
-        ``0`` for a primary entry, the caller's ``overlay_bm`` for an
-        overlay entry; ``tags`` carries each pattern's context tag, e.g.
-        every overlay segment's ``"overlay"`` tag).
+        """Render one segment record as a pasteable config line.
 
-        ``bm`` defaulting to ``0`` (rather than being omitted) matters:
-        WLED only updates the fields present in an outgoing diff, so a
-        segment id that previously carried a non-default blend mode from
-        a different, overlay-using layout would otherwise silently keep
-        it after switching to a layout whose generated config never
-        mentions ``bm`` at all -- confirmed against real hardware
-        (2026-08-23). Pass ``bm=None`` explicitly to opt back out and omit
-        the field entirely, if some future caller genuinely needs to.
+        Produces `("name", Segment(id=.., start=.., stop=.., rev=False,
+        mi=False, bm=0), {tags})`. The tag set is always the name's
+        `_stem_tags()` plus any explicit `tags`, so pattern tags like
+        `"overlay"` are kept.
 
-        **Auto-tagging (roadmap item 5, expanded):** every rendered line
-        always includes the name's stem/parity tags from ``_stem_tags()``
-        unioned with whatever explicit ``tags`` the caller passed -- so a
-        pattern-level context tag like ``"overlay"`` is never lost, and
-        every printed segment now carries a full, name-derived tag set
-        with no separate opt-in required. Since a name always has at
-        least one stem, the printed line is now always the 3-tuple form
-        (the old bare-2-tuple output only happened when ``tags`` was
-        empty/omitted, which no name can produce anymore) -- pasted into
-        a CFG, ``Device._normalize_named_entry()`` accepts it exactly the
-        same either way.
+        Args:
+            name: The segment name.
+            seg_id: The segment id.
+            start: The global start index.
+            stop: The global stop index (exclusive).
+            bm: Blend mode. Rendered explicitly by default, since an id
+                that carried a non-default `bm` from an overlay layout
+                would otherwise keep it. `None` omits the field.
+            tags: Extra tags to add to the stem tags.
+            rev: Reverse flag; `None` renders as `False`.
+            mi: Mirror flag; `None` renders as `False`.
+            extra: Other `Segment` fields to render verbatim, in order,
+                between `mi` and `bm` (so re-printing a hand-edited entry
+                never drops a field).
 
-        ``rev``/``mi`` default to ``False`` (what every generator emits);
-        ``extra`` is any other ``Segment`` fields to render verbatim, in
-        order, between ``mi`` and ``bm`` -- used by
-        ``print_cfg_with_rebuilt_tags()`` so re-printing a hand-edited
-        entry never drops a field it carried (``grp``, ``of``, a stray
-        ``fx``, ...). A ``None`` ``rev``/``mi`` renders as ``False``, the
-        value ``stage_layout()`` sends for an unset one.
+        Returns:
+            The source line.
         """
         bm_part = f", bm={bm}" if bm is not None else ""
         extra_part = "".join(f", {k}={v!r}" for k, v in (extra or {}).items())
@@ -791,14 +764,20 @@ class Installation:
         bus_start_label: str = "bus_start",
         bus_end_label: str = "bus_end",
     ) -> list[str]:
-        """One controller's generated regions (see
-        ``_generate_segment_records()``) formatted as pasteable
-        ``("name", Segment(id=.., start=.., stop=.., rev=False,
-        mi=False))`` source lines. Private -- the reusable core both
-        ``print_segment_config()`` (one controller) and
-        ``_generate_installation_config()`` (every controller) build on;
-        neither wraps it in a ``named_segments =`` assignment or a ``CFG``
-        dict, that's the callers' job."""
+        """Format a controller's generated regions as pasteable config lines.
+
+        Shared by `print_segment_config()` and
+        `_generate_installation_config()`, which add the surrounding
+        `named_segments`/`CFG` wrapper.
+
+        Args:
+            ctr_name: The controller.
+            bus_start_label: The label treated as each bus's start.
+            bus_end_label: The label treated as each bus's end.
+
+        Returns:
+            One `_format_segment_record()` line per region.
+        """
         records = await self._generate_segment_records(ctr_name, bus_start_label, bus_end_label)
         return [self._format_segment_record(*record) for record in records]
 
@@ -809,15 +788,23 @@ class Installation:
         bus_end_label: str = "bus_end",
         layout_name: str = "boundary",
     ) -> str:
-        """Print one controller's generated boundaries as a pasteable
-        ``named_segments = {layout_name: [...]}`` block -- a single layout,
-        in the dict form ``create()`` requires (see
-        ``_generate_segment_records()`` for the reconstruction algorithm
-        and naming scheme). ``layout_name`` defaults to ``"boundary"``,
-        the same name ``print_basic_layouts()`` gives this exact geometry.
-        Also returns the printed text, so a notebook cell can eyeball it
-        while a caller that wants it programmatically (a test, writing it
-        to a file) doesn't have to re-derive it from stdout."""
+        """Print a controller's boundary-derived layout as pasteable config.
+
+        A `named_segments = {layout_name: [...]}` block with one layout,
+        reconstructed from recorded boundaries (see
+        `_generate_segment_records()` for the naming scheme). Never
+        touches a live device's segments.
+
+        Args:
+            ctr_name: The controller.
+            bus_start_label: The label treated as each bus's start.
+            bus_end_label: The label treated as each bus's end.
+            layout_name: The layout name to print. `"boundary"` matches
+                the name `print_basic_layouts()` gives this geometry.
+
+        Returns:
+            The printed text.
+        """
         lines = await self._generate_segment_config(ctr_name, bus_start_label, bus_end_label)
         if lines:
             seg_body = ",\n        ".join(lines)
@@ -833,10 +820,15 @@ class Installation:
         bus_start_label: str = "bus_start",
         bus_end_label: str = "bus_end",
     ) -> dict[str, list[str]]:
-        """``{ctr_name: [line, ...]}`` -- ``_generate_segment_config()``'s
-        output for every controller in this Installation, keyed by name.
-        Private; ``print_installation_config()`` is the public entry point
-        that formats this into a pasteable ``CFG`` dict."""
+        """Return `_generate_segment_config()` output for every controller.
+
+        Args:
+            bus_start_label: The label treated as each bus's start.
+            bus_end_label: The label treated as each bus's end.
+
+        Returns:
+            `{ctr_name: [line, ...]}`.
+        """
         return {
             name: await self._generate_segment_config(name, bus_start_label, bus_end_label)
             for name in self._ctrl
@@ -848,14 +840,19 @@ class Installation:
         bus_end_label: str = "bus_end",
         layout_name: str = "boundary",
     ) -> str:
-        """Print the full ``CFG`` dict needed to initialize this entire
-        Installation from recorded boundary data -- one block per
-        controller, each with ``"ip"`` and a single-layout
-        ``"named_segments": {layout_name: [...]}`` dict, ready to paste in
-        place of a hand-written HOUSE/TREE config and apply with
-        ``set_layout(layout_name)``. ``layout_name`` defaults to
-        ``"boundary"`` (see ``print_segment_config()``). Also returns the
-        printed text (see ``print_segment_config()`` for why).
+        """Print a full `CFG` dict built from recorded boundary data.
+
+        One block per controller with `"ip"` and a single-layout
+        `"named_segments"` dict, ready to paste and apply with
+        `set_layout(layout_name)`.
+
+        Args:
+            bus_start_label: The label treated as each bus's start.
+            bus_end_label: The label treated as each bus's end.
+            layout_name: The layout name to print.
+
+        Returns:
+            The printed text.
         """
         lines = ["CFG = {"]
         for name in self._ctrl:
@@ -878,43 +875,33 @@ class Installation:
         print(text)
         return text
 
-    # Segment fields print_cfg_with_rebuilt_tags() renders positionally
-    # (via _format_segment_record()'s own arguments); every other non-None
-    # field on an entry goes through its ``extra`` argument.
+    # Fields _format_segment_record() takes positionally; the rest go through `extra`.
     _RECORD_POSITIONAL_FIELDS = ("id", "start", "stop", "rev", "mi", "bm")
 
     @staticmethod
     def print_cfg_with_rebuilt_tags(cfg: dict, list_layout_name: str = "default") -> str:
-        """Take an already-built ``CFG`` dict -- typically hand-maintained,
-        or the Python-evaluated result of a prior ``print_installation_
-        config()``/``print_basic_layouts()`` run -- and print a fresh,
-        pasteable version with every segment's tags rebuilt through the
-        current auto-tagging rules (``_stem_tags()``, applied inside
-        ``_format_segment_record()``). No live device, connection, or
-        network I/O involved, and no geometry is re-derived -- this only
-        re-renders the tags. Every other field an entry carries (``rev``,
-        ``mi``, ``grp``, ``of``, ``bm``, even an appearance field
-        ``set_layout()`` would warn about) is printed back as it was.
+        """Reprint a `CFG` dict with every segment's auto-tags rebuilt.
 
-        Existing tags are never dropped, only supplemented:
-        ``_format_segment_record()`` unions whatever tags an entry
-        already carries with the name's freshly computed stem/parity
-        tags. So a tag that isn't derivable from the name alone (e.g.
-        ``"primary"``/``"overlay"``, which come from which pattern
-        generated the segment, not the name itself) survives a rebuild
-        pass untouched, while newly added/changed auto-tagging logic gets
-        picked up retroactively on every segment, including ones written
-        or pasted long before that logic existed. Bare ``(name, Segment)``
-        2-tuples are accepted too (nothing to preserve, tags computed
-        fresh from the name).
+        Offline: no device is contacted and no geometry is re-derived.
+        Existing tags are kept and unioned with the name's current
+        `_stem_tags()`, so pattern tags like `"primary"`/`"overlay"`
+        survive while new auto-tagging rules apply retroactively. Every
+        other field an entry carries is printed back as it was, and other
+        per-controller keys pass through unchanged. `(name, Segment)`
+        pairs are accepted.
 
-        Output is always the ``{layout_name: [entries]}`` dict form
-        ``create()`` requires. A controller whose ``named_segments`` is
-        still the removed flat-list form is converted: its entries are
-        printed as a single layout named ``list_layout_name`` -- which
-        makes this the migration path for an old list-form CFG. Every
-        other per-controller key (``"ip"``, ``"maxseg"``, ...) is passed
-        through unchanged.
+        Also the migration path for the removed list form: a list-valued
+        `named_segments` is printed as a single layout.
+
+        Args:
+            cfg: The config dict, e.g. hand-maintained or evaluated from a
+                previous `print_*` run.
+            list_layout_name: The layout name for a list-form
+                `named_segments`.
+
+        Returns:
+            The printed text, always in the `{layout_name: [entries]}`
+            form `create()` requires.
         """
 
         def rebuilt_lines(entries: list) -> list[str]:
@@ -969,70 +956,41 @@ class Installation:
         bus_start_label: str = "bus_start",
         bus_end_label: str = "bus_end",
     ) -> dict[str, list[tuple[str, int, int, int, Optional[int], set[str]]]]:
-        """The five basic layout patterns for one controller, mechanically
-        derived from bus geometry + recorded boundaries -- no interactive
-        composition step, covers the common cases directly (roadmap item 9,
-        redesigned 2026-08-21 after the first pass -- an interactive
-        ``LayoutBuilder`` -- turned out to overcomplicate the common case;
-        see the layouts journal fragment). Each value is
-        ``[(name, seg_id, start, stop, bm, tags), ...]`` in id order --
-        this is an internal, print-only intermediate shape consumed by
-        ``_format_segment_record()``/``print_basic_layouts()``, NOT the
-        ``(name, Segment)``/``(name, Segment, tags)`` shape
-        ``self.layouts[ctr_name][layout_name]``/``set_layout()`` expect;
-        those only ever get built from the pasted, hand-reviewed CFG this
-        generator's printed text produces (see ``print_basic_layouts()``).
-        ``tags`` is ``{"primary"}`` for every plain/non-overlay segment,
-        and ``{"overlay"}`` for every overlay segment this generator
-        creates (roadmap item 5) -- every primary entry also explicitly
-        carries ``bm=0``, for the same reason ``_format_segment_record()``
-        now defaults ``bm`` to ``0`` rather than omitting it (see that
-        method's docstring): a layout switch whose generated config never
-        mentions ``bm`` at all must not silently inherit whatever blend
-        mode a previous, overlay-using layout left on that segment id --
-        confirmed against real hardware (2026-08-23) that WLED does
-        exactly that when ``bm`` is left off a diff.
+        """Generate the five basic layout patterns for one controller.
 
-        - ``"string"``: one segment per bus, always its full
-          ``bus_start``->``bus_end`` range, regardless of any interior
-          boundaries -- ignores fragmentation entirely.
-        - ``"boundary"``: exactly ``_generate_segment_records()``'s
-          existing output (fragmented via recorded interior boundaries, or
-          one placeholder per bus if none are marked yet) -- reused
-          directly, not reimplemented, so it can't drift from the
-          single-layout wizard.
-        - ``"string_overlay"``: two whole-bus segments per bus -- a primary
-          plus an identical-range overlay (``overlay_bm``), for one global
-          effect per string plus a second global overlay on top.
-        - ``"boundary_string_overlay"``: ``"boundary"``'s fragmented
-          primaries plus one whole-bus overlay per string, layered on top
-          of all of that string's fragments at once.
-        - ``"boundary_overlay"``: every ``"boundary"`` fragment gets its
-          own identical-range overlay, named ``"<fragment>_overlay"``.
-          **Deliberately accepted, not engineered around (2026-08-21):**
-          this means a bare ``seg_kwd="trunk"`` query also matches
-          ``"..._trunk_overlay"``, since matching is plain substring and no
-          naming scheme can share a word with the base region without that
-          collision. **Now that roadmap item 5 (tagging) exists:** every
-          overlay segment generated here (in this pattern, and in
-          ``string_overlay``/``boundary_string_overlay`` below) also
-          carries an ``"overlay"`` tag in its returned record's 6th
-          element, so ``seg_kwd="trunk", seg_tags=["overlay"]`` can
-          disambiguate precisely once the generated config is pasted in
-          and applied.
+        Derived mechanically from bus geometry and recorded boundaries:
 
-        Segment ids restart at 0 within each pattern independently (the
-        five layouts are alternatives, never simultaneously active, so
-        there's no cross-layout id relationship to preserve). Within one
-        bus, ascending id is WLED's compositing order (bottom to top) --
-        each overlay is always assigned the id immediately after what it
-        overlays, so it draws on top of exactly that.
+        - `"string"`: one whole-bus segment per bus, ignoring interior
+          boundaries.
+        - `"boundary"`: `_generate_segment_records()`'s fragmented
+          regions, reused directly so it can't drift from the wizard.
+        - `"string_overlay"`: per bus, a whole-bus primary plus an
+          identical-range overlay.
+        - `"boundary_string_overlay"`: the boundary fragments plus one
+          whole-bus overlay per string on top of them.
+        - `"boundary_overlay"`: every boundary fragment gets its own
+          identical-range overlay, named `"<fragment>_overlay"`.
 
-        Segment counts add up fast: an 8-bus controller fully fragmented
-        into 3 regions each is 24 segments for ``"boundary"`` but 48 for
-        ``"boundary_overlay"`` -- ``set_layout()``'s ``maxseg`` check will
-        catch (not silently truncate) a pattern that doesn't fit a given
-        controller.
+        Primaries are tagged `{"primary"}` with `bm=0` (so a switch never
+        inherits a previous overlay's blend mode); overlays are tagged
+        `{"overlay"}` with `overlay_bm`. Substring matching means
+        `seg_kwd="trunk"` also matches `"..._trunk_overlay"`; add
+        `seg_tags=["overlay"]` (or exclude it) to disambiguate. Ids restart
+        at 0 per pattern, and each overlay gets the id right after what it
+        covers, since ascending id is WLED's bottom-to-top compositing
+        order. Counts grow fast (8 buses x 3 regions is 24 segments for
+        `"boundary"`, 48 for `"boundary_overlay"`).
+
+        Args:
+            ctr_name: The controller.
+            overlay_bm: Blend mode for overlay segments.
+            bus_start_label: The label treated as each bus's start.
+            bus_end_label: The label treated as each bus's end.
+
+        Returns:
+            `{pattern: [(name, seg_id, start, stop, bm, tags), ...]}` in
+            id order. A print-only shape for `_format_segment_record()`,
+            not the `(name, Segment)` shape `set_layout()` uses.
         """
         device = self._ctrl[ctr_name]
         if device.buses is None:
@@ -1041,8 +999,7 @@ class Installation:
         all_boundaries = self.boundaries.get_all_buses(identity)
         sorted_buses = sorted(device.buses, key=lambda b: b.start)
 
-        # "boundary" reuses the existing, tested reconstruction directly --
-        # single source of truth for the fencepost-walk fragmentation.
+        # "boundary" reuses the tested reconstruction directly.
         boundary_records = await self._generate_segment_records(
             ctr_name, bus_start_label, bus_end_label
         )
@@ -1123,8 +1080,14 @@ class Installation:
     def _format_basic_layouts_config(
         self, records_by_layout: dict[str, list[tuple[str, int, int, int, Optional[int]]]]
     ) -> dict[str, list[str]]:
-        """``_generate_basic_layout_records()``'s output, formatted into
-        pasteable source lines per layout via ``_format_segment_record()``."""
+        """Format `_generate_basic_layout_records()` output as config lines.
+
+        Args:
+            records_by_layout: `{pattern: [record, ...]}`.
+
+        Returns:
+            `{pattern: [line, ...]}`.
+        """
         return {
             layout_name: [self._format_segment_record(*record) for record in records]
             for layout_name, records in records_by_layout.items()
@@ -1138,27 +1101,24 @@ class Installation:
         bus_start_label: str = "bus_start",
         bus_end_label: str = "bus_end",
     ) -> str:
-        """Print one controller's mechanically-generated basic layouts
-        (see ``_generate_basic_layout_records()`` for what each of the
-        five possible patterns means) as a pasteable ``named_segments =
-        {...}`` dict, keyed by layout name -- drop it straight into the
-        CFG dict's ``"named_segments"`` key (or merge its entries into an
-        existing one). Also returns the printed text (see ``print_segment_config()`` for why).
+        """Print a controller's generated basic layouts as pasteable config.
 
-        ``overlay_bm`` (WLED's per-segment blend mode) is required, not
-        defaulted -- three of the five patterns need one, and guessing a
-        number whose visual effect isn't confirmed on real hardware felt
-        worse than making you pick.
+        A `named_segments = {...}` dict with up to five patterns (see
+        `_generate_basic_layout_records()`), ready for the config's
+        `"named_segments"` key. Patterns exceeding the controller's
+        `maxseg` are dropped with a warning (a densely fragmented
+        controller often loses `boundary_overlay`); if `maxseg` is
+        unknown, nothing is dropped.
 
-        Any pattern whose segment count exceeds this controller's
-        ``maxseg`` is dropped before printing (warned, not silent --
-        see ``_drop_oversized_layouts()``) -- there's no point emitting a
-        layout that could never actually be applied. A densely-fragmented
-        controller (e.g. 8 strings x 3 boundary regions each) commonly
-        loses ``boundary_overlay`` this way (48 segments > a typical
-        ESP32's 32-segment cap) while the other four patterns still fit.
-        If ``maxseg`` isn't knowable yet for this controller at all,
-        nothing is dropped -- see ``_drop_oversized_layouts()``.
+        Args:
+            ctr_name: The controller.
+            overlay_bm: Blend mode for overlay segments. Required, since
+                three patterns need one and there's no safe default.
+            bus_start_label: The label treated as each bus's start.
+            bus_end_label: The label treated as each bus's end.
+
+        Returns:
+            The printed text.
         """
         records_by_layout = await self._generate_basic_layout_records(
             ctr_name, overlay_bm, bus_start_label, bus_end_label
@@ -1188,17 +1148,19 @@ class Installation:
         bus_start_label: str = "bus_start",
         bus_end_label: str = "bus_end",
     ) -> str:
-        """Print the full ``CFG`` dict of every controller's basic
-        layouts -- see ``print_basic_layouts()`` for what each of the
-        five possible patterns means, why ``overlay_bm`` is required, and
-        why a controller-specific oversized pattern (e.g. ``boundary_
-        overlay`` on a densely-fragmented installation) may not appear
-        for every controller, or at all -- the maxseg filter is applied
-        independently per controller, same as ``print_basic_layouts()``.
-        As with every CFG, none of these layouts are applied when this
-        ``CFG`` is used to create an ``Installation`` -- call
-        ``set_layout(name)`` explicitly to pick one live. Also returns the
-        printed text.
+        """Print a full `CFG` dict of every controller's basic layouts.
+
+        Same as `print_basic_layouts()` for each controller, with the
+        `maxseg` filter applied per controller. Nothing is applied when
+        the result is used with `create()`; call `set_layout(name)`.
+
+        Args:
+            overlay_bm: Blend mode for overlay segments.
+            bus_start_label: The label treated as each bus's start.
+            bus_end_label: The label treated as each bus's end.
+
+        Returns:
+            The printed text.
         """
         lines = ["CFG = {"]
         for name in self._ctrl:
@@ -1227,14 +1189,20 @@ class Installation:
         return text
 
     def _maxseg_for(self, device: Device) -> int:
-        """Resolve a controller's segment-count cap for ``set_layout()``'s
-        validation, three tiers: the live firmware field (``device.maxseg``,
-        i.e. ``info.leds.maxseg``) if the connected firmware exposes it;
-        else an explicit override supplied via the CFG dict's ``"maxseg"``
-        key (``device.maxseg_override``); else raise. An unknown cap is a
-        known-unknown ``set_layout()`` shouldn't silently skip validating
-        against -- see ``Device.maxseg`` for why this isn't always
-        available from ``/json`` directly.
+        """Resolve a controller's segment-count cap.
+
+        The firmware's `info.leds.maxseg` if reported, else the config's
+        `"maxseg"` override.
+
+        Args:
+            device: The controller.
+
+        Returns:
+            The segment cap.
+
+        Raises:
+            ValueError: If neither is available, so validation is never
+                silently skipped.
         """
         if device.maxseg is not None:
             return device.maxseg
@@ -1251,34 +1219,22 @@ class Installation:
     def _drop_oversized_layouts(
         self, device: Device, layouts_by_name: dict[str, list]
     ) -> dict[str, list]:
-        """Drop every named layout in ``layouts_by_name`` whose segment
-        count exceeds ``device``'s ``maxseg`` -- a layout that can't
-        physically fit on the controller isn't useful to generate, print,
-        register, or apply, so this is the single filter both
-        ``print_basic_layouts()``/``print_installation_basic_layouts()``
-        (before printing a CFG) and ``create()`` (before registering a
-        supplied CFG's layouts) run their layouts through.
+        """Drop layouts with more entries than the controller's `maxseg`.
 
-        Warns once per dropped layout (``RuntimeWarning``, naming the
-        layout and the counts involved) rather than silently omitting it
-        -- a layout quietly missing from generated/registered output would
-        be a confusing thing to debug later.
+        The single filter used by the layout printers and by `create()`.
+        Only `len()` of each layout is used, so any entry shape works. If
+        `maxseg` is unknown, nothing is dropped: printing often happens
+        before a `"maxseg"` override exists, and `create()` re-checks.
 
-        Doesn't care what shape each layout's entries are (``(name,
-        seg_id, start, stop, bm)`` tuples from ``_generate_basic_layout_
-        records()``, or ``(name, Segment)`` pairs from a CFG's
-        ``named_segments`` dict) -- only ``len()`` matters here.
+        Args:
+            device: The controller.
+            layouts_by_name: `{layout_name: [entries]}`.
 
-        If ``device``'s maxseg isn't knowable at all yet (neither the
-        live firmware field nor an override -- see ``_maxseg_for()``),
-        filtering is skipped entirely and every layout is kept unchanged,
-        since there's nothing to validate against. This is intentionally
-        not an error: ``print_basic_layouts()`` may be called before a
-        CFG's ``"maxseg"`` override exists yet (that's often what it's
-        being used to help write), and ``create()`` performs this same
-        check again once a CFG's own override (or the live field) is
-        available, so an oversized layout doesn't slip through
-        permanently just because it couldn't be validated at print time.
+        Returns:
+            The layouts that fit.
+
+        Warns:
+            RuntimeWarning: Once per dropped layout, with the counts.
         """
         try:
             maxseg = self._maxseg_for(device)
@@ -1303,131 +1259,69 @@ class Installation:
         ctrl_name: Optional[str] = None,
         inherit_appearance: bool = True,
     ) -> "Installation":
-        """Stage a named layout as the pending segment geometry -- either
-        declared in the CFG dict's ``"named_segments"`` (as a
-        ``{layout_name: [segments]}`` dict) at ``create()`` time, or one
-        of ``print_basic_layouts()``'s generated patterns pasted into that
-        same key.
+        """Stage a named layout as the pending segment geometry.
 
-        ``ctrl_name=None`` (the default) applies ``layout_name`` on every
-        controller that has it registered, skipping any that don't --
-        unchanged from before ``ctrl_name`` existed. Pass an explicit
-        controller name to stage a layout switch on only that one
-        controller, leaving every other controller's current staged/live
-        geometry untouched -- needed for an asymmetric Installation, where
-        the same layout name isn't guaranteed to exist (or be wanted) on
-        every controller at once (e.g. one controller's ``boundary_
-        overlay`` pattern fits its ``maxseg`` while another's doesn't --
-        see ``_drop_oversized_layouts()``). Chain multiple calls, one per
-        controller, before a single trailing ``sync()``:
+        Local only, like `seg()`/`state()`: the push happens at the next
+        `sync()`, merged with anything chained after into one command per
+        controller. Segment names (`seg_idx`) switch to the new layout
+        immediately, so a `seg(seg_kwd=...)` chained right after resolves
+        against it.
 
-            await installation.set_layout("layout_a", "device_1") \\
+        No live read is needed: at push time every id from the layout's
+        count up to `maxseg` is deleted (`stop=0`). WLED treats deleting a
+        missing id as a no-op and only compacts ids after the whole
+        request, so this is safe whatever was live. The trade-off is that
+        re-applying an unchanged layout always resends its geometry.
+
+        Layouts are structure only: each segment is sent with its geometry,
+        name and structural fields (`rev`/`mi`/`grp`/`spc`/`of`/`bm`, the
+        entry's value or WLED's default), and any appearance field on an
+        entry is ignored with a `RuntimeWarning`. Ids that already existed
+        keep their running effect over their new range. Brand-new ids
+        inherit the look of the old segment they cover unless
+        `inherit_appearance` is false (see `Device.stage_layout()`).
+
+        Each staged controller records `layout_name` as its
+        `Device.active_layout`, which `layout_drift()` compares against. If
+        a controller's push fails, only that controller rolls back to its
+        pre-call state; the others keep their switch.
+
+        Args:
+            layout_name: A layout registered from the config's
+                `named_segments`.
+            ctrl_name: Stage on this controller only, leaving the others
+                untouched (for installations where layouts differ per
+                controller). Defaults to every controller that has
+                `layout_name` registered, silently skipping the rest.
+            inherit_appearance: Whether brand-new segment ids inherit the
+                look of the old segment they cover. `False` leaves them on
+                WLED's default (solid orange).
+
+        Returns:
+            This installation, for chaining.
+
+        Raises:
+            KeyError: If `ctrl_name` isn't a controller here.
+            ValueError: If `ctrl_name` doesn't have `layout_name`
+                registered, if the layout exceeds a controller's `maxseg`,
+                or if `maxseg` is unknown.
+
+        Note:
+            Call `set_layout()` before appearance calls meant for the new
+            layout: segment changes already queued against the old ids are
+            discarded when staging replaces them.
+
+        Example:
+            ```python
+            await inst.set_layout("boundary_string_overlay") \\
+                .seg(seg_kwd="overlay", fx=glitter_id) \\
+                .seg(seg_kwd="trunk", fx=rainbow_id) \\
+                .sync()
+
+            await inst.set_layout("layout_a", "device_1") \\
                 .set_layout("layout_b", "device_2") \\
                 .sync()
-
-        A plain synchronous call -- like ``.seg()``/``.state()``/
-        ``.bri()`` -- that only mutates local, in-memory state; no
-        network I/O happens here. The actual push happens once, at the
-        next ``await ...sync()``, merged with whatever else got chained
-        on top (appearance changes, ``ps``, ...) into ONE command per
-        controller:
-
-            await installation.set_layout("string").state(ps=21).sync()
-
-            await installation.set_layout("boundary_string_overlay") \\
-                .seg(seg_kwd="overlay", fx=<glitter_id>) \\
-                .seg(seg_kwd="trunk", fx=<rainbow_id>) \\
-                .sync()
-
-        This works without ever reading live state first because full
-        ownership of the segment array doesn't actually require knowing
-        what's currently live: at push time, ``Device.update()`` always
-        sends an explicit delete (``stop=0``) for every id from the
-        layout's own segment count up to the controller's ``maxseg``.
-        Deleting an id that doesn't actually exist is a documented no-op
-        in WLED's firmware (confirmed 2026-08-21 by reading
-        ``json.cpp`` directly, not assumed), and the array compaction
-        that could otherwise renumber ids only runs after a request's
-        entire ``"seg"`` array has been processed, never mid-request --
-        so this is safe regardless of what was actually live beforehand.
-        See the 2026-08-21 (round 2) journal entry for the full research
-        this replaced the original live-diff design with.
-
-        Because of that, this always sends the target layout's full
-        geometry rather than diffing against a live read -- unlike the
-        original live-diff design, re-applying an unchanged layout now
-        always resends its geometry rather than being a no-op. A
-        deliberate trade for the single-round-trip chaining this enables.
-        Every staged segment also always sends its structural fields
-        (``rev``/``mi``/``grp``/``spc``/``of``/``bm``) -- the layout's own
-        value, else WLED's firmware default -- so a grouping, spacing,
-        offset or blend mode left on a reused id by a previous preset or
-        look doesn't leak into the new layout. Layout entries are
-        structure only: any appearance field set on one (``fx``, ``col``,
-        ...) is not applied, and a ``RuntimeWarning`` says so (see
-        ``Device.stage_layout()``). Chain anything that should survive a
-        layout switch (e.g. randomized offsets) after ``set_layout()``.
-        Appearance fields (fx/col/bri/...) are still never touched for any
-        segment id that already existed live before this call -- WLED
-        keeps whatever was already running on that id over its new range,
-        which is why shrinking a layout always "just worked" (the
-        surviving id's effect expands to fill the larger range). For a
-        segment id that's brand new (segment count increasing -- a
-        fragmenting layout switch), there's no live baseline for WLED to
-        carry forward, so by default (``inherit_appearance=True``) each
-        new id's fx/pal/col/sx/ix/c1/c2/c3 are proactively seeded from
-        whichever old, still-live segment's range it falls inside -- see
-        ``Device.stage_layout()``'s docstring for the full mechanics and
-        the fallback-overlap rule. This only affects a "naked"
-        ``set_layout()`` call: any ``.seg()``/``.state()``/... chained
-        after it mutates the same staged segments and overwrites these
-        seeded values before the eventual push, so
-        ``set_layout("boundary").seg(seg_kwd="trunk", fx=7).sync()``
-        still applies ``fx=7`` to ``trunk``, same as always. Pass
-        ``inherit_appearance=False`` to skip seeding and leave new ids on
-        WLED's own built-in default instead.
-
-        Each staged controller records ``layout_name`` as its
-        ``Device.active_layout`` (rolled back with the rest on a failed
-        push) -- what ``layout_drift()`` compares its live segments
-        against. (``self.curr_layout`` is still set too, installation-wide,
-        for ``sync_save(prepend_layout=...)``.)
-
-        ``named_seg_index``/``self.seg_idx`` are updated to the new
-        layout's names immediately, before this returns -- not deferred
-        to ``sync()`` -- so a ``seg_kwd`` call chained right after
-        resolves against the NEW layout, even before anything is pushed.
-        Put each controller's ``set_layout()`` call before any
-        appearance calls meant for its new layout: any segment-appearance
-        field already queued (unsynced) against the OLD layout's ids on
-        that controller is discarded when staging replaces them.
-
-        Validates the layout's segment count against the target
-        controller's maxseg (``_maxseg_for()``) before staging anything,
-        and raises rather than truncating or letting WLED reject part of
-        the command. Also raises if ``ctrl_name`` doesn't name a
-        controller in this Installation (``KeyError``), or if it names a
-        real controller that doesn't have ``layout_name`` registered
-        (``ValueError`` -- unlike the default's silent skip, ``ctrl_name``
-        asked for THIS controller specifically, so silently doing nothing
-        would hide a typo or a config that never registered that layout
-        on that controller).
-
-        If the eventual ``sync()`` push fails partway for a controller,
-        that controller's local state -- segments, ``named_seg_index``,
-        ``n_seg``, and (once ``sync()`` finishes) ``self.seg_idx`` -- rolls
-        back to exactly what it was before this call, so a failed switch
-        never leaves the local model claiming a layout that was never
-        actually applied. Each controller rolls back independently; a
-        failure on one doesn't affect others that already succeeded --
-        including when they were staged via separate ``set_layout()``
-        calls with different ``ctrl_name``s in the same chain, e.g. the
-        two-controller example above: if ``device_2``'s push fails,
-        ``device_1``'s already-succeeded layout switch is unaffected, and
-        only ``device_2`` rolls back. See ``sync()``'s docstring for how
-        it waits for every controller's push to actually finish (success
-        or failure) before rebuilding ``self.seg_idx``, so a
-        still-in-flight controller's failure can't be missed.
+            ```
         """
         if ctrl_name is not None:
             if ctrl_name not in self._ctrl:
@@ -1467,54 +1361,48 @@ class Installation:
     async def layout_drift(
         self, ctrl_name: Optional[str] = None, layout_name: Optional[str] = None
     ) -> dict[str, LayoutDriftReport]:
-        """Does each controller's live segment array still match its
-        layout? Read-only: one ``GET /json`` per controller (concurrently,
-        via ``Device.fetch_live()``), nothing pushed, and the local model
-        -- including a staged-but-unsynced ``set_layout()`` -- untouched.
-        Returns ``{ctrl_name: LayoutDriftReport}``; ``print_layout_drift()``
-        prints them.
+        """Check whether each controller's live segments match its layout.
 
-        Which layout each controller is compared against:
-        ``layout_name`` if given (``"explicit"``), else the layout last
-        applied to it (``Device.applied_layout``) -- this session
-        (``"active"``) or recorded in ``device_state.json`` by any earlier
-        session (``"stored"``) -- else every registered layout is diffed
-        and the one whose geometry matches with the fewest other
-        differences is picked (``"inferred"``; ``"unmatched"`` if none
-        matches, with the ranked candidates).
+        Read-only: one concurrent `GET /json` per controller; nothing is
+        pushed and the local model (including a staged `set_layout()`) is
+        untouched.
 
-        Two separate questions (roadmap item 14 section B), answered when
-        the chosen layout is the applied one:
+        The layout compared against is `layout_name` if given
+        (`"explicit"`), else the last applied layout (`"active"` this
+        session, `"stored"` from an earlier one), else the registered
+        layout whose geometry fits best (`"inferred"`, or `"unmatched"`
+        with ranked candidates).
 
-        - **device drift** -- live vs *what was applied* (the exact
-          structure pushed, from ``applied_layout``). ``report.segments``/
-          ``missing``/``extra``; ``report.reference == "applied"``.
-        - **CFG edited since applied** -- what was applied vs the current
-          CFG layout (``report.cfg_changes``/``cfg_added``/
-          ``cfg_removed``; ``layout_in_cfg=False`` if the layout has since
-          been renamed or removed). Report only: nothing is re-applied.
+        When the chosen layout is the applied one, two questions are
+        answered separately:
 
-        With nothing recorded for the chosen layout (inferred, or an
-        explicit layout other than the applied one) the live segments are
-        compared with the CFG layout directly (``reference == "cfg"``). If
-        live geometry doesn't fit the applied layout but exactly fits
-        another registered one, a note says so (e.g. a preset that carried
-        segment geometry was loaded since).
+        - Device drift: live vs exactly what was pushed
+          (`report.segments`/`missing`/`extra`,
+          `report.reference == "applied"`).
+        - Config edited since applied: pushed vs the current config
+          layout (`cfg_changes`/`cfg_added`/`cfg_removed`;
+          `layout_in_cfg=False` if it was renamed or removed). Report
+          only; nothing is re-applied.
 
-        Each entry is paired with the live segment at its id and compared
-        with a structure-only ``LAYOUT`` diff (``segment_diff``): geometry,
-        ``rev``/``mi``/``grp``/``spc``/``of``/``bm`` (+ 2D), each
-        normalized exactly as ``set_layout()`` would send it, and the name
-        -- a device-side rename or a cleared name is drift, and the next
-        ``set_layout()`` rewrites it (the CFG name wins). Appearance is
-        never part of a layout. Live segments beyond the layout's ids are
-        reported as ``extra`` (a ``set_layout()`` would delete them).
-        ``INFO`` rows (e.g. ``bm`` on a pre-16 controller, which doesn't
-        report it) are shown but don't break ``matches``.
+        Otherwise live is compared with the config layout directly
+        (`reference == "cfg"`). Each entry is paired with the live segment
+        at its id and compared with a structure-only `LAYOUT` diff
+        (geometry, structural fields and the name; a device-side rename is
+        drift). Live segments past the layout's ids are `extra`. `INFO`
+        rows are shown but never break `matches`.
 
-        ``ctrl_name`` restricts the report to one controller. A controller
-        that can't be reached gets a report with ``error`` set rather than
-        failing the whole call.
+        Args:
+            ctrl_name: Report on this controller only. Defaults to all.
+            layout_name: Compare against this layout instead of the
+                applied or inferred one.
+
+        Returns:
+            `{ctrl_name: LayoutDriftReport}`. An unreachable controller
+            gets a report with `error` set instead of failing the call.
+
+        Raises:
+            KeyError: If `ctrl_name` isn't a controller here.
+            ValueError: If `ctrl_name` has no layout named `layout_name`.
         """
         if ctrl_name is not None and ctrl_name not in self._ctrl:
             raise KeyError(
@@ -1542,8 +1430,17 @@ class Installation:
 
     @staticmethod
     def _rank_layouts(layouts: dict, live: list, ctx) -> list[tuple[str, int, int]]:
-        """``(layout name, geometry mismatches, other counted differences)``
-        for every registered layout against ``live``, best first."""
+        """Rank registered layouts by how well they fit live segments.
+
+        Args:
+            layouts: `{layout_name: [entries]}`.
+            live: The live segments.
+            ctx: The device's `DiffContext`.
+
+        Returns:
+            `[(layout_name, geometry_mismatches, other_differences), ...]`,
+            best first.
+        """
         candidates = []
         for lname, entries in layouts.items():
             diffs, missing, extra = compare_layout(entries, live, ctx)
@@ -1561,6 +1458,7 @@ class Installation:
     def _layout_drift_one(
         self, ctrl_name: str, base: dict, layout_name: Optional[str]
     ) -> LayoutDriftReport:
+        """Build one controller's drift report; see `layout_drift()`."""
         device = self._ctrl[ctrl_name]
         layouts = self.layouts.get(ctrl_name, {})
         live = State.from_json(base["state"]).seg or []
@@ -1635,8 +1533,16 @@ class Installation:
     async def print_layout_drift(
         self, ctrl_name: Optional[str] = None, layout_name: Optional[str] = None
     ) -> dict[str, LayoutDriftReport]:
-        """``layout_drift()``, printed (one summary per controller).
-        Returns the reports."""
+        """Run `layout_drift()` and print one summary per controller.
+
+        Args:
+            ctrl_name: Report on this controller only. Defaults to all.
+            layout_name: Compare against this layout instead of the
+                applied or inferred one.
+
+        Returns:
+            The reports, as from `layout_drift()`.
+        """
         reports = await self.layout_drift(ctrl_name, layout_name)
         print("\n".join(r.summary() for r in reports.values()))
         return reports
@@ -1653,37 +1559,32 @@ class Installation:
         dwell: float = 1.0,
         clear_first: bool = True,
     ) -> None:
-        """Illuminate every `step`-th pixel index on one controller's
-        segment, pausing `dwell` seconds between each, so you can eyeball
-        landmark positions on a long/complex run before zooming in with a
-        bisection helper or the live slider.
+        """Light every `step`-th pixel of a segment in turn, to spot landmarks.
 
-        Explicitly blacks out the previously-lit pixel before lighting the
-        next one. WLED's individual-LED override (the `i` field
-        illuminate_index uses) freezes the segment and stays lit until
-        something explicitly overwrites it -- confirmed against real
-        hardware 2026-08-15, it does NOT get cleared just by lighting a
-        different index next. Skipping this leaves a trail of stuck-on
-        pixels behind as the sweep progresses.
+        A coarse pass before narrowing down with `bisect_boundary()` or
+        `boundary_slider()`. Each previously lit pixel is blacked out
+        explicitly, since WLED's per-LED override stays lit until
+        overwritten. The segment's exact state is captured first and
+        restored afterwards (even if interrupted), and none of the sweep's
+        own commands land on `state_history`. Records nothing; call
+        `mark_boundary()` once you've spotted a landmark.
 
-        Captures the segment's exact state (whatever was actually running
-        -- an effect, a different color, off, ...) the instant this is
-        called, and restores exactly that when done, including if
-        interrupted -- confirmed against real hardware 2026-08-15 that
-        always reverting to black regardless of what was there before was
-        confusing to work with. None of this sweep's own illuminate/black
-        calls are recorded onto the device's undo history
-        (`state_history`), so `Installation.revert()`/`Device.revert()`
-        afterward see straight through to whatever was current before this
-        was called, same as if the sweep never happened.
+        Args:
+            ctr_name: The controller.
+            seg_id: The segment to sweep.
+            start: The first segment-local index.
+            stop: The index to stop before. Defaults to the segment length.
+            step: Distance between lit pixels.
+            color: The color to light pixels with.
+            dwell: Seconds to hold each pixel.
+            clear_first: Whether to black out the segment before starting.
 
-        Doesn't record anything itself -- once you've spotted a landmark,
-        call await installation.mark_boundary(ctr_name, label, idx,
-        seg_id=seg_id) separately.
-
-            await install.ruler_sweep("t0", seg_id=0, step=15, dwell=1.5)
-            # ... note where the lit pixel crosses the branch fork by eye ...
-            await install.mark_boundary("t0", "branch_fork", 47, seg_id=0)
+        Example:
+            ```python
+            await inst.ruler_sweep("t0", seg_id=0, step=15, dwell=1.5)
+            # note where the lit pixel crosses the branch fork, then:
+            await inst.mark_boundary("t0", "branch_fork", 47, seg_id=0)
+            ```
         """
         device = self._ctrl[ctr_name]
         stop = stop if stop is not None else device.state.seg[seg_id].len
@@ -1714,39 +1615,36 @@ class Installation:
         clear_first: bool = True,
         ask=input,
     ) -> Optional[int]:
-        """Binary-search for a segment boundary: light the midpoint index,
-        ask whether it's at-or-after the landmark you're looking for, and
-        narrow the search range accordingly -- ~log2(n) steps instead of
-        manually stepping through every index. Converges to the smallest
-        index satisfying "at or after the boundary", i.e. the first pixel
-        on the far side of the split.
+        """Binary-search interactively for a segment boundary.
 
-        Answer 'y'/'yes' at the prompt if the lit pixel is AT or PAST the
-        landmark (further along the physical string, or exactly on it);
-        'n'/'no' if it's still before. 'q'/'quit' aborts and returns None
-        -- the segment still gets restored to its original state either
-        way (same try/finally pattern as ruler_sweep).
+        Lights the midpoint and asks whether it's at or past the landmark,
+        converging in about log2(n) steps on the first pixel past the
+        split. Answer `y` if the lit pixel is at or past the landmark, `n`
+        if it's before, `q` to abort. Like `ruler_sweep()`, blacks out each
+        previous pixel, restores the segment's exact state afterwards, and
+        keeps its own commands off `state_history`.
 
-        Like ruler_sweep, explicitly blacks out the previously-lit midpoint
-        before lighting the next one -- WLED's individual-LED override
-        doesn't clear on its own (confirmed against real hardware
-        2026-08-15; see ruler_sweep's docstring for detail) -- and, also
-        like ruler_sweep, captures the segment's exact state when called
-        and restores exactly that when done rather than hard-coding black,
-        without recording any of its own illuminate/black calls onto the
-        device's undo history (see ruler_sweep's docstring for detail).
+        Args:
+            ctr_name: The controller.
+            label: If given, the result is recorded with `mark_boundary()`
+                under this label. Leave `None` to inspect it first.
+            seg_id: The segment to search.
+            start: The first segment-local index in the range.
+            stop: The index to stop before. Defaults to the segment length.
+            color: The color to light pixels with.
+            clear_first: Whether to black out the segment before starting.
+            ask: The prompt function (tests pass a scripted one).
 
-        If `label` is given, the converged index is recorded immediately
-        via mark_boundary() before returning -- leave it None to inspect
-        the result first (e.g. re-run to double check) before deciding to
-        persist it yourself.
+        Returns:
+            The converged index, or `None` if aborted.
 
-            idx = await install.bisect_boundary("t0", "branch_fork", seg_id=0)
-            # prompts interactively in the notebook cell, returns e.g. 47,
-            # and records it under "branch_fork" since a label was given
+        Raises:
+            ValueError: If the search range is empty.
 
-        `ask` is the prompt function, defaulting to the builtin `input` --
-        overridable (mainly for tests) to supply answers programmatically.
+        Example:
+            ```python
+            idx = await inst.bisect_boundary("t0", "branch_fork", seg_id=0)
+            ```
         """
         device = self._ctrl[ctr_name]
         stop = stop if stop is not None else device.state.seg[seg_id].len
@@ -1800,24 +1698,32 @@ class Installation:
         color: Color = Colors.WHITE.value,
         label: str = "",
     ):
-        """Live ``ipywidgets.IntSlider`` bound to ``illuminate_index`` --
-        roadmap item 3's third approach, for free-form browsing of a
-        segment's pixel indices (vs. ``ruler_sweep``'s coarse scan or
-        ``bisect_boundary``'s structured search). Requires the optional
-        ``ipywidgets`` dependency (``pip install wled_control[widgets]``).
+        """Create a live notebook slider that lights one pixel of a segment.
 
-            display(install.boundary_slider("t0", seg_id=0))
+        For free-form browsing of pixel indices, alongside `ruler_sweep()`
+        (coarse scan) and `bisect_boundary()` (structured search). Type a
+        label and click "Mark boundary here" to record via
+        `mark_boundary()`. Unlike the other two, it doesn't restore the
+        segment automatically: click "Restore original" (or call
+        `.restore()`) when done. Its commands stay off `state_history`.
+        Requires `ipywidgets` (`pip install wled_control[widgets]`).
 
-        Returns a ``BoundarySlider`` -- drag its slider, type a label,
-        click "Mark boundary here" to record via ``mark_boundary()``, click
-        "Restore original" (or call ``.restore()``) when done, since unlike
-        ``ruler_sweep``/``bisect_boundary`` this doesn't auto-revert (no
-        natural end point for a widget that just sits in a cell). Restores
-        whatever the segment's exact state was when the slider was
-        constructed (not just black), and none of the slider's own
-        illuminate calls are recorded onto the device's undo history --
-        same behavior as ``ruler_sweep``/``bisect_boundary``, see
-        ``ruler_sweep``'s docstring for detail.
+        Args:
+            ctr_name: The controller.
+            seg_id: The segment to browse.
+            start: The slider's lowest segment-local index.
+            stop: The index the slider stops before. Defaults to the
+                segment length.
+            color: The color to light the pixel with.
+            label: The initial boundary label.
+
+        Returns:
+            A `BoundarySlider`; display it in a notebook cell.
+
+        Example:
+            ```python
+            display(inst.boundary_slider("t0", seg_id=0))
+            ```
         """
         from .boundary_slider import BoundarySlider
 
@@ -1826,57 +1732,23 @@ class Installation:
         )
 
     async def sync(self):
+        """Push every controller's pending diff concurrently.
+
+        Usually the last call in a chain, e.g.
+        `await inst.seg(fx=102, bri=255).pal(27).sync()`. Waits for every
+        controller to finish (success or failure) before rebuilding
+        `seg_idx`, so a controller whose layout push failed and rolled back
+        is reflected correctly.
+
+        Returns:
+            Each controller's `update()` result, in `ctrl` order.
+
+        Raises:
+            WLEDError: The first controller failure, in `ctrl` order, after
+                every controller has finished. Further failures are
+                reported in a `RuntimeWarning`.
         """
-        Push every controller's pending diff to its device, concurrently.
-        Generally the final call in a chain of updates, e.g.
-        ``await installation.seg(fx=102, bri=255).pal(27).sync()`` or
-        ``await installation.set_layout("string").state(ps=21).sync()``,
-        including a chain that staged different layouts on different
-        controllers via multiple ``set_layout(name, ctrl_name)`` calls --
-        every controller's ``update()`` still runs in the same
-        concurrent batch either way.
-
-        Not decorated with ``@gather_await`` like the other fan-out
-        methods below, since this needs to rebuild ``self.seg_idx`` from
-        every controller's current ``named_seg_index`` after ALL of them
-        have actually finished (success or failure) -- ``set_layout()``
-        already updates ``seg_idx`` optimistically at stage time, but if
-        a controller's push then fails, ``Device.update()`` rolls its
-        ``named_seg_index`` back to pre-``set_layout()`` locally; this is
-        what makes sure ``self.seg_idx`` reflects that rollback too,
-        rather than staying stuck pointing at a layout that was never
-        actually applied.
-
-        Deliberately calls ``asyncio.gather(..., return_exceptions=True)``
-        rather than letting a controller's exception propagate straight
-        out of a bare ``gather()`` -- with the default
-        ``return_exceptions=False``, ``gather()`` raises as soon as the
-        FIRST controller's ``update()`` fails, WITHOUT waiting for the
-        others still in flight to finish. A plain ``try/finally`` around
-        that (this method's previous shape) would then run
-        ``_rebuild_seg_idx()`` immediately, which could read a
-        still-in-flight controller's ``named_seg_index`` *before* its own
-        ``update()`` had a chance to roll back from a failure of its
-        own -- a real race, not just a theoretical one, once a single
-        ``sync()`` call can cover multiple controllers each mid-rollback
-        independently (exactly the case a chained multi-controller
-        ``set_layout()`` call creates). Collecting every result first (each
-        controller's own ``update()`` has already completed its own
-        rollback internally by the time it appears in ``results``, success
-        or failure) and rebuilding ``seg_idx`` only after ALL of them are
-        done closes that race -- every controller's contribution to
-        ``self.seg_idx`` is guaranteed final, not a snapshot of one still
-        mid-flight.
-
-        If exactly one controller failed, that exception is re-raised
-        directly (unchanged behavior from before). If more than one
-        failed in the same ``sync()`` call, the first (in ``self.ctrl``
-        order) is re-raised and the rest are reported via
-        ``RuntimeWarning`` rather than silently dropped -- multiple
-        concurrent controller failures are rare enough, and raising a
-        single exception type keeps this method's return contract simple
-        for callers that just want to know sync() failed.
-        """
+        # return_exceptions=True: rebuild seg_idx only after every rollback has finished.
         results = await asyncio.gather(
             *(c.update() for c in self.ctrl), return_exceptions=True
         )
@@ -1903,46 +1775,45 @@ class Installation:
         save_segment_bounds: bool = True,
         ctrl_names: Optional[list[str]] = None,
     ) -> None:
-        """Save the installation's current (or about-to-be-current) state as
-        a preset, written identically across every targeted controller.
+        """Save the current (or about-to-be-current) state as a synced preset.
 
-        ``id``: a specific preset id to write to, or a ``(start, stop)``
-        range (stop exclusive, so ``(20, 30)`` covers 20-29) to pick from.
-        Omit for "anywhere in 1-250". A specific id must be free on every
-        targeted controller unless ``overwrite=True``. A range picks the
-        lowest free id across every targeted controller when
-        ``overwrite=False``; when ``overwrite=True`` it instead picks the
-        lowest id in the range that ISN'T YET recorded as
-        Installation-synced (see the synced-preset store below) -- letting
-        repeated calls into the same range fill it forward, even if picking
-        a given id means overwriting unrelated, non-synced content some
-        controller happens to already have there.
+        Written identically to every targeted controller and recorded in
+        the synced-preset store. Pending changes in the chain ride along
+        in the same push, except a staged `ps`/`pl` load, which is pushed
+        first on its own so the save doesn't race WLED's asynchronous
+        preset apply.
 
-        ``ctrl_names``: restrict this save to a subset of the Installation's
-        controllers (default: all of them). This is the backfill path: to
-        bring a newly-added controller in line with an existing synced
-        preset, rebuild whatever chain originally produced that look,
-        targeted at just the new controller, then
-        ``sync_save(name, id=<existing id>, overwrite=True,
-        ctrl_names=[<new ctrl_name>])`` -- the write joins that id's
-        existing record instead of starting a new one. ``sync_coverage()``
-        reports which controllers are missing which synced ids.
+        To backfill a newly added controller, rebuild the look targeted at
+        it and call `sync_save(name, id=<existing id>, overwrite=True,
+        ctrl_names=[<new ctrl>])`; the write joins that id's record.
+        `sync_coverage()` shows which controllers are missing which ids.
 
-        ``prepend_layout``: prefixes ``name`` with ``self.curr_layout``
-        (e.g. ``"strings_overlay:shimmer"``) -- raises if no layout is
-        currently staged via ``set_layout()``.
+        Args:
+            name: The preset name.
+            id: A preset id (1-250), or a `(start, stop)` range to pick
+                from (stop exclusive). Defaults to any id in 1-250. Without
+                `overwrite`, a specific id must be free everywhere and a
+                range picks the lowest id free everywhere.
+            overwrite: Allow replacing existing presets. With a range, picks
+                the lowest id not yet recorded as synced, so repeated calls
+                fill the range forward.
+            prepend_layout: Prefix `name` with the current layout, e.g.
+                `"strings_overlay:shimmer"`.
+            save_brightness: Include brightness (WLED's `ib`).
+            save_segment_bounds: Include segment bounds (WLED's `sb`).
+            ctrl_names: Controllers to save to. Defaults to all.
 
-        ``save_brightness``/``save_segment_bounds``: WLED's ``ib``/``sb``
-        psave options -- see State's field-table docstring.
+        Raises:
+            KeyError: If `ctrl_names` includes an unknown controller.
+            ValueError: If `ctrl_names` is empty, the id or range is
+                invalid, `overwrite` is used without an id, no id is
+                available, `prepend_layout` is set without a staged layout,
+                or the full name exceeds WLED's 32-byte preset name limit.
 
-        If a ``ps``/``pl`` load is staged earlier in the same chain and
-        hasn't reached the device yet, this pushes it first in its own
-        request -- otherwise this call's ``psave`` would race WLED's
-        asynchronous preset/playlist apply and could capture mid-transition
-        state (see Device.update()'s own ps/pl handling, roadmap item 11).
-        Every other kind of pending change (seg/eff/pal/state edits) rides
-        along in this call's own final sync(), same as any other chained
-        builder call -- no extra round trip for those.
+        Warns:
+            RuntimeWarning: If the id is recorded under a different name on
+                controllers this call doesn't target, or a controller's
+                stored name doesn't match after saving.
         """
         targets = ctrl_names if ctrl_names is not None else list(self._ctrl)
         unknown = [n for n in targets if n not in self._ctrl]
@@ -1983,15 +1854,7 @@ class Installation:
         else:
             full_name = name
 
-        # WLED's savePreset() (presets.cpp) copies the "n" field into a
-        # 33-byte buffer via strlcpy(saveName, sObj["n"].as<const char*>(), 33)
-        # -- 32 usable BYTES (not characters; UTF-8 on the wire), truncated
-        # silently with no error surfaced back. Raising here instead of
-        # truncating-and-warning: with prepend_layout on, a range/overwrite
-        # fill of an Installation-synced id space could otherwise leave
-        # every preset in it distinguishable only by its shared, truncated
-        # layout-name prefix -- unusable, and easy to not notice until
-        # you're looking at the WLED app's preset list.
+        # WLED's savePreset() silently truncates "n" to 32 UTF-8 bytes; refuse instead.
         name_bytes = len(full_name.encode("utf-8"))
         if name_bytes > 32:
             raise ValueError(
@@ -2082,12 +1945,16 @@ class Installation:
         print(f"Saved {full_name!r} to preset id {_id} on {len(targets)} controller(s): {targets}")
 
     def sync_coverage(self) -> dict:
-        """For every currently Installation-synced preset id, the ctr_names
-        of registered controllers that DON'T yet have it -- read-only, no
-        network I/O. Empty per-id list means that id is fully covered by
-        every controller currently in this Installation. Use with
-        sync_save(..., id=<that id>, overwrite=True, ctrl_names=[...]) to
-        backfill a gap, e.g. after adding a new controller."""
+        """Report which controllers are missing each synced preset.
+
+        Read-only, no network I/O. Backfill a gap with
+        `sync_save(..., id=<id>, overwrite=True, ctrl_names=[...])`.
+
+        Returns:
+            `{preset_id: [ctrl_name, ...]}` for every synced id some
+            connected controller doesn't have. Fully covered ids are
+            omitted.
+        """
         gaps = {}
         all_keys = set(self.ctrl_by_identity_key)
         for preset_id in self._synced_presets.all_ids():
@@ -2098,35 +1965,45 @@ class Installation:
         return gaps
 
     def clear_synced_store(self, id_or_range) -> None:
-        """Release Installation-synced bookkeeping for one id or a
-        (start, stop) range (stop exclusive, same convention as sync_save's
-        id) -- WITHOUT touching anything on the devices themselves. Use this
-        before a deliberate redo pass: e.g. you filled ids 20-29 via ten
-        sync_save(id=(20, 30), overwrite=True) calls, and now want to redo
-        all ten with a changed flag (like save_brightness=True) --
-        clear_synced_store((20, 30)) forgets the store's record for those
-        ids so the next ten sync_save(id=(20, 30), overwrite=True) calls
-        fill forward from 20 again instead of treating them as already
-        spoken for. The actual overwrite of what's sitting in those slots
-        still happens through the normal sync_save() write, not here."""
+        """Forget synced-preset records, without touching the devices.
+
+        Use before a deliberate redo: after clearing `(20, 30)`, repeated
+        `sync_save(id=(20, 30), overwrite=True)` calls fill forward from
+        20 again. The presets themselves are only replaced by those later
+        `sync_save()` writes.
+
+        Args:
+            id_or_range: A preset id, or a `(start, stop)` range (stop
+                exclusive).
+        """
         ids = [id_or_range] if isinstance(id_or_range, int) else list(range(*id_or_range))
         self._synced_presets.clear(ids)
 
     @gather_await
     async def revert(self, steps: int = 1):
-        """Undo the last `steps` sync()'d update(s) on every controller, concurrently."""
+        """Step every controller back through `state_history`, concurrently.
+
+        Args:
+            steps: How many entries back to go.
+
+        Returns:
+            Each controller's resulting state dict, in `ctrl` order.
+        """
         return [c.revert(steps) for c in self.ctrl]
 
     async def demo_sync(self, seconds: int = 10) -> None:
-        """Push whatever changes are currently queued (via seg/eff/etc.),
-        hold for `seconds`, then back them out.
+        """Push queued changes, hold them for a while, then revert.
 
-            await install.seg(seg_kwd="string", bri=200).demo_sync(15)
+        The revert runs even if the demo is interrupted (an exception, a
+        cancelled task, Ctrl-C in a notebook).
 
-        The push and the wait are wrapped in the same try/finally so an
-        interrupted demo -- an exception partway through sync(), a cancelled
-        task, Ctrl-C in a notebook cell -- still triggers the revert instead of
-        leaving the installation stuck showing the demo state indefinitely.
+        Args:
+            seconds: How long to hold the changes.
+
+        Example:
+            ```python
+            await inst.seg(seg_kwd="string", bri=200).demo_sync(15)
+            ```
         """
         try:
             await self.sync()
@@ -2135,23 +2012,45 @@ class Installation:
             await self.revert()
 
     def _ctrl_indexed_set(self, seg_names) -> dict[int, list[int]]:
-        """Group named segments by which controller (index into ``self.ctrl``)
-        they live on, resolving each to its local segment id."""
+        """Group named segments by controller.
+
+        Args:
+            seg_names: Segment names from `seg_idx`.
+
+        Returns:
+            `{ctrl_index: [segment_id, ...]}`, indexing into `ctrl`.
+        """
         d: dict[int, list[int]] = defaultdict(list)
         for s in seg_names:
             idxs = self.seg_idx[s]
             d[idxs["cidx"]].append(idxs["sidx"])
         return d
 
-    @gather_await 
+    @gather_await
     async def status_update(self):
+        """Re-fetch every controller's state, concurrently.
+
+        Discards staged-but-unpushed changes (see `Device.status_update()`).
+
+        Returns:
+            Each controller's refreshed state dict, in `ctrl` order.
+        """
         return [c.status_update() for c in self.ctrl]
 
     def bri(self, val: int) -> "Installation":
+        """Queue a master brightness change on every controller.
+
+        Args:
+            val: Brightness, 0-255.
+
+        Returns:
+            This installation, for chaining.
+        """
         [c.bri(val) for c in self.ctrl]
         return self
 
     def _resolve_by_kwd(self, seg_kwd: str) -> dict[int, list[int]]:
+        """Resolve a name-substring selector; see `_resolve_selector()`."""
         return self._resolve_selector(seg_kwd=seg_kwd)
 
     def _resolve_selector(
@@ -2162,42 +2061,29 @@ class Installation:
         where_tags: Optional[str] = None,
         exclude_kwd: Optional[str] = None,
     ) -> dict[int, list[int]]:
-        """Resolve a name-substring filter (``seg_kwd``), a tag filter
-        (``seg_tags``/``tag_mode``), a boolean tag-query filter
-        (``where_tags``), and a name-substring exclusion (``exclude_kwd``)
-        into ``{cidx: [sidx, ...]}`` -- the same shape
-        ``_ctrl_indexed_set()`` already produces for ``seg_kwd`` alone
-        (``_resolve_by_kwd()`` is now a thin wrapper over this).
+        """Resolve segment selectors to segment ids, grouped by controller.
 
-        All filters narrow the same candidate set of named segments
-        (``self.seg_idx``) and combine with AND when more than one is
-        given -- e.g. ``seg_kwd="trunk", seg_tags=["overlay"]`` matches
-        only a segment whose name contains "trunk" AND carries the
-        "overlay" tag, precisely disambiguating the ``boundary_overlay``
-        naming collision the basic-layouts generator accepted rather than
-        engineered around (see ``_generate_basic_layout_records()``).
+        Every filter narrows the same set of named segments (`seg_idx`),
+        combined with AND: `seg_kwd="trunk", seg_tags=["overlay"]` matches
+        names containing "trunk" that also carry the "overlay" tag.
 
-        ``seg_kwd`` also accepts a list of substrings, matching a name
-        containing *any* of them (a bare string still works exactly as
-        before).
+        Args:
+            seg_kwd: A name substring, or a list matching names containing
+                any of them.
+            seg_tags: Tags to match, per `tag_mode`.
+            tag_mode: `"any"` (at least one of `seg_tags`) or `"all"`.
+            where_tags: A boolean tag expression, e.g.
+                `"(trunk | branch) & even & !overlay"` (see `tag_query`).
+                A superset of what `seg_tags`/`tag_mode` can express.
+            exclude_kwd: Drop names containing this substring (the name
+                analog of `!tag`, which `where_tags` can't express).
 
-        ``tag_mode="any"`` (default) matches a segment carrying at least
-        one of ``seg_tags``; ``"all"`` requires every one of them.
-        ``where_tags`` is a strict superset of what ``seg_tags``/
-        ``tag_mode`` can express (``"a | b"`` and ``"a & b"``
-        respectively) -- see ``wled_control.tag_query`` for the grammar
-        (``&``/``|``/``!``/parens over tag names, e.g.
-        ``"(trunk | branch) & even & !overlay"``). ``seg_tags``/
-        ``tag_mode`` remain supported as the simpler any/all shorthand;
-        nothing stops a caller from passing both ``seg_tags`` and
-        ``where_tags``, but there's no reason to.
+        Returns:
+            `{ctrl_index: [segment_id, ...]}`.
 
-        ``exclude_kwd`` removes from the candidate set any name
-        containing that substring -- the substring analog of
-        ``where_tags``'s ``!tag``, useful because ``where_tags`` only
-        sees tags, not raw name substrings (e.g. "everything matching
-        'eave' except names containing 'accent'" still needs
-        ``exclude_kwd``; ``where_tags`` can't express it).
+        Raises:
+            ValueError: If `tag_mode` is invalid.
+            TagQuerySyntaxError: If `where_tags` doesn't parse.
         """
         return self._ctrl_indexed_set(
             self._select_names(seg_kwd, seg_tags, tag_mode, where_tags, exclude_kwd)
@@ -2211,8 +2097,13 @@ class Installation:
         where_tags: Optional[str] = None,
         exclude_kwd: Optional[str] = None,
     ) -> set[str]:
-        """The named segments ``_resolve_selector()`` would target, as
-        names (see its docstring for the filters)."""
+        """Return the segment names the selectors match.
+
+        Takes the same filters as `_resolve_selector()`.
+
+        Returns:
+            The matching names.
+        """
         names = set(self.seg_idx.keys())
         if seg_kwd is not None:
             kwds = [seg_kwd] if isinstance(seg_kwd, str) else list(seg_kwd)
@@ -2233,23 +2124,29 @@ class Installation:
         return names
 
     def tag(self, name: str, *tags: str, persist: bool = False) -> "Installation":
-        """Add one or more tags to an already-named segment -- no network
-        I/O, nothing sent to WLED (tags are ``wled_control``-only
-        bookkeeping, never part of a ``Segment``'s wire format). Raises
-        ``KeyError`` if ``name`` isn't a currently-live named segment,
-        same convention ``Device._target_seg()`` uses for an unknown name.
+        """Add tags to a named segment.
 
-        ``persist=False`` (default): session-only. Survives
-        ``sync()``/``_rebuild_seg_idx()`` calls as long as ``name`` stays
-        live, and is gone in a new session.
+        Tags are wled_control bookkeeping only; nothing is sent to WLED.
 
-        ``persist=True``: also written to the config file, on the entry
-        named ``name`` in its controller's *active* layout only (roadmap
-        item 14 section B) -- the same name in other layouts is left
-        alone. Needs a file-backed installation (``load()``, or
-        ``save_cfg(name)`` once); see ``_persist_tag_edits()`` for what is
-        refused and when. Nothing changes -- in memory or on disk -- if
-        the write is refused.
+        Args:
+            name: A currently live named segment.
+            *tags: The tags to add.
+            persist: Also write the tags to the config file, on the entry
+                named `name` in its controller's active layout only.
+                Requires a file-backed installation (`load()`, or
+                `save_cfg()` once). All-or-nothing: if the write is
+                refused, nothing changes. Otherwise the tags last for this
+                session, as long as `name` stays live.
+
+        Returns:
+            This installation, for chaining.
+
+        Raises:
+            KeyError: If `name` isn't a live named segment.
+            ValueError: With `persist`, if the installation isn't
+                file-backed or `name` has no entry in the active layout.
+            ConfigChangedOnDisk: With `persist`, if the file changed on
+                disk since it was loaded.
         """
         if name not in self.seg_idx:
             raise KeyError(f"{name!r} is not a named segment (have: {list(self.seg_idx)}).")
@@ -2261,20 +2158,29 @@ class Installation:
         return self
 
     def untag(self, name: str, *tags: str, persist: bool = False) -> "Installation":
-        """Remove one or more tags from a named segment, or every tag it
-        has if none are given. A no-op for a tag the segment didn't have.
-        Raises ``KeyError`` for a name that isn't a currently-live named
-        segment.
+        """Remove tags from a named segment.
 
-        ``persist=False`` (default): session-only. Removing a tag that's
-        declared in the layout's own entries only sticks until the next
-        rebuild re-merges it from that source of truth (see
-        ``_rebuild_seg_idx()``).
+        Removing a tag the segment doesn't have is a no-op.
 
-        ``persist=True``: removed from the config file's entry in the
-        active layout too (and from the controller's declared tags), so
-        it stays gone -- in this session and the next. Same rules and
-        refusals as ``tag(..., persist=True)``.
+        Args:
+            name: A currently live named segment.
+            *tags: The tags to remove. Omit to remove every tag.
+            persist: Also remove them from the config file's entry in the
+                active layout (and the controller's declared tags), so
+                they stay gone in later sessions. Same rules as
+                `tag(..., persist=True)`. Without it, removing a tag
+                declared in the layout only lasts until the next `sync()`
+                re-merges declared tags.
+
+        Returns:
+            This installation, for chaining.
+
+        Raises:
+            KeyError: If `name` isn't a live named segment.
+            ValueError: With `persist`, if the installation isn't
+                file-backed or `name` has no entry in the active layout.
+            ConfigChangedOnDisk: With `persist`, if the file changed on
+                disk since it was loaded.
         """
         if name not in self.seg_idx:
             raise KeyError(f"{name!r} is not a named segment (have: {list(self.seg_idx)}).")
@@ -2305,19 +2211,34 @@ class Installation:
         exclude_kwd: Optional[str] = None,
         persist: bool = False,
     ) -> "Installation":
-        """Add ``tags`` to every live named segment the selector matches --
-        the same filters as ``seg()``/``eff()`` (``seg_kwd``, ``seg_tags``/
-        ``tag_mode``, ``where_tags``, ``exclude_kwd``; combined with AND).
-        At least one filter is required, so a bare call can't tag
-        everything by accident. No match is a silent no-op (the
-        ``seg_tags`` convention); check with ``names_with_tag()``.
+        """Add tags to every live named segment a selector matches.
 
-            install.add_tag_where("canopy", where_tags="branch & (upper | mid)", persist=True)
+        Takes the same filters as `seg()`, combined with AND. At least one
+        is required, so a bare call can't tag everything by accident. No
+        match is a silent no-op; check with `names_with_tag()`.
 
-        ``persist=True`` writes every matched entry in one file write (one
-        history version), with the same rules as
-        ``tag(..., persist=True)``: active layout only, file-backed only,
-        all-or-nothing.
+        Args:
+            *tags: The tags to add.
+            seg_kwd: A name substring, or a list matching any of them.
+            seg_tags: Tags to match, per `tag_mode`.
+            tag_mode: `"any"` or `"all"`.
+            where_tags: A boolean tag expression (see `tag_query`).
+            exclude_kwd: Drop names containing this substring.
+            persist: Write every matched entry to the config file in one
+                write, with the same rules as `tag(..., persist=True)`.
+
+        Returns:
+            This installation, for chaining.
+
+        Raises:
+            ValueError: If no tags or no selector is given, or (with
+                `persist`) the write is refused.
+
+        Example:
+            ```python
+            inst.add_tag_where("canopy", where_tags="branch & (upper | mid)",
+                               persist=True)
+            ```
         """
         if not tags:
             raise ValueError("add_tag_where() needs at least one tag to add")
@@ -2334,11 +2255,19 @@ class Installation:
         return self
 
     def _cfg_entries_for(self, name: str) -> tuple[str, str, list[LayoutEntry]]:
-        """``(ctrl_name, layout_name, entries)`` -- the config entries named
-        ``name`` in its controller's active layout (what ``persist=True``
-        writes to). Raises ``ValueError`` if there's no such entry, e.g.
-        the layout was set on ``self.layouts`` by hand rather than coming
-        from the config."""
+        """Find the config entries `persist=True` writes to for a segment.
+
+        Args:
+            name: A live named segment.
+
+        Returns:
+            `(ctrl_name, layout_name, entries)` for entries named `name` in
+            its controller's active layout.
+
+        Raises:
+            ValueError: If there's no such entry (e.g. the layout was
+                registered by hand rather than from the config).
+        """
         device = self.ctrl[self.seg_idx[name]["cidx"]]
         ctrl, layout = device.ctrl_name, device.active_layout
         cc = self.cfg.controllers.get(ctrl)
@@ -2351,16 +2280,22 @@ class Installation:
         return ctrl, layout, entries
 
     def _persist_tag_edits(self, edits: dict[str, tuple[set[str], Optional[set[str]]]]) -> None:
-        """Apply ``{name: (tags to add, tags to remove -- None = all)}`` to
-        the config entries in each name's active layout and write the file
-        once. All-or-nothing: refused before anything changes if the
-        installation isn't file-backed (``ValueError``), the file changed
-        on disk since load (``ConfigChangedOnDisk``), or a name has no
-        config entry (``ValueError``); if the write itself fails the
-        entries are restored. On success, the registered layout and the
-        device's declared tags follow, so the next ``_rebuild_seg_idx()``
-        agrees with the file. The caller updates the runtime
-        ``seg_tags``/``tag_idx`` afterwards."""
+        """Apply tag edits to the config entries and write the file once.
+
+        All-or-nothing: refused before anything changes, and entries are
+        restored if the write fails. On success the registered layout and
+        the device's declared tags follow, so the next rebuild agrees with
+        the file. The caller updates `seg_tags`/`tag_idx` afterwards.
+
+        Args:
+            edits: `{name: (tags_to_add, tags_to_remove)}`; `None` for
+                `tags_to_remove` removes every tag.
+
+        Raises:
+            ValueError: If the installation isn't file-backed, or a name
+                has no config entry in its active layout.
+            ConfigChangedOnDisk: If the file changed on disk since load.
+        """
         if self.cfg.path is None:
             raise ValueError(
                 "persist=True needs a file-backed installation -- use Installation.load(name), "
@@ -2397,12 +2332,25 @@ class Installation:
                 device.named_tags.pop(name, None)
 
     def tags_for(self, name: str) -> set[str]:
-        """Every tag currently on a named segment (empty set if none)."""
+        """Return every tag currently on a named segment.
+
+        Args:
+            name: The segment name.
+
+        Returns:
+            A copy of its tags (empty if none).
+        """
         return set(self.seg_tags.get(name, set()))
 
     def names_with_tag(self, tag: str) -> set[str]:
-        """Every named segment currently carrying ``tag`` (empty set if
-        none) -- the reverse-index lookup ``self.tag_idx`` exists for."""
+        """Return every named segment currently carrying a tag.
+
+        Args:
+            tag: The tag.
+
+        Returns:
+            The segment names (empty if none).
+        """
         return set(self.tag_idx.get(tag, set()))
 
     def seg(
@@ -2415,21 +2363,57 @@ class Installation:
         exclude_kwd=None,
         **kwargs,
     ) -> "Installation":
-        """Update segment fields across controllers.
+        """Queue segment field updates across controllers.
 
-        ``seg_kwd``: a substring (or list of substrings, matching any of
-        them) matched against every named segment across every controller
-        (e.g. ``"eave"`` matches segments on both h0 and h1).
-        ``seg_tags``/``tag_mode``: filter by tag instead of (or in addition
-        to -- combined with AND) ``seg_kwd``; see ``_resolve_selector()``.
-        ``where_tags``: a boolean tag-query expression (``&``/``|``/``!``/
-        parens), strictly more expressive than ``seg_tags``/``tag_mode`` --
-        see ``wled_control.tag_query`` and ``_resolve_selector()``.
-        ``exclude_kwd``: a substring that removes matching names from the
-        candidate set.
-        ``seg_id``: passed straight through to each controller's
-        ``set_seg_kwargs`` when none of ``seg_kwd``/``seg_tags``/
-        ``where_tags``/``exclude_kwd`` is used.
+        Selectors combine with AND and match named segments on every
+        controller (`seg_kwd="eave"` matches eave segments on all of
+        them). With no selector, `seg_id` is passed to each controller.
+        Each keyword is a `Segment` field (WLED wire key); keys that aren't
+        `Segment` fields are ignored.
+
+        Args:
+            seg_kwd: A name substring, or a list matching any of them.
+            seg_id: A per-controller segment selector (see `Device`), used
+                only when no other selector is given. Defaults to all
+                segments.
+            seg_tags: Tags to match, per `tag_mode`.
+            tag_mode: `"any"` (at least one of `seg_tags`) or `"all"`.
+            where_tags: A boolean tag expression, e.g.
+                `"(trunk | branch) & !overlay"` (see `tag_query`).
+            exclude_kwd: Drop names containing this substring.
+            on (optional): Turn the segment on or off. Defaults to
+                unchanged.
+            bri (optional): Segment brightness, 0-255. Defaults to
+                unchanged.
+            col (optional): Color slots, e.g. `[[255, 0, 0], [0, 0, 0],
+                [0, 0, 0]]`. Defaults to unchanged.
+            fx (optional): Effect id. Defaults to unchanged.
+            sx (optional): Effect speed, 0-255. Defaults to unchanged.
+            ix (optional): Effect intensity, 0-255. Defaults to unchanged.
+            pal (optional): Palette id. Defaults to unchanged.
+            c1 (optional): Custom slider 1, 0-255. Defaults to unchanged.
+            c2 (optional): Custom slider 2, 0-255. Defaults to unchanged.
+            c3 (optional): Custom slider 3, 0-31. Defaults to unchanged.
+            o1 (optional): Effect option 1. Defaults to unchanged.
+            o2 (optional): Effect option 2. Defaults to unchanged.
+            o3 (optional): Effect option 3. Defaults to unchanged.
+            rev (optional): Reverse the segment. Defaults to unchanged.
+            mi (optional): Mirror the segment. Defaults to unchanged.
+            of (optional): Offset. Defaults to unchanged.
+            grp (optional): Grouping, 0-255. Defaults to unchanged.
+            spc (optional): Spacing, 0-255. Defaults to unchanged.
+            cct (optional): White temperature. Defaults to unchanged.
+            bm (optional): Blend mode (WLED 16.0+). Defaults to
+                unchanged.
+            frz (optional): Freeze the effect. Defaults to unchanged.
+            n (optional): Segment name. Defaults to unchanged.
+
+        Returns:
+            This installation, for chaining.
+
+        Raises:
+            ValueError: If `tag_mode` is invalid.
+            TagQuerySyntaxError: If `where_tags` doesn't parse.
         """
         if (
             seg_kwd is not None
@@ -2444,6 +2428,44 @@ class Installation:
         return self
 
     def state(self, **kwargs) -> "Installation":
+        """Queue top-level state updates on every controller.
+
+        Each keyword is a `State` field (WLED wire key); keys that aren't
+        `State` fields are ignored.
+
+        Args:
+            on (optional): Turn the light on or off (`"t"` toggles).
+                Defaults to unchanged.
+            bri (optional): Master brightness, 0-255. Defaults to
+                unchanged.
+            transition (optional): Crossfade time in 100 ms units.
+                Defaults to unchanged.
+            tt (optional): Crossfade time for this call only. Defaults to
+                unchanged.
+            ps (optional): Preset id to load. Defaults to unchanged.
+            pl (optional): Playlist id to start. Defaults to unchanged.
+            psave (optional): Save the current state to this preset id.
+                Defaults to no save; prefer `sync_save()`.
+            n (optional): Name for a `psave`. Defaults to none.
+            ib (optional): Include brightness in a `psave`. Defaults to
+                WLED's default.
+            sb (optional): Include segment bounds in a `psave`. Defaults
+                to WLED's default.
+            sc (optional): Save only selected segments in a `psave`.
+                Defaults to WLED's default.
+            pdel (optional): Delete this preset id. Defaults to none.
+            nl (optional): Nightlight settings dict. Defaults to
+                unchanged.
+            udpn (optional): UDP sync settings dict. Defaults to
+                unchanged.
+            mainseg (optional): Main segment id. Defaults to unchanged.
+            np (optional): Advance the running playlist. Defaults to no.
+            bs (optional): Blending style (WLED 16.0+). Defaults to
+                unchanged.
+
+        Returns:
+            This installation, for chaining.
+        """
         [c.set_state_kwargs(**kwargs) for c in self.ctrl]
         return self
 
@@ -2457,6 +2479,22 @@ class Installation:
         where_tags=None,
         exclude_kwd=None,
     ) -> "Installation":
+        """Queue an effect change on the selected segments.
+
+        Args:
+            eff_id: Effect id. Ids differ across firmware versions, so
+                check each controller's `effects` list.
+            seg_kwd: A name substring, or a list matching any of them.
+            seg_id: A per-controller segment selector, used only when no
+                other selector is given. Defaults to all segments.
+            seg_tags: Tags to match, per `tag_mode`.
+            tag_mode: `"any"` or `"all"`.
+            where_tags: A boolean tag expression (see `tag_query`).
+            exclude_kwd: Drop names containing this substring.
+
+        Returns:
+            This installation, for chaining.
+        """
         if (
             seg_kwd is not None
             or seg_tags is not None
@@ -2479,6 +2517,21 @@ class Installation:
         where_tags=None,
         exclude_kwd=None,
     ) -> "Installation":
+        """Queue a palette change on the selected segments.
+
+        Args:
+            val: Palette id.
+            seg_kwd: A name substring, or a list matching any of them.
+            seg_id: A per-controller segment selector, used only when no
+                other selector is given. Defaults to all segments.
+            seg_tags: Tags to match, per `tag_mode`.
+            tag_mode: `"any"` or `"all"`.
+            where_tags: A boolean tag expression (see `tag_query`).
+            exclude_kwd: Drop names containing this substring.
+
+        Returns:
+            This installation, for chaining.
+        """
         if (
             seg_kwd is not None
             or seg_tags is not None
@@ -2501,6 +2554,21 @@ class Installation:
         where_tags=None,
         exclude_kwd=None,
     ) -> "Installation":
+        """Queue an effect speed change on the selected segments.
+
+        Args:
+            val: Effect speed, 0-255.
+            seg_kwd: A name substring, or a list matching any of them.
+            seg_id: A per-controller segment selector, used only when no
+                other selector is given. Defaults to all segments.
+            seg_tags: Tags to match, per `tag_mode`.
+            tag_mode: `"any"` or `"all"`.
+            where_tags: A boolean tag expression (see `tag_query`).
+            exclude_kwd: Drop names containing this substring.
+
+        Returns:
+            This installation, for chaining.
+        """
         if (
             seg_kwd is not None
             or seg_tags is not None
@@ -2514,6 +2582,11 @@ class Installation:
         return self
 
     def reset_offsets(self) -> "Installation":
+        """Queue resetting every segment's offset to 0 on every controller.
+
+        Returns:
+            This installation, for chaining.
+        """
         [c.reset_offsets() for c in self.ctrl]
         return self
 
@@ -2522,44 +2595,125 @@ class Installation:
         return self
 
     def primary(self, color: Color) -> "Installation":
+        """Queue a primary color (slot 0) for every segment.
+
+        Args:
+            color: The new color.
+
+        Returns:
+            This installation, for chaining.
+        """
         return self._indexed_color(color, 0)
 
     def secondary(self, color: Color) -> "Installation":
+        """Queue a secondary (background) color (slot 1) for every segment.
+
+        Args:
+            color: The new color.
+
+        Returns:
+            This installation, for chaining.
+        """
         return self._indexed_color(color, 1)
 
     def tertiary(self, color: Color) -> "Installation":
+        """Queue a tertiary color (slot 2) for every segment.
+
+        Args:
+            color: The new color.
+
+        Returns:
+            This installation, for chaining.
+        """
         return self._indexed_color(color, 2)
 
     def randomize_offsets(self) -> "Installation":
+        """Queue a random offset for every segment on every controller.
+
+        Returns:
+            This installation, for chaining.
+        """
         [c.randomize_offsets() for c in self.ctrl]
         return self
 
+    # Duplicate of reset_offsets() above (this definition wins); slated for removal.
     def reset_offsets(self) -> "Installation":
+        """Queue resetting every segment's offset to 0 on every controller.
+
+        Returns:
+            This installation, for chaining.
+        """
         [c.reset_offsets() for c in self.ctrl]
         return self
 
     def reverse(self, seg_id=None) -> "Installation":
+        """Queue reversing segments on every controller.
+
+        Args:
+            seg_id: A per-controller segment selector (see `Device`).
+                Defaults to all segments.
+
+        Returns:
+            This installation, for chaining.
+        """
         [c.reverse(seg_id) for c in self.ctrl]
         return self
 
     def unreverse(self, seg_id=None) -> "Installation":
+        """Queue un-reversing segments on every controller.
+
+        Args:
+            seg_id: A per-controller segment selector (see `Device`).
+                Defaults to all segments.
+
+        Returns:
+            This installation, for chaining.
+        """
         [c.unreverse(seg_id) for c in self.ctrl]
         return self
 
     def mirror(self, seg_id=None) -> "Installation":
+        """Queue mirroring segments on every controller.
+
+        Args:
+            seg_id: A per-controller segment selector (see `Device`).
+                Defaults to all segments.
+
+        Returns:
+            This installation, for chaining.
+        """
         [c.set_seg_kwargs(seg_id, mi=True) for c in self.ctrl]
         return self
 
     def unmirror(self, seg_id=None) -> "Installation":
+        """Queue un-mirroring segments on every controller.
+
+        Args:
+            seg_id: A per-controller segment selector (see `Device`).
+                Defaults to all segments.
+
+        Returns:
+            This installation, for chaining.
+        """
         [c.set_seg_kwargs(seg_id, mi=False) for c in self.ctrl]
         return self
 
     async def save(self, preset_id: int):
+        """Save the current state to a preset on every controller, now.
+
+        Pushes immediately. Prefer `sync_save()`, which checks for free
+        ids and records the preset as synced.
+
+        Args:
+            preset_id: The preset id, 1-250.
+        """
         await self.state(psave=preset_id).sync()
 
     async def on(self):
+        """Turn every controller on, now (pushes immediately)."""
         await self.state(on=True).sync()
 
     async def off(self):
+        """Turn every controller off, now (pushes immediately)."""
         await self.state(on=False).sync()
 

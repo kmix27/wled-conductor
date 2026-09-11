@@ -1,38 +1,26 @@
-"""Locally-durable bookkeeping for which WLED preset ids are
-"Installation-synced" -- i.e. written by Installation.sync_save() with
-matching content intended across every controller in an Installation,
-as opposed to a preset a device happens to hold from being saved by hand
-in the WLED app, or from an unrelated wled_control call.
+"""Record of which preset ids are installation-synced.
 
-This is deliberately NOT derivable from presets.json alone: a populated
-preset slot doesn't say who put it there or why, so this store is the
-only place the "installation-synced" distinction lives at all -- same
-reasoning as BoundaryIndexStore/PaletteIndexStore existing for their own
-dimensions (see boundary_finder.py, palette_index.py).
+A synced preset is one `Installation.sync_save()` wrote with the same
+content across controllers, as opposed to one saved by hand in the WLED
+app. `presets.json` alone can't tell them apart, so this store is the
+only place the distinction lives.
 
-Keyed at the top level by preset id (a cross-device concept -- id 23
-either is or isn't the Installation's synced "shimmer" preset,
-independent of which controller you're looking at), with a per-device
-inner map keyed by DeviceIdentity.key (see boundary_finder.py -- NOT the
-config-level ctr_name label, which can be retyped or reassigned to
-different hardware in a way mac/ip can't). Installation.identity_by_ctrl/
-ctrl_by_identity_key (built from each Device's own device_identity) are
-the translation surface between ctr_name and identity.key that this
-store's callers use.
+Keyed by preset id (a cross-device concept), then by
+`DeviceIdentity.key` (not the config's controller name, which can be
+reassigned to different hardware). `Installation.identity_by_ctrl` and
+`ctrl_by_identity_key` translate between the two. Stored at
+`~/.wled_control/synced_presets.json`:
 
-On-disk location: ~/.wled_control/synced_presets.json -- same
-one-JSON-file-per-store, whole-file-load/whole-file-save convention as
-BoundaryIndexStore/PaletteIndexStore.
-
-On-disk shape:
-
-    {
-      "23": {
-        "mac:aabbccddeeff": {"name": "strings_overlay:shimmer", "written_at": "2026-08-31T..."},
-        "mac:112233445566": {"name": "strings_overlay:shimmer", "written_at": "2026-08-31T..."}
-      },
-      ...
-    }
+```json
+{
+  "23": {
+    "mac:aabbccddeeff": {"name": "strings_overlay:shimmer",
+                         "written_at": "2026-08-31T..."},
+    "mac:112233445566": {"name": "strings_overlay:shimmer",
+                         "written_at": "2026-08-31T..."}
+  }
+}
+```
 """
 
 from __future__ import annotations
@@ -43,41 +31,74 @@ from pathlib import Path
 from typing import Optional
 
 DEFAULT_STORE_PATH = Path.home() / ".wled_control" / "synced_presets.json"
+"""Where the synced preset store lives by default."""
 
 
 class SyncedPresetStore:
-    """Whole-file load on construction, in-memory mutation, whole-file
-    save() after each write -- same convention as BoundaryIndexStore/
-    PaletteIndexStore."""
+    """Which devices hold which installation-synced presets.
+
+    Loads the whole file on construction and rewrites it after each
+    change.
+    """
 
     def __init__(self, path: Optional[Path] = None):
+        """Open a store, loading the file if it exists.
+
+        Args:
+            path: The store file. Defaults to `DEFAULT_STORE_PATH`.
+        """
         self.path = Path(path) if path else DEFAULT_STORE_PATH
         self._data: dict[str, dict[str, dict]] = {}
         self.load()
 
     def load(self) -> None:
+        """(Re)load the store from disk; empty if the file doesn't exist."""
         self._data = json.loads(self.path.read_text()) if self.path.exists() else {}
 
     def save(self) -> None:
+        """Write the whole store to disk."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(self._data, indent=2, sort_keys=True))
 
     def all_ids(self) -> list[int]:
+        """Return every synced preset id, sorted."""
         return sorted(int(k) for k in self._data)
 
     def devices_for(self, preset_id: int) -> dict[str, dict]:
-        """{identity_key: {"name":..., "written_at":...}} currently
-        recorded as holding this synced preset id -- {} if none."""
+        """Return the devices recorded as holding a synced preset.
+
+        Args:
+            preset_id: The preset id.
+
+        Returns:
+            `{identity_key: {"name": ..., "written_at": ...}}`, or `{}`.
+        """
         return dict(self._data.get(str(preset_id), {}))
 
     def is_synced(self, preset_id: int) -> bool:
-        """True if ANY device has a recorded entry for this id -- used by
-        sync_save()'s range-fill to skip ids that are already spoken for,
-        even if not every current controller has caught up yet (see
-        Installation.sync_coverage() for finding those gaps)."""
+        """Return whether any device has a record for a preset id.
+
+        Lets `sync_save()`'s range fill skip ids already claimed, even if
+        not every controller has them yet (see
+        `Installation.sync_coverage()`).
+
+        Args:
+            preset_id: The preset id.
+
+        Returns:
+            `True` if at least one device is recorded.
+        """
         return bool(self._data.get(str(preset_id)))
 
     def mark_synced(self, preset_id: int, name: str, identity_keys: list[str]) -> None:
+        """Record a preset as written to devices, timestamped now.
+
+        Args:
+            preset_id: The preset id.
+            name: The preset name as written.
+            identity_keys: The devices written to. Other devices' records
+                for the id are kept.
+        """
         entry = self._data.setdefault(str(preset_id), {})
         written_at = datetime.now(timezone.utc).isoformat()
         for key in identity_keys:
@@ -85,6 +106,11 @@ class SyncedPresetStore:
         self.save()
 
     def clear(self, ids: list[int]) -> None:
+        """Forget every record for the given preset ids.
+
+        Args:
+            ids: The preset ids to forget.
+        """
         for preset_id in ids:
             self._data.pop(str(preset_id), None)
         self.save()

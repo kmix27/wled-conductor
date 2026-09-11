@@ -1,30 +1,23 @@
-"""Parse WLED's /json/fxdata effect-metadata strings into something usable.
+"""Parse WLED's `/json/fxdata` effect metadata into structured dicts.
 
-Each entry in the fxdata list is a compact, semicolon-delimited string:
+Each fxdata entry is a compact, semicolon-delimited string,
+`<params>;<colors>;<palette>;<flags>;<defaults>`; Aurora's, for example,
+is `"!,!;;!;1;sx=24,pal=50"`. See the "Effect metadata" section of
+https://kno.wled.ge/interfaces/json-api/.
 
-    <params>;<colors>;<palette>;<flags>;<defaults>
+Controls an effect doesn't use are left out rather than flagged: `"c2"`
+missing from `params` means the effect ignores it. The exception is an
+undeclared effect (empty fxdata, e.g. Solid), where `"declared"` is
+`False` and missing params mean "no metadata", not "uses nothing".
 
-e.g. Aurora's metadata is ``"!,!;;!;1;sx=24,pal=50"``. See
-https://kno.wled.ge/interfaces/json-api/ ("Effect metadata") for the spec.
-
-Usage:
-
-    names = [...]     # from the plain /json "effects" array
-    fx_data = [...]    # from GET /json/fxdata, same order/length as `names`
-
-    effects = parse_effects(names, fx_data)   # {id: {...}}, indexed by fx id
-    effects[9]["name"]           # -> "Aurora"
-    effects[9]["params"]["sx"]   # -> {"label": "Effect speed", "kind": "slider"} (only if Aurora uses sx)
-    effects[9]["defaults"]       # -> {"sx": "24", "pal": "50"}
-
-    # Disabled/unused controls are left out entirely rather than listed with
-    # enabled=False -- "c2" not in effects[9]["params"] means Aurora ignores it.
-    # EXCEPT for an undeclared effect (empty fxdata string, e.g. "Solid"):
-    # effects[0]["declared"] is False, and "no params" there means "no
-    # metadata", not "uses nothing" -- see parse_effect_metadata().
-
-    # name -> id lookup, built the same way as any other reverse index:
+Example:
+    ```python
+    effects = parse_effects(names, fx_data)  # names from /json "effects"
+    effects[9]["name"]          # "Aurora"
+    effects[9]["params"]["sx"]  # {"label": "Effect speed", "kind": "slider"}
+    effects[9]["defaults"]      # {"sx": "24", "pal": "50"}
     name_to_id = {e["name"]: fx_id for fx_id, e in effects.items()}
+    ```
 """
 
 from __future__ import annotations
@@ -60,10 +53,19 @@ _FLAG_DESCRIPTIONS = {
 
 
 def _parse_labeled_slots(section: str, field_names: list[str], default_labels: list[str]) -> dict:
-    """Shared logic for sections 1 and 2: comma-separated positional labels.
-    A missing position or an empty label means that slot is disabled --
-    excluded from the result entirely. "!" means use the default label;
-    anything else is a custom label."""
+    """Parse a comma-separated positional label section (params or colors).
+
+    A missing or empty label means the slot is disabled and is left out;
+    `"!"` means the default label; anything else is a custom label.
+
+    Args:
+        section: The raw section text.
+        field_names: The field for each position.
+        default_labels: The default label for each position.
+
+    Returns:
+        `{field: label}` for enabled slots.
+    """
     raw = section.split(",") if section else []
     slots = {}
     for i, field in enumerate(field_names):
@@ -75,25 +77,27 @@ def _parse_labeled_slots(section: str, field_names: list[str], default_labels: l
 
 
 def parse_effect_metadata(name: str, fx_id: int, meta: str) -> dict:
-    """Parse one effect's name + id + raw /json/fxdata string into a
-    structured description of its usable parameters. Disabled/unused
-    controls (sliders, checkboxes, colors, palette) are left out of the
-    result rather than included with an enabled=False flag -- if a field
-    isn't a key in `params`/`colors`, or "palette" is missing entirely,
-    the effect doesn't use it.
+    """Parse one effect's fxdata string into a description of its controls.
 
-    That reading only holds for a *declared* effect. An empty metadata
-    string (no ``@`` section in the firmware's mode data -- Solid and
-    Oscillate on 16.0.1) means "undeclared", and WLED's own UI then shows
-    a default set instead (``index.js``: ``controlDefined =
-    fxdata[idx].length``; speed + intensity, all three colour slots, the
-    palette). ``"declared"`` records which case this is, so consumers
-    (``segment_diff.effect_relevance()``) don't read an undeclared effect
-    as using nothing.
+    Unused sliders, checkboxes, colors and palette are left out: a field
+    missing from `params`/`colors`, or a missing `"palette"` key, means
+    the effect doesn't use it. That only holds for a declared effect: an
+    empty string (e.g. Solid, Oscillate on 16.0.1) is undeclared, and
+    WLED's UI then shows speed, intensity, all three colors and the
+    palette. A numeric palette section (e.g. 0.14.4's Police, `"0"`)
+    hides the palette control, so it counts as no palette.
 
-    A numeric palette section (e.g. 0.14.4's Police, ``"0"``) hides the
-    palette control in the UI (``isNaN(paOnOff[0])`` is false), so it's
-    treated as "no palette", not as a label."""
+    Args:
+        name: The effect name.
+        fx_id: The effect id.
+        meta: The raw fxdata string.
+
+    Returns:
+        `{"id", "name", "params", "colors", "flags", "defaults", "raw",
+        "declared"}`, plus `"palette"` if the effect uses one. `params`
+        maps `sx`...`o3` to `{"label", "kind"}` (`"slider"` or
+        `"checkbox"`); `colors` maps `col0`...`col2` to `{"label"}`.
+    """
     sections = meta.split(";")
     sections += [""] * (5 - len(sections))  # tolerate trailing sections WLED omits
     params_section, colors_section, palette_section, flags_section, defaults_section = sections[:5]
@@ -138,6 +142,7 @@ def parse_effect_metadata(name: str, fx_id: int, meta: str) -> dict:
 
 
 def _is_numeric(s: str) -> bool:
+    """Return whether a string parses as a number."""
     try:
         float(s)
     except ValueError:
@@ -146,14 +151,21 @@ def _is_numeric(s: str) -> bool:
 
 
 def parse_effects(names: list[str], fx_data: list[str]) -> dict:
-    """Build an id -> parsed-metadata map from parallel `effects` / `fxdata`
-    lists (as returned by WLED's plain /json response and GET /json/fxdata,
-    respectively -- same order, same length). Indexed by id rather than name
-    since id is what you actually set on a segment's `fx` field -- name is
-    just along for the ride inside each entry.
+    """Parse every effect's metadata, keyed by effect id.
 
-    Raises ValueError if the two lists don't line up, since a silent
-    length mismatch would quietly mis-map names to the wrong effect ids.
+    Keyed by id because that's what a segment's `fx` takes.
+
+    Args:
+        names: Effect names from `/json`'s `effects` array.
+        fx_data: Metadata strings from `GET /json/fxdata`, index-aligned
+            with `names`.
+
+    Returns:
+        `{fx_id: parse_effect_metadata(...)}`.
+
+    Raises:
+        ValueError: If the lists differ in length, which would mis-map
+            names to ids.
     """
     if len(names) != len(fx_data):
         raise ValueError(

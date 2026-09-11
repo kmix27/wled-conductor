@@ -1,10 +1,9 @@
-"""Shared plumbing for wled_control's versioned JSON files under
-``~/.wled_control/``: atomic writes and the ``"schema"`` field check.
+"""Shared plumbing for versioned JSON files under `~/.wled_control/`.
 
-Used by ``device_state.py`` (tool-owned device facts) and the installation
-config files (roadmap item 14 section B). The older stores
-(``BoundaryIndexStore``/``PaletteIndexStore``/``SyncedPresetStore``) predate
-this and still use a plain ``write_text()``; they're unversioned.
+Atomic writes and the `"schema"` field check, used by `device_state` and
+the installation config files. The older stores (`BoundaryIndexStore`,
+`PaletteIndexStore`, `SyncedPresetStore`) are unversioned and write with
+a plain `write_text()`.
 """
 
 from __future__ import annotations
@@ -17,16 +16,30 @@ from typing import Any
 
 
 class SchemaVersionError(ValueError):
-    """A file was written by a newer wled_control (its ``"schema"`` is
-    higher than this version understands). Refused for both reading and
-    writing: reading could misinterpret fields, and writing would drop
-    whatever the newer version added."""
+    """A file was written by a newer wled_control.
+
+    Its `"schema"` is higher than this version understands. Refused for
+    both reading (fields could be misread) and writing (whatever the newer
+    version added would be dropped).
+    """
 
 
 def check_schema(data: Any, path: Path, supported: int) -> int:
-    """Return ``data``'s schema version (a missing field means 1) and raise
-    ``SchemaVersionError`` if it's newer than ``supported``, or
-    ``ValueError`` if the file isn't a JSON object with an integer schema."""
+    """Validate a file's `"schema"` field.
+
+    Args:
+        data: The parsed file.
+        path: The file, for error messages.
+        supported: The newest schema this code understands.
+
+    Returns:
+        The schema version; a missing field means 1.
+
+    Raises:
+        SchemaVersionError: If the schema is newer than `supported`.
+        ValueError: If `data` isn't a JSON object or the schema isn't a
+            positive integer.
+    """
     if not isinstance(data, dict):
         raise ValueError(f"{path}: expected a JSON object, got {type(data).__name__}")
     version = data.get("schema", 1)
@@ -42,14 +55,28 @@ def check_schema(data: Any, path: Path, supported: int) -> int:
 
 
 def read_json(path: Path) -> Any:
+    """Read and parse a JSON file.
+
+    Args:
+        path: The file.
+
+    Returns:
+        The parsed content.
+    """
     return json.loads(Path(path).read_text())
 
 
 def atomic_write_text(path: Path, text: str) -> None:
-    """Write ``text`` to ``path`` atomically: a temp file in the same
-    directory, fsynced, then ``os.replace()`` -- so a crash or a full disk
-    never leaves a half-written file behind (readers see the old file or
-    the new one, nothing in between)."""
+    """Write text to a file atomically.
+
+    Writes a temp file in the same directory, fsyncs it, then
+    `os.replace()`s it into place, so a crash or full disk never leaves a
+    half-written file. Creates parent directories as needed.
+
+    Args:
+        path: The destination.
+        text: The content.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
@@ -68,4 +95,11 @@ def atomic_write_text(path: Path, text: str) -> None:
 
 
 def atomic_write_json(path: Path, data: Any, *, sort_keys: bool = False) -> None:
+    """Write data as indented JSON, atomically.
+
+    Args:
+        path: The destination.
+        data: JSON-serializable data.
+        sort_keys: Whether to sort object keys.
+    """
     atomic_write_text(path, json.dumps(data, indent=2, sort_keys=sort_keys) + "\n")

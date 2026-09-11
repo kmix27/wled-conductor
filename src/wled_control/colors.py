@@ -1,12 +1,10 @@
 """Color model and small LED-oriented utilities.
 
-Ported from an earlier prototype notebook, cleaned up and with two bugs
-fixed along the way:
-
-- ``LEDUtils.show_tints`` called a bare ``tinted_white`` name (NameError) and
-  tried to splat-unpack an already-built ``Color`` (TypeError). Both fixed.
-- ``matplotlib`` is only needed for the debug plotting helper, so it's
-  imported lazily instead of being a hard dependency of the whole package.
+`Color` wraps an RGB or RGBW value and exposes it in the shapes WLED
+expects (`list`, `hex`) plus CIELAB for perceptual comparisons.
+`PaletteColor` adds a gradient position for palette stops. `matplotlib`
+is only imported by the `LEDUtils.show_tints()` debug helper, so it isn't
+a hard dependency.
 """
 
 
@@ -20,8 +18,18 @@ import colorsys
 
 
 class ColorConstants:
+    """Channel bounds, luminance coefficients and XYZ conversion weights.
+
+    Per channel (`R`, `G`, `B`, `W`): `*_RGB_LUM` are Rec. 601 luma
+    coefficients, `*_RGBW_LUM` the same scaled for an RGBW strip, and
+    `*_X/Y/Z_WEIGHT` the channel's column of the sRGB-to-XYZ (D65)
+    matrix.
+    """
+
     WHITE_EFFICIENCY = 0.45
+    """Share of a white channel's output counted toward XYZ, 0.0-1.0."""
     RGB_HEADROOM = 1.0 - WHITE_EFFICIENCY
+    """Scale applied to RGB channels' XYZ contribution on an RGBW strip."""
     MIN_FLOAT_VALUE = 0.0
     MAX_FLOAT_VALUE = 1.0
     MIN_INT_VALUE = 0
@@ -45,7 +53,7 @@ class ColorConstants:
     W_RGBW_LUM = 0.0627
 
 class CTemp(Enum):
-    """Warm/cool/neutral bias used by :meth:`LEDUtils.tinted_white`."""
+    """Warm, cool or neutral bias for `LEDUtils.tinted_white()`."""
 
     WARM = 0
     COOL = 1
@@ -53,7 +61,12 @@ class CTemp(Enum):
 
 
 class ColorComponent(Enum):
-    """RGB channel identity plus its luminance coefficient (Rec. 601), and XYZ conversion weight."""
+    """A color channel with its luminance coefficients and XYZ weights.
+
+    Each member exposes `idx` (position in an RGB(W) list),
+    `channel_name`, `rgb_lc`/`rgbw_lc` (Rec. 601 luminance coefficient
+    for an RGB or RGBW strip) and `wx`/`wy`/`wz` (sRGB-to-XYZ weights).
+    """
 
     R = (
         0, 
@@ -106,12 +119,27 @@ class ColorComponent(Enum):
 
 
 class CVal:
-    """A single color channel value,
-    int bounded 0-255
-    float bounded 0.0-1.0
-    validated on construction."""
+    """A single validated color channel value.
+
+    Carries the value in several derived forms: `value`/`v` (0-255),
+    `normalized_value`/`nv` (0.0-1.0), `linearized_value`/`lv` (gamma 2.2
+    linear) and `lcv` (luminance-weighted). It is not itself arithmetic;
+    use `.value` for math.
+    """
 
     def __init__(self, value: int | float, channel: "ColorComponent", is_rgbw=False):
+        """Validate and store a channel value.
+
+        Args:
+            value: An int 0-255 or a float 0.0-1.0.
+            channel: Which channel this value belongs to.
+            is_rgbw: Whether the color is RGBW, which changes the
+                luminance coefficient and XYZ scaling.
+
+        Raises:
+            ValueError: If `value` is out of range.
+            TypeError: If `value` is neither an int nor a float.
+        """
 
         if isinstance(value, float):
             if not (
@@ -148,10 +176,10 @@ class CVal:
         return f"<CVal(value={self.value}, channel=ColorComponent.{self.channel.channel_name}, is_rgbw={self.is_rgbw} )>"
 
     def d65mt(self):
-        """
-        to CIE XYZ (Using standard D65 matrix transformation)
-        return Tuple (x,y,z)
+        """Convert this channel's contribution to CIE XYZ (D65 matrix).
 
+        Returns:
+            An `(x, y, z)` tuple.
         """
         if (
             self.is_rgbw and self.channel.value != 3
@@ -169,9 +197,24 @@ class CVal:
 
 
 class Color:
-    """An RGB color with convenience accessors for the shapes WLED expects."""
+    """An RGB or RGBW color with accessors for the shapes WLED expects.
+
+    Channel values are available as `red`/`r`, `green`/`g`, `blue`/`b` and
+    `white` (0-255), and as `sr`/`sg`/`sb`/`sw` (0.0-1.0). `white`/`sw`
+    are `None` for an RGB color.
+    """
 
     def __init__(self, *args):
+        """Build a color from channel values.
+
+        Args:
+            *args: 3 (RGB) or 4 (RGBW) channel values, each an int 0-255
+                or a float 0.0-1.0.
+
+        Raises:
+            ValueError: If a channel value is out of range.
+            TypeError: If a channel value is neither an int nor a float.
+        """
         self.is_rgbw = len(args) == 4
         self._r = CVal(args[0], ColorComponent.R, self.is_rgbw)
         self._g = CVal(args[1], ColorComponent.G, self.is_rgbw)
@@ -194,6 +237,7 @@ class Color:
 
     @property
     def hex(self) -> str:
+        """The color as `#rrggbb`; the white channel is ignored."""
         # ToDo - handle rgbw
         return f"#{self.red:02x}{self.green:02x}{self.blue:02x}"
 
@@ -205,39 +249,46 @@ class Color:
 
     @property
     def hue_degrees(self) -> int:
+        """Hue in degrees (0-360), from HLS; ignores the white channel."""
         # ToDo - handle rgbw
         return round(self._hls[0] * 360)
 
     @property
     def lightness_percent(self) -> int:
+        """HLS lightness as a percentage; ignores the white channel."""
         # ToDo - handle rgbw
         return round(self._hls[1] * 100)
 
     @property
     def saturation_percent(self) -> int:
+        """HLS saturation as a percentage; ignores the white channel."""
         # ToDo - handle rgbw
         return round(self._hls[2] * 100)
 
     @property
     def tuple(self) -> tuple:
+        """Channel values (0-255) as a tuple: RGB, or RGBW."""
         if not self.is_rgbw:
             return (self.red, self.green, self.blue)
         return (self.red, self.green, self.blue, self.white)
 
     @property
     def ctuple(self) -> tuple:
+        """Channel values as a tuple of `CVal` objects."""
         if not self.is_rgbw:
             return (self._r, self._g, self._b)
         return (self._r, self._g, self._b, self._w)
 
     @property
     def list(self) -> list:
+        """Channel values (0-255) as a list: the shape WLED's `col` uses."""
         if not self.is_rgbw:
             return [self.red, self.green, self.blue]
         return [self.red, self.green, self.blue, self.white]
 
     @property
     def clist(self) -> list:
+        """Channel values as a list of `CVal` objects."""
         if not self.is_rgbw:
             return [self._r, self._g, self._b]
         return [self._r, self._g, self._b, self._w]
@@ -248,9 +299,22 @@ class Color:
         return sum([round(chan.lcv) for chan in self.clist])
 
     def to_lab(self):
+        """Convert to CIELAB.
+
+        Returns:
+            An `(L, a, b)` tuple.
+        """
         return ColorUtils.rgb_to_lab(*self.clist)
 
     def delta_e(self, other: Color) -> float:
+        """Return the CIE76 delta-E distance to another color.
+
+        Args:
+            other: The color to compare against.
+
+        Returns:
+            The Euclidean distance between the two colors in CIELAB.
+        """
         return ColorUtils.delta_e_cie76(self, other)
 
     def __str__(self) -> str:
@@ -267,19 +331,27 @@ class Color:
 
 
 class PaletteColor(Color):
-    """
-    Palette colors include a gradient position as the first element of Color obj
+    """A palette gradient stop: a `Color` plus its position in the gradient.
+
+    The position is available as `position`/`pos` (0-255) and
+    `normalized_position`/`npos` (0.0-1.0).
     """
 
     # ToDo - research/test how controllers driving rgbw lights define their palettes
     def __init__(self, *args):
+        """Build a gradient stop from WLED's `[pos, r, g, b]` shape.
+
+        Args:
+            *args: The stop's position (0-255) followed by 3 or 4 channel
+                values, as accepted by `Color`.
+        """
         self.position = self.pos = args[0]
         self.normalized_position = self.npos = args[0] / 255
         super().__init__(*args[1:])
 
 
 class Colors(Enum):
-    """A small palette of named, ready-made :class:`Color` instances."""
+    """A few named, ready-made `Color` instances (use `.value`)."""
 
     RED = [255, 0, 0]
     BLACK = [0, 0, 0]
@@ -292,6 +364,7 @@ class Colors(Enum):
 
 
 class ColorUtils:
+    """Color-space conversion and distance helpers (static methods)."""
 
     def __init__():
         pass
@@ -300,8 +373,17 @@ class ColorUtils:
     def rgb_to_lab(
         r: int | CVal, g: int | CVal, b: int | CVal, w: Optional[int | CVal] = None
     ) -> tuple[float, float, float]:
-        """Converts 0-255 sRGB values to CIE LAB color space.
-        returns (L,A,B)
+        """Convert sRGB(W) channel values to CIELAB.
+
+        Args:
+            r: Red, as 0-255 or a `CVal`.
+            g: Green, as 0-255 or a `CVal`.
+            b: Blue, as 0-255 or a `CVal`.
+            w: White, as 0-255 or a `CVal`, for an RGBW color. RGB
+                channels are then scaled by `ColorConstants.RGB_HEADROOM`.
+
+        Returns:
+            An `(L, a, b)` tuple.
         """
         # enforce CVal conversion
         is_rgbw = True if w is not None else False
@@ -336,6 +418,15 @@ class ColorUtils:
     def euclidian_distance(
         t1: tuple[float, float, float], t2: tuple[float, float, float]
     ) -> float:
+        """Return the Euclidean distance between two 3-tuples.
+
+        Args:
+            t1: The first `(L, a, b)` tuple.
+            t2: The second `(L, a, b)` tuple.
+
+        Returns:
+            The distance; for CIELAB inputs, the CIE76 delta-E.
+        """
         l1, a1, b1 = t1
         l2, a2, b2 = t2
         return ((l1 - l2) ** 2 + (a1 - a2) ** 2 + (b1 - b2) ** 2) ** 0.5
@@ -345,9 +436,14 @@ class ColorUtils:
         rgb1: Color | tuple[int, int, int],
         rgb2: Color | tuple[int, int, int] | tuple[float, float, float],
     ) -> float:
-        """
-        Calculates the CIE76 Delta E color distance between two RGB colors.
-        Which is the euclidian distance in LAB color space
+        """Return the CIE76 delta-E distance between two colors.
+
+        Args:
+            rgb1: A `Color`, or channel values accepted by `Color`.
+            rgb2: A `Color`, or channel values accepted by `Color`.
+
+        Returns:
+            The Euclidean distance between the two colors in CIELAB.
         """
         if not isinstance(rgb1, Color):
             rgb1 = Color(*rgb1)
@@ -357,13 +453,21 @@ class ColorUtils:
 
     @staticmethod
     def mean_lab_lum(colors: list[Color]) -> float:
+        """Return the mean CIELAB lightness (L) of a list of colors.
+
+        Args:
+            colors: The colors to average.
+
+        Returns:
+            The mean L value.
+        """
         from statistics import mean
 
         return mean([c.to_lab()[0] for c in colors])
 
 
 class LEDUtils:
-    """Standalone helpers that don't belong to a single Device/Installation."""
+    """Standalone helpers that don't belong to a Device or Installation."""
 
     @staticmethod
     def tinted_white(
@@ -373,11 +477,21 @@ class LEDUtils:
         width: CVal,
         temp_shift_width: int = 10,
     ) -> Color:
-        """Generate a randomized, subtly tinted "white" for candle/flicker effects."""
-        # CVal validates and carries derived (normalized/linearized/
-        # luminance-weighted) forms of a channel value -- it's not itself
-        # arithmetic (no __add__/__sub__), so pull the plain 0-255 int out
-        # before doing the actual randint/luminosity math below.
+        """Generate a randomized, subtly tinted white for flicker effects.
+
+        Args:
+            bias: The channel to push the tint toward.
+            temp: Warm, cool or neutral temperature shift.
+            lum: Base brightness level.
+            width: How far brightness may vary around `lum`; clamped so
+                the result stays within 0-255.
+            temp_shift_width: Upper bound of the random temperature and
+                bias shifts, in 0-255 steps.
+
+        Returns:
+            A new RGB `Color`.
+        """
+        # CVal isn't arithmetic; do the math on plain 0-255 ints.
         lum_v = lum.value
         width_v = width.value
         if width_v + lum_v > 255:
@@ -405,7 +519,18 @@ class LEDUtils:
 
     @staticmethod
     def show_tints(bias, temp, lum, width, temp_shift_width, n=2500):
-        """Scatter-plot a batch of :meth:`tinted_white` draws. Debug helper only."""
+        """Plot a grid of `tinted_white()` draws (debug helper).
+
+        Requires matplotlib.
+
+        Args:
+            bias: Passed to `tinted_white()`.
+            temp: Passed to `tinted_white()`.
+            lum: Passed to `tinted_white()`.
+            width: Passed to `tinted_white()`.
+            temp_shift_width: Passed to `tinted_white()`.
+            n: Number of draws to plot.
+        """
         import matplotlib.pyplot as plt  # local import: optional dependency
 
         colors = []
@@ -427,14 +552,21 @@ class LEDUtils:
 
     @staticmethod
     def even_segs(lower_len: int, string_len: int, n_strings: int = 8) -> list[dict]:
-        """Compute segment boundaries for strings that split their data signal
-        partway along their physical run -- e.g. a string whose data line is
-        tapped at a branch or fork so two physical runs share one channel.
-        Each of ``n_strings`` runs is broken into a ``lower_len``-pixel group
-        and a ``string_len - lower_len``-pixel group.
+        """Compute segments for strings that split their data partway along.
 
-        Returns a list of dicts shaped like ``Segment`` kwargs (id/start/stop/
-        len/grp), ready to pass to ``Device.post_state({"seg": ...})``.
+        For strings whose data line is tapped at a fork, so two physical
+        runs share one channel. Each of `n_strings` runs is broken into a
+        `lower_len`-pixel segment and a `string_len - lower_len`-pixel
+        segment.
+
+        Args:
+            lower_len: Pixels before the split on each string.
+            string_len: Total pixels per string.
+            n_strings: Number of strings.
+
+        Returns:
+            Dicts of `Segment` fields (`id`/`start`/`stop`/`len`/`grp`),
+            ready to pass to `Device.post_state({"seg": ...})`.
         """
         idxs = []
         ctr = 1

@@ -1,59 +1,49 @@
-"""Structured segment/state diff -- roadmap item 14, built from the Phase 0
-field audit (``claude/wled-config-field-audit.md`` in the project docs).
+"""Structured, field-by-field diff of WLED segments and states.
 
-Replaces the old ``Segment._attr_equality()`` (a bare per-field ``==`` with
-no callers). A difference between two segments isn't one thing: what it
-*means* depends on which field differs, on which of three contexts the two
-sides come from, and on what the active effect / the segment's light
-capabilities make visible. So a diff here is a list of per-field records,
-each carrying a verdict, rather than a bool.
+A difference between two segments isn't one thing: what it means depends
+on which field differs, which of three contexts the two sides come from,
+and what the active effect and the segment's light capabilities make
+visible. So a diff is a list of per-field records, each with a verdict,
+rather than a bool. The per-field rules live in `FIELD_RULES` and
+`STATE_RULES`; each `Segment` field's docstring summarizes its row.
 
-Contexts (``DiffKind``, audit decision 1):
+Contexts (`DiffKind`):
 
-- ``LAYOUT`` -- an authored layout entry (side A) vs a live segment on the
-  same device (side B). Structure only (audit decision 3): geometry,
-  ``rev``/``mi``/``grp``/``spc``/``of``/``bm`` (+ 2D), and the name.
-  Appearance is out of scope.
-- ``LIVE`` -- the same segment on the same device at two different times
-  (a ``snapshot()``/``state_history`` entry vs now). Everything that
-  renders is in scope; a geometry change means "not the same segment any
-  more" (``BLOCK``).
-- ``LOOK`` -- two authored appearances (preset vs preset, a replay source
-  vs a target). The only kind that may be cross-device: two different
-  ``DiffContext.identity`` values make it cross-device, and then ``fx``
-  is compared by effect name and ``pal`` by palette identity.
+- `LAYOUT`: an authored layout entry (side a) vs a live segment on the
+  same device (side b). Structure only: geometry,
+  `rev`/`mi`/`grp`/`spc`/`of`/`bm` (+ 2D) and the name.
+- `LIVE`: the same segment on the same device at two times (a
+  `snapshot()` or `state_history` entry vs now). Everything that renders
+  is in scope; a geometry change means "no longer the same segment"
+  (`BLOCK`).
+- `LOOK`: two authored appearances (preset vs preset, a replay source vs
+  a target). The only kind that may be cross-device: different
+  `DiffContext.identity` values make it so, and then `fx` is compared by
+  effect name and `pal` by palette identity.
 
-Verdicts (``Verdict``): ``IGNORE`` (differs, but invisible -- a dormant
-effect parameter, a transient flag), ``INFO`` (worth surfacing, never
-blocks, and never makes two things unequal -- ``.equal``/``.matches``
-count only ``PER_DEVICE`` and above, so e.g. an overlay's ``bm`` on a
-pre-16 controller that doesn't report ``bm`` still matches), ``PER_DEVICE`` (legitimate per-controller tuning, e.g. segment
-``bri``, audit decision 2), ``UNRESOLVED`` (can't tell whether the two
-values are the same thing -- a custom palette across devices, a kelvin
-colour), ``DRIFT`` (probably changed outside wled_control), ``BLOCK`` (not
-the same segment at all).
+Verdicts (`Verdict`), in increasing severity: `IGNORE` (differs but
+invisible, e.g. a dormant effect parameter), `INFO` (shown, but never
+makes two things unequal), `PER_DEVICE` (legitimate per-controller
+tuning, e.g. segment `bri`), `UNRESOLVED` (can't tell whether the values
+mean the same thing, e.g. a custom palette across devices), `DRIFT`
+(probably changed outside wled_control) and `BLOCK` (not the same segment
+at all).
 
-The one rule for missing context: context may only *suppress* a
-difference when it positively says the field is dormant (effect metadata
-declares the effect doesn't use it; ``lc`` says the segment has no RGB).
-Missing or undeclared context never suppresses -- the field is compared
-and the reason says its relevance is unknown. A false drift is visible and
-explainable; a false ignore is silent.
+Context may only suppress a difference when it positively says the field
+is dormant (effect metadata says the effect doesn't use it, or `lc` says
+the segment has no RGB). Missing context never suppresses: the field is
+compared and the reason says its relevance is unknown, since a false
+drift is visible while a false ignore is silent.
 
-Effect-relative fields (``sx``...``o3``, ``si``, ``pal``, colour slots) are
+Effect-relative fields (`sx`...`o3`, `si`, `pal`, color slots) are
 compared as values only when both sides run the same effect. When the
-effect itself changed, ``fx`` carries the verdict; a change to something
-the effect now running on side b uses is still reported, as ``INFO``
-("changed along with the effect"), and anything b's effect doesn't use is
-``IGNORE``.
+effect changed, `fx` carries the verdict; a change to something side b's
+effect uses is `INFO` ("changed along with the effect"), anything it
+doesn't use is `IGNORE`.
 
-Pure module: no I/O, no ``Device`` import. ``Device.diff_context()`` builds
-a ``DiffContext`` from a ``/json`` response; ``Device.changes_since()`` and
-``Installation.layout_drift()`` are the first consumers. ``layout_drift()``
-also compares what was last pushed (``device_state.AppliedLayout``) with
-the current CFG via ``layout_entries_changes()`` -- a plain comparison of
-the two sides' ``layout_command_fields()``, since both are exactly what
-``set_layout()`` sends.
+Pure module: no I/O. `Device.diff_context()` builds a `DiffContext`;
+`Device.changes_since()` and `Installation.layout_drift()` are the
+consumers.
 """
 
 from __future__ import annotations
@@ -66,15 +56,24 @@ from .models import Segment, State, _parse_wled_version
 
 
 class Verdict(str, Enum):
+    """What a field difference means, from harmless to disqualifying."""
+
     IGNORE = "ignore"
+    """Differs, but invisible (a dormant parameter, a transient flag)."""
     INFO = "info"
+    """Worth showing, but never makes two things unequal."""
     PER_DEVICE = "per-device"
+    """Legitimate per-controller tuning (e.g. segment `bri`)."""
     UNRESOLVED = "unresolved"
+    """Can't tell whether the two values mean the same thing."""
     DRIFT = "drift"
+    """Probably changed outside wled_control."""
     BLOCK = "block"
+    """Not the same segment at all (e.g. geometry changed)."""
 
     @property
     def severity(self) -> int:
+        """Rank for comparisons: `IGNORE` is 0, `BLOCK` is 5."""
         return _SEVERITY[self]
 
 
@@ -89,26 +88,33 @@ _SEVERITY = {
 
 
 class DiffKind(str, Enum):
+    """The context a comparison is made in (see the module docstring)."""
+
     LAYOUT = "layout"
+    """An authored layout entry vs a live segment on the same device."""
     LOOK = "look"
+    """Two authored appearances; may be cross-device."""
     LIVE = "live"
+    """The same segment on the same device at two different times."""
 
 
 class Category(str, Enum):
+    """The kind of field a difference is on."""
+
     GEOMETRY = "geometry"
+    """Where the segment is: `start`/`stop` (+ 2D rows)."""
     STRUCTURAL = "structural"
+    """Per-segment render transform: `grp`/`spc`/`of`/`rev`/`mi`/`bm`/2D."""
     APPEARANCE = "appearance"
+    """What it shows: effect, parameters, palette, colors, `cct`, `bri`."""
     TRANSIENT = "transient"
+    """Runtime flags: `on`, `frz`, `sel`."""
     LABEL = "label"
+    """Names and UI grouping: `n`, `set`."""
     STATE = "state"
+    """A top-level `State` field."""
 
 
-# WLED's Segment constructor defaults for the per-segment render transform
-# (FX.h, identical on 0.14.4 / 0.15.0 / 16.0.1). The single definition of
-# "firmware default" for layouts: Device.stage_layout() sends these for any
-# field a layout entry leaves unset, and a LAYOUT diff normalizes an unset
-# entry field to the same value, so the diff compares against exactly what
-# set_layout() would push.
 STRUCTURAL_DEFAULTS: dict[str, Any] = {
     "rev": False,
     "mi": False,
@@ -117,23 +123,38 @@ STRUCTURAL_DEFAULTS: dict[str, Any] = {
     "of": 0,
     "bm": 0,
 }
-# 2D-only structural fields: sent by set_layout() only when an entry sets
-# them, never defaulted.
+"""WLED's firmware defaults for the per-segment render transform.
+
+The single definition of "firmware default" for layouts:
+`Device.stage_layout()` sends these for any field an entry leaves unset,
+and a `LAYOUT` diff normalizes unset entry fields the same way.
+Identical on WLED 0.14.4, 0.15.0 and 16.0.1.
+"""
 STRUCTURAL_2D: tuple[str, ...] = ("startY", "stopY", "rY", "mY", "tp", "m12")
+"""2D-only structural fields: sent only when an entry sets them."""
 
 EFFECT_PARAMS: tuple[str, ...] = ("sx", "ix", "c1", "c2", "c3", "o1", "o2", "o3")
+"""Effect parameters whose relevance depends on the active effect."""
 
 # Light-capability bits (lc): bit0 RGB, bit1 white, bit2 CCT.
 LC_RGB, LC_WHITE, LC_CCT = 0x01, 0x02, 0x04
 
 
 def layout_command_fields(name: str, seg: Segment) -> dict[str, Any]:
-    """The fields ``set_layout()`` sends for one layout entry: geometry,
-    the CFG name as ``n`` (the CFG always wins, audit decision 4), every
-    ``STRUCTURAL_DEFAULTS`` field (the entry's value, else the firmware
-    default), and any 2D structural field the entry sets. Shared by
-    ``Device.stage_layout()`` and the ``LAYOUT`` diff so the two can't
-    disagree about what a layout means."""
+    """Return the fields `set_layout()` sends for one layout entry.
+
+    Geometry, the config name as `n` (the config always wins), every
+    `STRUCTURAL_DEFAULTS` field (the entry's value, else the default) and
+    any 2D structural field the entry sets. Shared by
+    `Device.stage_layout()` and the `LAYOUT` diff so they can't disagree.
+
+    Args:
+        name: The entry's config name.
+        seg: The entry's segment.
+
+    Returns:
+        `{field: value}` to send (without `id`).
+    """
     fields: dict[str, Any] = {"start": seg.start, "stop": seg.stop, "n": name}
     for attr, default in STRUCTURAL_DEFAULTS.items():
         value = getattr(seg, attr)
@@ -150,21 +171,38 @@ def layout_command_fields(name: str, seg: Segment) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class FieldRule:
-    """One row of the Phase 0 audit table: the field's category and the
-    verdict a (relevant, normalized) difference gets in each context --
-    ``None`` means the field is out of scope in that context (not compared,
-    no record). ``gate`` names the relevance check applied before the
-    verdict (``"param"``, ``"audio"``, ``"palette"``, ``"color"``,
-    ``"cct"``); ``matrix_only`` fields are skipped unless a side is 2D."""
+    """How the diff treats one segment field.
+
+    The verdict applies to a relevant, normalized difference; `None` for a
+    context means the field isn't compared there.
+    """
 
     category: Category
+    """The field's category."""
     layout: Optional[Verdict]
+    """Verdict in a `LAYOUT` diff, or `None` if not compared."""
     look: Optional[Verdict]
+    """Verdict in a `LOOK` diff, or `None` if not compared."""
     live: Optional[Verdict]
+    """Verdict in a `LIVE` diff, or `None` if not compared."""
     gate: Optional[str] = None
+    """Relevance check run before the verdict.
+
+    One of `"param"`, `"audio"`, `"palette"`, `"color"`, `"cct"`, or
+    `None` for none.
+    """
     matrix_only: bool = False
+    """Skip the field unless one side is a 2D matrix."""
 
     def verdict_for(self, kind: DiffKind) -> Optional[Verdict]:
+        """Return the verdict for a context, or `None` if not compared.
+
+        Args:
+            kind: The diff context.
+
+        Returns:
+            The verdict, or `None`.
+        """
         return {DiffKind.LAYOUT: self.layout, DiffKind.LOOK: self.look, DiffKind.LIVE: self.live}[kind]
 
 
@@ -177,9 +215,7 @@ _G, _S, _A, _T, _L = (
     Category.LABEL,
 )
 
-# Order is comparison/report order. Never compared anywhere: len (derived
-# from start/stop), lc (read-only; it's context, not content), and the
-# write-only commands rpt/i/fxdef/lx/ly.
+# Order is comparison/report order.
 FIELD_RULES: dict[str, FieldRule] = {
     # geometry / identity
     "start": FieldRule(_G, layout=_D, look=None, live=_B),
@@ -208,18 +244,20 @@ FIELD_RULES: dict[str, FieldRule] = {
     "pal": FieldRule(_A, layout=None, look=_D, live=_D, gate="palette"),
     "col": FieldRule(_A, layout=None, look=_D, live=_D, gate="color"),
     "cct": FieldRule(_A, layout=None, look=_D, live=_D, gate="cct"),
-    # per-location tuning (audit decision 2): never a look difference
+    # per-location tuning: never a look difference
     "bri": FieldRule(_A, layout=None, look=_P, live=_D),
     # transient
     "on": FieldRule(_T, layout=None, look=_D, live=_I),
     "frz": FieldRule(_T, layout=None, look=None, live=_I),
     "sel": FieldRule(_T, layout=None, look=None, live=_X),
 }
+"""Per-field diff rules for `Segment`, in comparison/report order.
 
-# State-level fields (audit "State fields" table). Global look fields are
-# DRIFT in LOOK/LIVE; per-device settings riding on state are INFO;
-# runtime status (ps/pl/live/lor/mainseg/ledmap/...) and write-only
-# commands are never compared.
+Never compared: `len` (derived), `lc` (context, not content) and the
+write-only commands `rpt`/`i`/`fxdef`/`lx`/`ly`. Keep each `Segment`
+field's docstring in sync with its row.
+"""
+
 STATE_RULES: dict[str, dict[DiffKind, Verdict]] = {
     "on": {DiffKind.LOOK: _D, DiffKind.LIVE: _D},
     "bri": {DiffKind.LOOK: _D, DiffKind.LIVE: _D},
@@ -228,6 +266,11 @@ STATE_RULES: dict[str, dict[DiffKind, Verdict]] = {
     "nl": {DiffKind.LIVE: _I},
     "udpn": {DiffKind.LIVE: _I},
 }
+"""Per-field diff rules for top-level `State` fields.
+
+Global look fields drift in `LOOK`/`LIVE`; per-device settings are
+`INFO`; runtime status and write-only commands are never compared.
+"""
 
 
 # --- context -----------------------------------------------------------------
@@ -235,31 +278,43 @@ STATE_RULES: dict[str, dict[DiffKind, Verdict]] = {
 
 @dataclass(frozen=True)
 class DiffContext:
-    """What one side of a comparison needs besides the segment itself.
-    Build it with ``DiffContext.from_json()`` (or ``Device.diff_context()``)
-    from ONE ``/json`` response: ``info.leds.seglc`` is positional over
-    that same response's active segments, so pairing it with segments from
-    a different fetch would mislabel them.
+    """Everything one side of a comparison needs besides the segment.
 
-    Every field is optional; a missing one only ever means "don't gate on
-    this", never "treat as dormant".
+    Build it with `DiffContext.from_json()` (or `Device.diff_context()`)
+    from one `/json` response: `info.leds.seglc` is positional over that
+    response's segments, so mixing fetches would mislabel them. Every
+    field is optional; a missing one means "don't gate on this", never
+    "treat as dormant".
     """
 
     label: str = "?"
+    """Name for this side in reports (e.g. a controller name)."""
     identity: Optional[str] = None
+    """Device identity key; differing identities make a `LOOK` cross-device."""
     version: Optional[tuple[int, int, int]] = None
+    """Parsed firmware version."""
     led_count: Optional[int] = None
+    """Total LEDs (`info.leds.count`); `stop` is clamped to it."""
     is_matrix: bool = False
+    """Whether the device is a 2D matrix (enables matrix-only fields)."""
     name_max_len: Optional[int] = None
+    """Firmware's segment name limit: 32 on ESP8266, 64 on ESP32."""
     effects: Mapping[int, dict] = field(default_factory=dict)
+    """Parsed effect metadata by id (`parse_effects()` output)."""
     builtin_palette_count: Optional[int] = None
+    """Number of built-in palette ids (state-defined included)."""
     mutable_palettes: Mapping[int, str] = field(default_factory=dict)
+    """`{palette_id: "custom" | "usermod"}` for this device."""
     seg_lc: Mapping[int, int] = field(default_factory=dict)
+    """Light capabilities per segment id (`seg.lc`, else `seglc`)."""
     device_lc: Optional[int] = None
-    # Item 8 hook: a callable returning a cross-device identity for a
-    # custom/usermod palette id (e.g. a content hash). Unset today, so
-    # cross-device custom palettes are UNRESOLVED.
+    """Device-wide `info.leds.lc`; an OR over segments, so proves absence."""
     palette_identity: Optional[Callable[[int], Any]] = None
+    """Maps a custom/usermod palette id to a cross-device identity.
+
+    E.g. a content hash. Unset by default, so cross-device custom palettes
+    compare as `UNRESOLVED`.
+    """
 
     @classmethod
     def from_json(
@@ -271,12 +326,20 @@ class DiffContext:
         identity: Optional[str] = None,
         mutable_palettes: Optional[Mapping[int, str]] = None,
     ) -> "DiffContext":
-        """From a ``GET /json`` response (``state`` + ``info`` + ``palettes``).
-        ``effects`` is ``parse_effects()`` output (``Device._effects_metadata``);
-        ``mutable_palettes`` is ``{id: "custom"|"usermod"}`` (from
-        ``DevicePalettes``' classification) -- when omitted, only ids below
-        the built-in count are treated as built-in and anything else as
-        custom, which is the same split."""
+        """Build a context from one `GET /json` response.
+
+        Args:
+            base: The response (`state`, `info` and `palettes` are read).
+            effects: `parse_effects()` output for the device.
+            label: Name for this side in reports.
+            identity: Device identity key.
+            mutable_palettes: `{id: "custom" | "usermod"}`. When omitted,
+                ids below the built-in count are built-in and the rest
+                custom, which is the same split.
+
+        Returns:
+            The context.
+        """
         info = base.get("info") or {}
         leds = info.get("leds") or {}
         segs = ((base.get("state") or {}).get("seg")) or []
@@ -310,16 +373,31 @@ class DiffContext:
         )
 
     def lc_for(self, seg: Segment) -> Optional[int]:
-        """Light capabilities for ``seg``: its own ``lc`` (16+), else this
-        context's ``seglc`` entry for its id, else ``None`` (unknown).
-        The device-wide ``info.leds.lc`` is an OR over segments, so it can
-        only prove absence (a bit clear there is clear everywhere)."""
+        """Return a segment's light capabilities, if known.
+
+        Args:
+            seg: The segment.
+
+        Returns:
+            Its own `lc` (16+), else this context's `seglc` entry for its
+            id, else `None`.
+        """
         if seg.lc is not None:
             return seg.lc
         return self.seg_lc.get(seg.id)
 
     def capability(self, seg: Segment, bit: int) -> Optional[bool]:
-        """True/False if known, None if unknown."""
+        """Return whether a segment has a capability bit, if known.
+
+        Falls back to the device-wide `lc`, which can only prove absence.
+
+        Args:
+            seg: The segment.
+            bit: An `LC_*` bit.
+
+        Returns:
+            `True`/`False` if known, `None` if unknown.
+        """
         lc = self.lc_for(seg)
         if lc is not None:
             return bool(lc & bit)
@@ -328,11 +406,26 @@ class DiffContext:
         return None
 
     def effect_name(self, fx: Any) -> Optional[str]:
+        """Return an effect id's name from this device's metadata.
+
+        Args:
+            fx: An effect id.
+
+        Returns:
+            The name, or `None` if unknown.
+        """
         meta = self.effects.get(fx) if isinstance(fx, int) else None
         return meta.get("name") if meta else None
 
     def palette_kind(self, pal: int) -> Optional[str]:
-        """``"builtin"``, ``"custom"``/``"usermod"``, or None if unknown."""
+        """Classify a palette id on this device.
+
+        Args:
+            pal: A palette id.
+
+        Returns:
+            `"builtin"`, `"custom"`, `"usermod"`, or `None` if unknown.
+        """
         if pal in self.mutable_palettes:
             return self.mutable_palettes[pal]
         if self.builtin_palette_count is not None:
@@ -345,25 +438,34 @@ class DiffContext:
 
 @dataclass(frozen=True)
 class EffectRelevance:
-    """What an effect uses, from ``/json/fxdata``. ``None`` in a field means
-    unknown (compare it)."""
+    """Which segment fields an effect uses, from `/json/fxdata`."""
 
     params: frozenset
+    """Effect parameters it uses (subset of `EFFECT_PARAMS`)."""
     colors: frozenset
+    """Color slot indexes it uses (0-2)."""
     palette: bool
+    """Whether it uses a palette."""
     audio: Optional[bool]
+    """Whether it's audio-reactive; `None` if unknown."""
     declared: bool
+    """Whether the effect declares metadata (vs WLED's UI fallback)."""
 
 
 def effect_relevance(meta: Optional[dict], fx_id: Optional[int]) -> Optional[EffectRelevance]:
-    """Relevance for one effect's parsed metadata, or None if there's no
-    metadata at all (unknown effect id / no fxdata).
+    """Work out which fields an effect uses from its parsed metadata.
 
-    An undeclared effect (empty fxdata string -- e.g. Solid, Oscillate on
-    16.0.1) isn't "uses nothing": WLED's own UI (``index.js``,
-    ``controlDefined = fxdata[idx].length``) then shows speed + intensity
-    (all five sliders for ids >= 128), all three colour slots and the
-    palette. That fallback is used here too; audio relevance stays unknown.
+    An undeclared effect (empty fxdata, e.g. Solid) doesn't use nothing:
+    WLED's UI then shows speed and intensity (all five sliders for ids
+    128 and up), all three color slots and the palette, and the same
+    fallback is used here. Audio relevance stays unknown.
+
+    Args:
+        meta: The effect's `parse_effects()` entry, or `None`.
+        fx_id: The effect id.
+
+    Returns:
+        The relevance, or `None` if there's no metadata at all.
     """
     if meta is None:
         return None
@@ -389,6 +491,7 @@ def effect_relevance(meta: Optional[dict], fx_id: Optional[int]) -> Optional[Eff
 
 
 def _union_relevance(a: Optional[EffectRelevance], b: Optional[EffectRelevance]) -> Optional[EffectRelevance]:
+    """Combine two relevances (same effect, two devices); unknown wins."""
     if a is None or b is None:
         return None  # one side unknown -> unknown
     audio = None if a.audio is None or b.audio is None else (a.audio or b.audio)
@@ -405,8 +508,10 @@ def _union_relevance(a: Optional[EffectRelevance], b: Optional[EffectRelevance])
 
 
 class _Unresolvable:
-    """A value that can't be normalized without firmware state (random
-    colour, kelvin colour, a step sentinel like ``"~"``)."""
+    """A value that can't be normalized without firmware state.
+
+    E.g. a random or kelvin color, or a step sentinel like `"~"`.
+    """
 
     def __init__(self, raw: Any, why: str):
         self.raw, self.why = raw, why
@@ -416,10 +521,21 @@ class _Unresolvable:
 
 
 def _norm_offset(of: Any, start: Any, stop: Any) -> Any:
-    """Firmware's ``of`` normalization (json.cpp deserializeSegment,
-    identical 0.14.4 / 0.15.0 / 16.0.1): relative to the physical length
-    ``stop - start``; ``|of| > len-1`` wraps, a negative offset counts from
-    the end, and the result is clamped to ``len-1``."""
+    """Normalize an offset the way firmware stores it.
+
+    Relative to `stop - start`: values past `len-1` wrap, negatives count
+    from the end, and the result is clamped to `len-1` (same on 0.14.4,
+    0.15.0 and 16.0.1).
+
+    Args:
+        of: The offset.
+        start: The segment start.
+        stop: The segment stop.
+
+    Returns:
+        The normalized offset, or `of` unchanged if any input isn't an
+        int.
+    """
     if not isinstance(of, int) or not isinstance(start, int) or not isinstance(stop, int):
         return of
     length = stop - start if stop > start else 1
@@ -434,9 +550,15 @@ def _norm_offset(of: Any, start: Any, stop: Any) -> Any:
 
 
 def _norm_color_slot(v: Any) -> Any:
-    """One ``col`` slot -> an (r, g, b, w-or-None) tuple, black for kelvin
-    0, or ``_Unresolvable``. ``w`` is None when the slot carried no white
-    channel (controller without one reports 3-element arrays)."""
+    """Normalize one `col` slot for comparison.
+
+    Args:
+        v: The slot, as an array, hex string, kelvin int or channel dict.
+
+    Returns:
+        An `(r, g, b, w)` tuple (`w` is `None` when the slot has no white
+        channel), `None` for an empty slot, or `_Unresolvable`.
+    """
     if v is None:
         return None
     if isinstance(v, (list, tuple)):
@@ -468,6 +590,7 @@ def _norm_color_slot(v: Any) -> Any:
 
 
 def _colors_equal(a: Any, b: Any) -> bool:
+    """Compare normalized color slots; RGB only if either lacks white."""
     if a is None or b is None or isinstance(a, _Unresolvable) or isinstance(b, _Unresolvable):
         return a == b
     if a[3] is None or b[3] is None:  # one side has no white channel
@@ -476,6 +599,7 @@ def _colors_equal(a: Any, b: Any) -> bool:
 
 
 def _clamp(v: Any, lo: int, hi: int) -> Any:
+    """Clamp an int (not a bool) to `[lo, hi]`; return other values as-is."""
     return max(lo, min(hi, v)) if isinstance(v, int) and not isinstance(v, bool) else v
 
 
@@ -484,16 +608,20 @@ def _clamp(v: Any, lo: int, hi: int) -> Any:
 
 @dataclass(frozen=True)
 class FieldDiff:
-    """One field that differs. ``a``/``b`` are normalized values (``None``
-    = not reported/authored on that side). ``field`` is ``"col[1]"`` for a
-    colour slot."""
+    """One field that differs between two segments or states."""
 
     field: str
+    """The field name; `"col[1]"` etc. for a color slot."""
     category: Category
+    """The field's category."""
     verdict: Verdict
+    """What the difference means."""
     a: Any
+    """Normalized value on side a; `None` if not reported or authored."""
     b: Any
+    """Normalized value on side b; `None` if not reported or authored."""
     reason: str = ""
+    """Why this verdict, when it isn't obvious."""
 
     def __str__(self) -> str:
         why = f" -- {self.reason}" if self.reason else ""
@@ -501,12 +629,15 @@ class FieldDiff:
 
 
 def _counts(r: FieldDiff) -> bool:
-    """Does this record make two things unequal? ``INFO`` and ``IGNORE``
-    don't: they're shown (``INFO``) or explained (``IGNORE``), not counted."""
+    """Return whether a record makes two things unequal.
+
+    `INFO` and `IGNORE` records are shown or explained, never counted.
+    """
     return r.verdict.severity > Verdict.INFO.severity
 
 
 def _worst(records: Iterable[FieldDiff]) -> Optional[Verdict]:
+    """Return the most severe verdict among records, or `None` if empty."""
     worst = None
     for r in records:
         if worst is None or r.verdict.severity > worst.severity:
@@ -516,43 +647,64 @@ def _worst(records: Iterable[FieldDiff]) -> Optional[Verdict]:
 
 @dataclass(frozen=True)
 class SegmentDiff:
-    """Every differing field between two segments, one ``FieldDiff`` each.
-    Includes ``IGNORE`` records (differs but invisible, with the reason) so
-    "why wasn't X flagged?" has an answer; ``significant`` drops them (what
-    summaries print). ``counted`` also drops ``INFO`` -- it's what
-    ``equal`` looks at."""
+    """Every differing field between two segments, one `FieldDiff` each.
+
+    Includes `IGNORE` records, with their reason, so "why wasn't X
+    flagged?" has an answer. Index by field name (`diff["fx"]`) or test
+    membership (`"fx" in diff`).
+    """
 
     kind: DiffKind
+    """The context the comparison was made in."""
     records: tuple[FieldDiff, ...]
+    """Every differing field, in `FIELD_RULES` order."""
     label_a: str = "a"
+    """Report label for side a."""
     label_b: str = "b"
+    """Report label for side b."""
 
     @property
     def significant(self) -> tuple[FieldDiff, ...]:
+        """Records other than `IGNORE` (what summaries print)."""
         return tuple(r for r in self.records if r.verdict is not Verdict.IGNORE)
 
     @property
     def counted(self) -> tuple[FieldDiff, ...]:
+        """Records at `PER_DEVICE` or above (what `equal` looks at)."""
         return tuple(r for r in self.records if _counts(r))
 
     @property
     def equal(self) -> bool:
-        """No difference at ``PER_DEVICE`` or above (``INFO`` rows don't
-        count)."""
+        """Whether nothing differs at `PER_DEVICE` or above."""
         return not self.counted
 
     @property
     def worst(self) -> Optional[Verdict]:
+        """The most severe verdict, or `None` if nothing differs."""
         return _worst(self.records)
 
     @property
     def blocked(self) -> bool:
+        """Whether any record is `BLOCK` (not the same segment)."""
         return any(r.verdict is Verdict.BLOCK for r in self.records)
 
     def with_verdict(self, *verdicts: Verdict) -> tuple[FieldDiff, ...]:
+        """Return the records with any of the given verdicts.
+
+        Args:
+            *verdicts: The verdicts to keep.
+
+        Returns:
+            The matching records.
+        """
         return tuple(r for r in self.records if r.verdict in verdicts)
 
     def by_category(self) -> dict[Category, list[FieldDiff]]:
+        """Group the records by field category.
+
+        Returns:
+            `{category: [record, ...]}`.
+        """
         out: dict[Category, list[FieldDiff]] = {}
         for r in self.records:
             out.setdefault(r.category, []).append(r)
@@ -568,6 +720,15 @@ class SegmentDiff:
         return any(r.field == field_name for r in self.records)
 
     def summary(self, include_ignored: bool = False, indent: str = "") -> str:
+        """Render the records as text, one per line.
+
+        Args:
+            include_ignored: Whether to include `IGNORE` records.
+            indent: Prefix for each line.
+
+        Returns:
+            The summary, or `"(no differences)"`.
+        """
         rows = self.records if include_ignored else self.significant
         if not rows:
             return f"{indent}(no differences)"
@@ -588,12 +749,20 @@ def diff_segments(
 ) -> SegmentDiff:
     """Compare two segments field by field (see the module docstring).
 
-    ``LAYOUT``: ``a`` is the layout entry, ``b`` the live segment; ``name``
-    is the entry's CFG name (it wins over ``a.n``), and ``a`` is
-    normalized through ``layout_command_fields()`` first -- exactly what
-    ``set_layout()`` would send. ``LIVE``: same device, so ``ctx_b``
-    defaults to ``ctx_a``. ``LOOK``: pass both contexts; different
-    ``identity`` values make it cross-device.
+    Args:
+        a: Side a. For `LAYOUT`, the layout entry, normalized through
+            `layout_command_fields()` first (exactly what `set_layout()`
+            sends).
+        b: Side b. For `LAYOUT`, the live segment.
+        kind: The comparison context.
+        ctx_a: Side a's context. Defaults to an empty one.
+        ctx_b: Side b's context. Defaults to `ctx_a` (same device). For a
+            cross-device `LOOK`, pass a context with a different
+            `identity`.
+        name: For `LAYOUT`, the entry's config name (wins over `a.n`).
+
+    Returns:
+        The segment diff.
     """
     ctx_a = ctx_a or DiffContext(label="a")
     ctx_b = ctx_b or ctx_a
@@ -611,9 +780,7 @@ def diff_segments(
     same_effect, fx_reason = _same_effect(a, b, ctx_a, ctx_b, cross)
     rel_b = effect_relevance(ctx_b.effects.get(b.fx) if isinstance(b.fx, int) else None, b.fx)
     if same_effect is False:
-        # Different effects: parameters aren't comparable as values, but a
-        # change to something the effect now running on b uses is still
-        # worth seeing -- gated on b's effect alone, reported as INFO.
+        # Different effects: gate on b's effect alone (changes it uses become INFO).
         relevance = rel_b
     else:
         relevance = _union_relevance(
@@ -688,6 +855,7 @@ def diff_segments(
 
 
 def _length(seg: Segment) -> Optional[int]:
+    """Return a segment's length from `start`/`stop`, else its `len`."""
     if isinstance(seg.start, int) and isinstance(seg.stop, int):
         return seg.stop - seg.start
     return seg.len
@@ -695,6 +863,7 @@ def _length(seg: Segment) -> Optional[int]:
 
 def _normalize(fname: str, v: Any, seg: Segment, ctx: DiffContext, kind: DiffKind,
                other: Segment, other_ctx: DiffContext) -> Any:
+    """Normalize one field value the way the firmware would store it."""
     if v is None:
         if fname == "n":
             return ""  # WLED omits n when unset (live), "" in presets
@@ -726,6 +895,7 @@ def _normalize(fname: str, v: Any, seg: Segment, ctx: DiffContext, kind: DiffKin
 
 def _name_verdict(na: str, nb: str, base: Verdict, kind: DiffKind,
                   ctx_a: DiffContext, ctx_b: DiffContext) -> tuple[Optional[Verdict], str]:
+    """Return the verdict and reason for a segment name difference."""
     if kind is DiffKind.LAYOUT:
         if nb == "":
             return base, (
@@ -741,7 +911,11 @@ def _name_verdict(na: str, nb: str, base: Verdict, kind: DiffKind,
 
 def _same_effect(a: Segment, b: Segment, ctx_a: DiffContext, ctx_b: DiffContext,
                  cross: bool) -> tuple[Optional[bool], str]:
-    """(same?, reason). same is None when it can't be established."""
+    """Return `(same_effect, reason)`; `same_effect` is `None` if unknown.
+
+    Cross-device comparisons match by effect name, since ids differ
+    across firmware versions.
+    """
     if a.fx is None or b.fx is None or isinstance(a.fx, str) or isinstance(b.fx, str):
         return None, "effect unknown on one side"
     if not cross:
@@ -754,6 +928,7 @@ def _same_effect(a: Segment, b: Segment, ctx_a: DiffContext, ctx_b: DiffContext,
 
 def _diff_fx(na: Any, nb: Any, base: Verdict, ctx_a: DiffContext, ctx_b: DiffContext,
              cross: bool, fx_reason: str) -> Optional[FieldDiff]:
+    """Compare effect ids (by name when cross-device)."""
     if isinstance(na, _Unresolvable) or isinstance(nb, _Unresolvable):
         u = na if isinstance(na, _Unresolvable) else nb
         return FieldDiff("fx", Category.APPEARANCE, Verdict.UNRESOLVED, na, nb, u.why)
@@ -780,6 +955,7 @@ def _diff_fx(na: Any, nb: Any, base: Verdict, ctx_a: DiffContext, ctx_b: DiffCon
 def _gate(gate: str, fname: str, base: Verdict, a: Segment, b: Segment,
           ctx_a: DiffContext, ctx_b: DiffContext, same_effect: Optional[bool],
           relevance: Optional[EffectRelevance]) -> tuple[Verdict, str]:
+    """Apply a `FieldRule.gate` check; returns `(verdict, reason)`."""
     if gate in ("param", "audio"):
         if same_effect is False:
             if relevance is None:
@@ -809,9 +985,11 @@ def _gate(gate: str, fname: str, base: Verdict, a: Segment, b: Segment,
 
 
 def _changed_with_effect(used_by_b: bool, relevance: Optional[EffectRelevance]) -> tuple[Verdict, str]:
-    """Verdict for an effect-relative field when the effect itself changed:
-    INFO if the effect now running on b uses it (or that's unknown),
-    IGNORE if b's effect positively doesn't."""
+    """Return the verdict for an effect-relative field after an effect change.
+
+    `INFO` if side b's effect uses the field (or that's unknown),
+    `IGNORE` if it positively doesn't.
+    """
     if relevance is None:
         return Verdict.INFO, "changed along with the effect (new effect's metadata unavailable)"
     if used_by_b:
@@ -820,8 +998,12 @@ def _changed_with_effect(used_by_b: bool, relevance: Optional[EffectRelevance]) 
 
 
 def _cap_both(a: Segment, b: Segment, ctx_a: DiffContext, ctx_b: DiffContext, bit: int) -> Optional[bool]:
-    """Capability over the pair: False only if a known side says absent and
-    no side says present; True if any side says present; else None."""
+    """Combine both sides' knowledge of a capability bit.
+
+    Returns:
+        `True` if either side has it, `False` if a side positively lacks
+        it and neither has it, else `None`.
+    """
     caps = [ctx_a.capability(a, bit), ctx_b.capability(b, bit)]
     if any(c is True for c in caps):
         return True
@@ -833,6 +1015,7 @@ def _cap_both(a: Segment, b: Segment, ctx_a: DiffContext, ctx_b: DiffContext, bi
 def _diff_pal(na: Any, nb: Any, base: Verdict, a: Segment, b: Segment,
               ctx_a: DiffContext, ctx_b: DiffContext, cross: bool,
               same_effect: Optional[bool], relevance: Optional[EffectRelevance]) -> Optional[FieldDiff]:
+    """Compare palette ids, gated on RGB capability and effect relevance."""
     cat = Category.APPEARANCE
     if isinstance(na, _Unresolvable) or isinstance(nb, _Unresolvable):
         u = na if isinstance(na, _Unresolvable) else nb
@@ -868,10 +1051,13 @@ def _diff_pal(na: Any, nb: Any, base: Verdict, a: Segment, b: Segment,
 
 def _diff_pal_cross(na: int, nb: int, base: Verdict, ctx_a: DiffContext,
                     ctx_b: DiffContext, reason: str) -> Optional[FieldDiff]:
-    """Cross-device palette identity: built-ins by id (0-70 are identical
-    across the fleet's firmware; 71 is 16-only); custom/usermod palettes
-    have no cross-device identity until item 8 supplies one via
-    ``DiffContext.palette_identity``."""
+    """Compare palettes across devices.
+
+    Built-ins compare by id (0-70 are identical across firmware versions;
+    71 is 16.0+ only). Custom and usermod palettes compare through
+    `DiffContext.palette_identity` when both sides have one, and are
+    `UNRESOLVED` otherwise.
+    """
     cat = Category.APPEARANCE
     ka, kb = ctx_a.palette_kind(na), ctx_b.palette_kind(nb)
     mutable = ("custom", "usermod")
@@ -900,6 +1086,7 @@ def _diff_pal_cross(na: int, nb: int, base: Verdict, ctx_a: DiffContext,
 
 def _diff_colors(a: Segment, b: Segment, base: Verdict, ctx_a: DiffContext, ctx_b: DiffContext,
                  same_effect: Optional[bool], relevance: Optional[EffectRelevance]) -> list[FieldDiff]:
+    """Compare the three color slots, one record per differing slot."""
     ca, cb = a.col, b.col
     if ca is None and cb is None:
         return []
@@ -931,6 +1118,7 @@ def _diff_colors(a: Segment, b: Segment, base: Verdict, ctx_a: DiffContext, ctx_
 
 def _color_slot_gate(i: int, base: Verdict, cap: Optional[bool], same_effect: Optional[bool],
                      relevance: Optional[EffectRelevance]) -> tuple[Verdict, str]:
+    """Gate one color slot on capability and effect use."""
     if cap is False:
         return Verdict.IGNORE, "segment has neither RGB nor white (lc); WLED ignores col"
     if same_effect is False:
@@ -947,20 +1135,26 @@ def _color_slot_gate(i: int, base: Verdict, cap: Optional[bool], same_effect: Op
 
 @dataclass(frozen=True)
 class StateDiff:
-    """A whole-state comparison: state-level look fields, plus one
-    ``SegmentDiff`` per segment id present on both sides, plus ids only on
-    one side (``added`` = only on b, ``removed`` = only on a)."""
+    """A whole-state comparison: state fields plus per-segment diffs."""
 
     kind: DiffKind
+    """The context the comparison was made in."""
     state: tuple[FieldDiff, ...]
+    """Differences on top-level `State` fields (see `STATE_RULES`)."""
     segments: dict[int, SegmentDiff]
+    """One diff per segment id present on both sides."""
     added: tuple[int, ...]
+    """Segment ids only on side b."""
     removed: tuple[int, ...]
+    """Segment ids only on side a."""
     label_a: str = "a"
+    """Report label for side a."""
     label_b: str = "b"
+    """Report label for side b."""
 
     @property
     def equal(self) -> bool:
+        """Whether nothing counted differs and no segment was added/removed."""
         return (
             not self.added
             and not self.removed
@@ -970,6 +1164,7 @@ class StateDiff:
 
     @property
     def worst(self) -> Optional[Verdict]:
+        """The most severe verdict; at least `DRIFT` if segments changed."""
         records = list(self.state) + [r for d in self.segments.values() for r in d.records]
         w = _worst(records)
         if (self.added or self.removed) and (w is None or w.severity < Verdict.DRIFT.severity):
@@ -977,6 +1172,15 @@ class StateDiff:
         return w
 
     def summary(self, include_ignored: bool = False, names: Optional[Mapping[int, str]] = None) -> str:
+        """Render the diff as text.
+
+        Args:
+            include_ignored: Whether to include `IGNORE` records.
+            names: Optional `{segment_id: name}` to label segments.
+
+        Returns:
+            A multi-line summary.
+        """
         lines = [f"{self.label_a} -> {self.label_b} ({self.kind.value})"]
         for r in self.state:
             if include_ignored or r.verdict is not Verdict.IGNORE:
@@ -1003,9 +1207,19 @@ def diff_states(
     ctx_a: Optional[DiffContext] = None,
     ctx_b: Optional[DiffContext] = None,
 ) -> StateDiff:
-    """Compare two whole states (``State`` objects or ``todict()``-shaped
-    dicts, e.g. a ``Device.snapshot()`` or ``state_history`` entry).
-    Segments are paired by id."""
+    """Compare two whole states; segments are paired by id.
+
+    Args:
+        a: Side a, as a `State` or a `todict()`-shaped dict (e.g. a
+            `Device.snapshot()` or `state_history` entry).
+        b: Side b, in either form.
+        kind: The comparison context.
+        ctx_a: Side a's context. Defaults to an empty one.
+        ctx_b: Side b's context. Defaults to `ctx_a`.
+
+    Returns:
+        The state diff.
+    """
     a = a if isinstance(a, State) else State.from_json(dict(a))
     b = b if isinstance(b, State) else State.from_json(dict(b))
     ctx_a = ctx_a or DiffContext(label="a")
@@ -1045,65 +1259,75 @@ def diff_states(
 
 @dataclass
 class LayoutDriftReport:
-    """Does one controller's live segment array still match its layout,
-    and has the CFG changed since that layout was applied? Built by
-    ``Installation.layout_drift()``; read-only (nothing is pushed, and the
-    local model isn't touched).
+    """Whether one controller's live segments still match its layout.
 
-    ``source`` -- which layout was picked: ``"active"`` (applied through
-    ``set_layout()`` this session), ``"stored"`` (the last applied layout
-    recorded in ``device_state.json``, from any session), ``"explicit"``
-    (caller named it), ``"inferred"`` (nothing known -- every registered
-    layout was tried and the best geometry match picked), ``"unmatched"``
-    (tried, none matches the live geometry), or ``"none"`` (no layouts).
-
-    ``reference`` -- what the live segments were compared against:
-    ``"applied"`` (the structure last pushed for this layout -- so
-    ``segments``/``missing``/``extra`` are pure *device drift*) or
-    ``"cfg"`` (the current CFG layout, when nothing was recorded as
-    applied for it). ``segments`` pairs each reference entry with the live
-    segment at its id, keyed by name.
-
-    ``cfg_changes``/``cfg_added``/``cfg_removed`` -- only with
-    ``reference="applied"``: how the current CFG layout differs from what
-    was applied (applied -> CFG, per entry name; entry ids added to or
-    removed from the layout since). ``layout_in_cfg`` is ``False`` when the
-    applied layout has since been renamed or removed from the CFG.
-
-    ``matches`` -- no device drift and no CFG edit since applied, i.e. the
-    live segments are what the current CFG layout describes (a
-    ``set_layout()`` would change nothing structural). ``INFO`` rows never
-    count (see ``SegmentDiff.equal``).
+    Also reports whether the config changed since that layout was
+    applied. Built by `Installation.layout_drift()`; read-only.
     """
 
     ctrl_name: str
+    """The controller."""
     layout_name: Optional[str]
+    """The layout compared against, or `None` if none was chosen."""
     source: str
+    """How the layout was chosen.
+
+    `"active"` (applied this session), `"stored"` (last applied, from the
+    device-facts store), `"explicit"` (named by the caller), `"inferred"`
+    (best geometry match), `"unmatched"` (nothing matches) or `"none"` (no
+    layouts registered).
+    """
     segments: dict[str, SegmentDiff] = field(default_factory=dict)
+    """`LAYOUT` diff per entry name, against the live segment at its id."""
     missing: list[str] = field(default_factory=list)
+    """Entry names with no live segment at their id."""
     extra: list[Segment] = field(default_factory=list)
+    """Live segments whose id isn't in the layout (`set_layout()` deletes)."""
     candidates: list[tuple[str, int, int]] = field(default_factory=list)
+    """Ranked `(layout, geometry_mismatches, other_diffs)` when inferred."""
     notes: list[str] = field(default_factory=list)
+    """Human-readable notes explaining the comparison."""
     error: Optional[BaseException] = None
+    """The fetch error, if the controller couldn't be reached."""
     reference: str = "cfg"
+    """What live segments were compared against.
+
+    `"applied"` (the structure last pushed, so `segments`/`missing`/
+    `extra` are pure device drift) or `"cfg"` (the current config layout).
+    """
     applied_at: Optional[str] = None
+    """When the reference layout was applied (with `reference="applied"`)."""
     cfg_changes: dict[str, tuple[FieldDiff, ...]] = field(default_factory=dict)
+    """Per entry name, how the config differs from what was applied.
+
+    Only with `reference="applied"`; each record is applied (a) vs
+    config (b).
+    """
     cfg_added: list[str] = field(default_factory=list)
+    """Entries added to the config layout since it was applied."""
     cfg_removed: list[str] = field(default_factory=list)
+    """Entries removed from the config layout since it was applied."""
     layout_in_cfg: bool = True
+    """`False` if the applied layout was since renamed or removed."""
 
     @property
     def device_drift(self) -> bool:
-        """Live segments differ from the reference (see ``reference``)."""
+        """Whether live segments differ from the reference."""
         return bool(self.missing or self.extra or any(not d.equal for d in self.segments.values()))
 
     @property
     def cfg_edited(self) -> bool:
-        """The CFG layout changed (or disappeared) since it was applied."""
+        """Whether the config layout changed or vanished since applied."""
         return bool(self.cfg_changes or self.cfg_added or self.cfg_removed or not self.layout_in_cfg)
 
     @property
     def matches(self) -> bool:
+        """Whether live matches the current config layout exactly.
+
+        No device drift and no config edit since applied, so a
+        `set_layout()` would change nothing structural. `INFO` rows never
+        count.
+        """
         return (
             self.error is None
             and self.layout_name is not None
@@ -1113,6 +1337,7 @@ class LayoutDriftReport:
 
     @property
     def drift(self) -> list[tuple[str, FieldDiff]]:
+        """Every significant record, as `(entry_name, record)` pairs."""
         return [(n, r) for n, d in self.segments.items() for r in d.significant]
 
     def _status(self) -> str:
@@ -1126,6 +1351,11 @@ class LayoutDriftReport:
         return f"matches what was applied; {edit}"
 
     def summary(self) -> str:
+        """Render the report as text.
+
+        Returns:
+            A multi-line summary, starting with the controller and status.
+        """
         head = f"{self.ctrl_name}: "
         if self.error is not None:
             return head + f"could not fetch live state ({type(self.error).__name__}: {self.error})"
@@ -1166,6 +1396,7 @@ class LayoutDriftReport:
 
 
 def _entry_field_order(keys: Iterable[str]) -> list[str]:
+    """Sort field names into `id` + `FIELD_RULES` order, unknowns last."""
     order = ["id"] + list(FIELD_RULES)
     return sorted(keys, key=lambda k: (order.index(k) if k in order else len(order), k))
 
@@ -1174,18 +1405,22 @@ def layout_entries_changes(
     applied: Iterable[Mapping[str, Any]],
     entries: list,
 ) -> tuple[dict[str, tuple[FieldDiff, ...]], list[str], list[str]]:
-    """What the next ``set_layout()`` would send differently from the last
-    push: ``applied`` is the pushed structure (``{"id": ..., **
-    layout_command_fields()}`` per entry, as recorded in
-    ``device_state.json``), ``entries`` the current CFG layout
-    (``(name, Segment[, tags])``). Both sides are exactly what
-    ``set_layout()`` sends, so this is plain equality per field -- no
-    firmware normalization involved (that's the live side's business).
+    """Report what the next `set_layout()` would send differently.
 
-    Paired by segment id, like ``compare_layout()``. Returns ``(changes by
-    CFG entry name -- one DRIFT FieldDiff per changed field, a = applied,
-    b = CFG; entry names only in the CFG; entry names only in the applied
-    layout)``. A renamed entry shows up as an ``n`` change.
+    Both sides are exactly what `set_layout()` sends, so this is plain
+    per-field equality with no firmware normalization. Entries are paired
+    by segment id; a renamed entry shows up as an `n` change.
+
+    Args:
+        applied: The pushed structure, `{"id": ...,
+            **layout_command_fields()}` per entry, as recorded in the
+            device-facts store.
+        entries: The current config layout, `(name, Segment[, tags])`.
+
+    Returns:
+        `(changes, added, removed)`: one `DRIFT` record per changed field
+        keyed by config entry name (a = applied, b = config), entry names
+        only in the config, and entry names only in the applied layout.
     """
     applied_by_id = {e["id"]: dict(e) for e in applied}
     cfg_by_id: dict[int, dict] = {}
@@ -1213,10 +1448,18 @@ def compare_layout(
     live: list[Segment],
     ctx: Optional[DiffContext] = None,
 ) -> tuple[dict[str, SegmentDiff], list[str], list[Segment]]:
-    """Pair a layout's entries (``(name, Segment[, tags])``) with live
-    segments by id and ``LAYOUT``-diff each pair. Returns ``(diffs by CFG
-    name, entry names with no live segment at their id, live segments
-    whose id isn't in the layout)``."""
+    """Pair layout entries with live segments by id and diff each pair.
+
+    Args:
+        entries: The layout, `(name, Segment[, tags])`.
+        live: The live segments.
+        ctx: The device's context.
+
+    Returns:
+        `(diffs, missing, extra)`: a `LAYOUT` diff per entry name, entry
+        names with no live segment at their id, and live segments whose
+        id isn't in the layout.
+    """
     live_by_id = {s.id: s for s in live}
     diffs: dict[str, SegmentDiff] = {}
     missing: list[str] = []
@@ -1234,6 +1477,16 @@ def compare_layout(
 
 
 def geometry_mismatches(diffs: Mapping[str, SegmentDiff], missing: list, extra: list) -> int:
+    """Count geometry differences in a `compare_layout()` result.
+
+    Args:
+        diffs: Per-entry diffs.
+        missing: Entry names with no live segment.
+        extra: Live segments not in the layout.
+
+    Returns:
+        Missing plus extra segments plus geometry records.
+    """
     return (
         len(missing)
         + len(extra)

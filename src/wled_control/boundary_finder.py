@@ -1,23 +1,16 @@
-"""Locally-durable storage for found segment-boundary indices.
+"""Persistent storage for found segment-boundary indices.
 
-Part of wled_control roadmap item 3 (segment-boundary location tooling).
-Three exploration approaches (ruler sweep, bisection, live slider) all feed
-into the same capture step: once you've spotted where a boundary lives on a
-physical string, you record it here, so it survives Installation re-inits
-(kernel restarts, reconnects) instead of living only in notebook memory.
-Feeds roadmap item 4 (the named-segment config generator).
+`Installation.ruler_sweep()`, `bisect_boundary()` and `boundary_slider()`
+help find where a boundary lives on a physical string;
+`Installation.mark_boundary()` records it here, so it survives restarts.
+The setup wizard (`print_segment_config()`, `print_basic_layouts()`)
+builds layouts from these records.
 
-Boundaries are scoped by BOTH hardware identity (which controller) and
-physical bus identity (which GPIO/output on that controller) -- see
-BusIdentity below for why this second dimension exists. Physical strings
-are the stable, durable fact; segments (named or split) are deliberately
-mutable (every Installation.set_layout() call rewrites them) and are NOT
-part of a boundary's identity, so the same label (e.g.
-"trunk_end") recorded on different physical strings never clobbers, no
-matter how the pixel space is currently sliced into segments.
-
-See Installation._identity_for/_bus_identity_for/mark_boundary/
-get_boundaries/ruler_sweep in installation.py for the integration point.
+Boundaries are keyed by hardware identity (which controller,
+`DeviceIdentity`) and physical bus (which GPIO output, `BusIdentity`),
+never by segment: segments are rewritten by every `set_layout()`, while
+physical strings don't move. So the same label (e.g. `"trunk_end"`) on
+different strings never collides.
 """
 
 from __future__ import annotations
@@ -29,41 +22,34 @@ from pathlib import Path
 from typing import Optional
 
 DEFAULT_STORE_PATH = Path.home() / ".wled_control" / "boundary_indices.json"
+"""Where the boundary index store lives by default."""
 
 
 @dataclass(frozen=True)
 class DeviceIdentity:
-    """Snapshot of a controller's network identity at connect time.
+    """A controller's identity as of connect time; keys every local store.
 
-    `mac` is the primary, stable storage key -- survives IP reassignment
-    (DHCP lease renewal, static-IP changes) since it's tied to the NIC, not
-    the network config. Also survives moving a controller from WiFi to its
-    onboard Ethernet: WLED's own firmware always reports the WiFi radio's
-    MAC in `info.mac` regardless of which interface is actually carrying
-    traffic (confirmed by reading wled.cpp -- `escapedMac = WiFi.macAddress()`
-    is set unconditionally at boot), so that migration doesn't look like a
-    hardware swap here.
-
-    `ip` is tracked as last-seen metadata (useful for debugging, and as a
-    fallback key on firmware/devices where mac isn't available). `name` is
-    the human-assigned ctr_name from Installation config -- cross-referenced
-    for lookup/warnings, but never used as the storage key, since a config
-    label can be retyped, reused, or silently reassigned to different
-    hardware in a way MAC/IP can't. `device_id` is WLED's info.deviceId
-    (added 16.0.0, derived from mac) -- tracked as metadata only, since it
-    rises and falls with mac and doesn't add an independent stability
-    signal, and is absent entirely on pre-0.16 firmware.
+    The MAC is the durable key: it survives IP changes, and even a switch
+    from WiFi to onboard Ethernet, since WLED always reports the WiFi
+    radio's MAC in `info.mac`. The config name is never used as a key,
+    since a label can be retyped or reassigned to different hardware.
     """
 
     mac: Optional[str] = None
+    """`info.mac`: the primary storage key."""
     ip: Optional[str] = None
+    """Last-seen IP; the fallback key when no MAC is available."""
     name: Optional[str] = None
+    """The config's controller name; for lookups and warnings only."""
     device_id: Optional[str] = None
+    """WLED's `info.deviceId` (16.0+, derived from the MAC); metadata only."""
 
     @property
     def key(self) -> str:
-        """Storage key: mac if known, else ip. Raises if neither is known --
-        there's nothing durable to key on in that case."""
+        """Storage key: `"mac:<mac>"`, else `"ip:<ip>"`.
+
+        Raises `ValueError` if neither is known.
+        """
         if self.mac:
             return f"mac:{self.mac}"
         if self.ip:
@@ -76,38 +62,32 @@ class DeviceIdentity:
 
 @dataclass(frozen=True)
 class BusIdentity:
-    """Identity of one physical LED output/bus on a controller --
-    independent of how the global pixel space it drives is currently
-    sliced into segments.
+    """The identity of one physical LED output on a controller.
 
-    Keyed on `pin` (the actual GPIO(s) wired to this string, from
-    `Bus.pin` / `hw.led.ins[].pin` -- see models.py's `Bus` docstring for
-    how that's confirmed authoritative) rather than:
-
-    - array position in `hw.led.ins[]` -- could silently shift identity if
-      buses are ever reordered in the WLED UI, with no hardware change at
-      all.
-    - anything segment-related (`seg_id`, a layout's entries) --
-      segment geometry is deliberately dynamic (every
-      `Installation.set_layout()` call rewrites it), and named
-      segments don't reliably correspond 1:1 with physical strings across
-      different installs (confirmed: true on the tree install only by
-      coincidence of routing constraints, not true on the house install,
-      which intentionally has more named segments than physical strings).
-
-    A physical data line into a GPIO is the actual fact "the trunk ends at
-    string 1's pixel 41" is anchored to, regardless of how the software
-    currently fragments string 1 (or any other string) into segments.
+    Keyed on the GPIO pin(s) wired to the string, not on its position in
+    `hw.led.ins[]` (which shifts if outputs are reordered in the UI) or on
+    anything segment-related (segments are rewritten by every layout
+    switch and needn't map 1:1 onto strings).
     """
 
     pin: tuple
+    """The GPIO pin(s), from `Bus.pin`."""
 
     @classmethod
     def from_bus(cls, bus) -> "BusIdentity":
+        """Build the identity of a `Bus`.
+
+        Args:
+            bus: The bus.
+
+        Returns:
+            Its identity.
+        """
         return cls(pin=tuple(bus.pin))
 
     @property
     def key(self) -> str:
+        """Storage key, e.g. `"pin:16"`; raises `ValueError` without pins."""
         if not self.pin:
             raise ValueError(
                 "BusIdentity has no pin data; can't derive a durable "
@@ -118,86 +98,61 @@ class BusIdentity:
 
 
 class BoundaryIndexStore:
-    """Persists found segment-boundary indices to a local JSON file, keyed
-    by hardware identity (MAC, falling back to IP) AND physical bus
-    identity (GPIO pin) rather than the human-assigned controller name or
-    anything segment-related.
+    """Found segment-boundary indices, per controller and physical bus.
 
-    Why not key on name: a config-level label can be retyped, reused
-    across installs, or reassigned to a replacement controller, and a
-    boundary index found on one physical LED string is actively wrong if
-    silently applied to a different one after a hardware swap -- defining
-    segment bounds isn't something you want to redo because of a silent
-    mismatch.
+    Stored at `~/.wled_control/boundary_indices.json`, keyed by
+    `DeviceIdentity` then `BusIdentity`. Each boundary keeps both its
+    bus-local index (offset from the bus's own start) and its global
+    index (the space `Segment.start`/`stop` use):
 
-    Why also key on physical bus (added 2026-08-15, see BusIdentity's
-    docstring): a controller can drive more than one physical string, and
-    the *same* label (e.g. "trunk_end") is a legitimately different
-    physical fact on each one. The original shape recorded boundaries as a
-    flat {label: index} per controller with no notion of which physical
-    string a label belonged to at all -- marking "trunk_end" on string 3
-    silently clobbered whatever had been marked "trunk_end" on string 1.
-    Bus-scoping fixes that without requiring segments to stay put, since
-    segments are deliberately re-sliceable (layouts)
-    and were never a safe thing to
-    key a physical fact on.
-
-    On-disk shape:
-        {
-          "mac:aabbccddeeff": {
-            "ip": "192.0.2.10",
-            "name": "t0",
-            "device_id": "...",
-            "buses": {
-              "pin:16": {
-                "boundaries": {"trunk_end": {"local": 41, "global": 41}}
-              },
-              "pin:17": {
-                "boundaries": {"trunk_end": {"local": 12, "global": 141}}
-              }
-            }
+    ```json
+    {
+      "mac:aabbccddeeff": {
+        "ip": "192.0.2.10",
+        "name": "t0",
+        "device_id": "...",
+        "buses": {
+          "pin:16": {
+            "boundaries": {"trunk_end": {"local": 41, "global": 41}}
           },
-          ...
+          "pin:17": {
+            "boundaries": {"trunk_end": {"local": 12, "global": 141}}
+          }
         }
+      }
+    }
+    ```
 
-    Each recorded boundary stores both the bus-LOCAL index (offset from
-    that bus's own start -- what illuminate_index/ruler_sweep/
-    bisect_boundary/boundary_slider all work in) and the derived GLOBAL
-    index (bus.start + local -- the same space Segment.start/stop uses),
-    so either is available without re-deriving it later.
+    Records from before bus scoping (a flat `"boundaries"` map) can't be
+    attributed to a bus; the first time that controller is touched they
+    move to `"legacy_boundaries"` with a warning to re-mark them.
 
-    Migration: a file written before bus-scoping existed has a flat
-    {label: index} "boundaries" key with no "buses" dimension at all --
-    exactly the shape that caused the clobbering bug, so those records
-    can't be safely attributed to a physical bus after the fact. They're
-    preserved untouched under "legacy_boundaries" (never silently
-    discarded) the first time that controller's entry is touched, with a
-    warning explaining they need to be re-marked.
-
-    Migration (hardware swap): if hardware is physically swapped (new
-    board, new MAC) but should inherit an existing name's recorded
-    boundaries (e.g. the same LED strings re-wired into a replacement
-    controller), call `rekey()` explicitly. This never happens
-    automatically -- silently merging records on a name match alone is
-    exactly the kind of misattribution this keying scheme exists to
-    prevent. `mark()` will warn (not silently diverge) if it notices a
-    name pointing at a different identity than before, so a swap doesn't
-    go unnoticed.
+    After a hardware swap (new board, same strings), carry records over
+    with `rekey()`; this never happens automatically, and `mark()` warns
+    when a name starts answering from a different identity.
     """
 
     def __init__(self, path: Optional[Path] = None):
+        """Open a store, loading the file if it exists.
+
+        Args:
+            path: The store file. Defaults to `DEFAULT_STORE_PATH`.
+        """
         self.path = Path(path) if path else DEFAULT_STORE_PATH
         self._data: dict[str, dict] = {}
         self.load()
 
     def load(self) -> None:
+        """(Re)load the store from disk; empty if the file doesn't exist."""
         self._data = json.loads(self.path.read_text()) if self.path.exists() else {}
 
     def save(self) -> None:
+        """Write the whole store to disk."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(self._data, indent=2, sort_keys=True))
 
     def _entry_for(self, identity: DeviceIdentity, *, create: bool = False) -> Optional[dict]:
+        """Return (optionally create) a device's entry, refreshing metadata."""
         key = identity.key
         entry = self._data.get(key)
         if entry is None and create:
@@ -221,10 +176,7 @@ class BoundaryIndexStore:
         return entry
 
     def _migrate_legacy_shape(self, key: str, entry: dict) -> None:
-        """In-place migration for an entry written before bus-scoping
-        existed (a flat {label: index} "boundaries" key, no "buses" at
-        all). Preserves the old data under "legacy_boundaries" rather than
-        discarding it -- see class docstring."""
+        """Move a pre-bus-scoping entry's records to `legacy_boundaries`."""
         if "buses" in entry:
             return
         old = entry.pop("boundaries", None)
@@ -243,6 +195,7 @@ class BoundaryIndexStore:
     def _bus_entry_for(
         self, entry: dict, bus: BusIdentity, *, create: bool = False
     ) -> Optional[dict]:
+        """Return (optionally create) one bus's entry within a device entry."""
         buses = entry.setdefault("buses", {})
         bus_key = bus.key
         bus_entry = buses.get(bus_key)
@@ -252,10 +205,7 @@ class BoundaryIndexStore:
         return bus_entry
 
     def _warn_if_name_points_elsewhere(self, identity: DeviceIdentity) -> None:
-        """If this identity's key is new but some OTHER key on file shares
-        this name, that name's hardware identity has changed since it was
-        last recorded -- likely a controller swap. Warn instead of silently
-        starting a disconnected fresh record with no trace of the old one."""
+        """Warn if a known name answers from a new identity (likely a swap)."""
         if identity.key in self._data or not identity.name:
             return
         matches = [k for k, v in self._data.items() if v.get("name") == identity.name]
@@ -279,8 +229,19 @@ class BoundaryIndexStore:
         local_index: int,
         global_index: int,
     ) -> None:
-        """Record (or overwrite) a found boundary index for one physical
-        bus/string. Saves immediately."""
+        """Record (or overwrite) a boundary on one physical bus; saves now.
+
+        Args:
+            identity: The controller.
+            bus: The physical bus.
+            label: The boundary label.
+            local_index: The bus-local index.
+            global_index: The device-wide index.
+
+        Warns:
+            RuntimeWarning: If the controller's name has records under a
+                different identity (see `rekey()`).
+        """
         self._warn_if_name_points_elsewhere(identity)
         entry = self._entry_for(identity, create=True)
         bus_entry = self._bus_entry_for(entry, bus, create=True)
@@ -288,6 +249,13 @@ class BoundaryIndexStore:
         self.save()
 
     def forget(self, identity: DeviceIdentity, bus: BusIdentity, label: str) -> None:
+        """Delete one recorded boundary, if present; saves if anything changed.
+
+        Args:
+            identity: The controller.
+            bus: The physical bus.
+            label: The boundary label.
+        """
         entry = self._entry_for(identity)
         if not entry:
             return
@@ -297,8 +265,15 @@ class BoundaryIndexStore:
             self.save()
 
     def get(self, identity: DeviceIdentity, bus: BusIdentity) -> dict[str, dict]:
-        """{label: {"local": idx, "global": idx}} recorded for one
-        physical bus on this controller."""
+        """Return the boundaries recorded on one physical bus.
+
+        Args:
+            identity: The controller.
+            bus: The physical bus.
+
+        Returns:
+            `{label: {"local": index, "global": index}}`, or `{}`.
+        """
         entry = self._entry_for(identity)
         if not entry:
             return {}
@@ -306,10 +281,14 @@ class BoundaryIndexStore:
         return {k: dict(v) for k, v in bus_entry["boundaries"].items()} if bus_entry else {}
 
     def get_all_buses(self, identity: DeviceIdentity) -> dict[str, dict[str, dict]]:
-        """{bus_key: {label: {"local":, "global":}}} across every physical
-        bus recorded for this controller -- for inspecting everything
-        found on a controller without needing a specific BusIdentity up
-        front."""
+        """Return every boundary recorded on a controller, by bus.
+
+        Args:
+            identity: The controller.
+
+        Returns:
+            `{bus_key: {label: {"local": index, "global": index}}}`.
+        """
         entry = self._entry_for(identity)
         if not entry:
             return {}
@@ -319,17 +298,34 @@ class BoundaryIndexStore:
         }
 
     def find_by_name(self, name: str) -> dict[str, dict]:
-        """All stored keys currently or previously associated with a given
-        ctr_name -- useful for spotting stale/duplicate entries after a swap
-        that hasn't been rekeyed yet."""
+        """Return every entry recorded under a controller name.
+
+        Useful for spotting stale entries after a swap that hasn't been
+        rekeyed.
+
+        Args:
+            name: The config's controller name.
+
+        Returns:
+            `{identity_key: entry}`.
+        """
         return {k: v for k, v in self._data.items() if v.get("name") == name}
 
     def rekey(self, old_key: str, new_identity: DeviceIdentity, *, keep_old: bool = False) -> None:
-        """Explicitly port an existing record to a new hardware identity --
-        e.g. after physically replacing a controller but re-wiring the same
-        LED string(s) into it. Never happens automatically. Existing
-        per-bus boundaries under the new identity (if any) take precedence
-        on label collisions within the same bus."""
+        """Move a controller's records to a new hardware identity.
+
+        For a replacement controller wired to the same strings. Records
+        already under the new identity win on label collisions within a
+        bus. Saves immediately.
+
+        Args:
+            old_key: The old identity's storage key.
+            new_identity: The new controller's identity.
+            keep_old: Whether to keep the old entry too.
+
+        Raises:
+            KeyError: If there's no record under `old_key`.
+        """
         if old_key not in self._data:
             raise KeyError(f"No boundary record found under {old_key!r}")
         old_entry = self._data[old_key]
@@ -365,6 +361,7 @@ class BoundaryIndexStore:
         self.save()
 
     def all(self) -> dict[str, dict]:
+        """Return a shallow copy of every raw entry, by identity key."""
         return {k: dict(v) for k, v in self._data.items()}
 
     def __repr__(self) -> str:

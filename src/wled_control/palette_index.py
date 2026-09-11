@@ -1,69 +1,40 @@
-"""Locally-durable storage for a device's built-in WLED palette gradient
-data (and, optionally, precomputed built-in x built-in distance data) --
-mirrors boundary_finder.py's BoundaryIndexStore pattern for the same
-reason it exists there: built-in palettes are stable, low-churn data that
-this package would otherwise keep re-fetching, re-parsing, and (for
-distance data) re-computing on every single call, even though the
-built-in majority of that work almost never changes. This persists the
-stable part locally so Device only ever has to fetch/compute the small,
-actually-mutable (custom/usermod) part live.
+"""Local cache of each device's built-in palette data.
 
-See the Claude Project "LED installations" doc
-claude/wled-journal-2026-08-25-palette-index-store-plan.md for the full
-design rationale (the user's own problem statement, the confirmed
-id/page-layout facts, and the reasoning behind every field below) -- this
-module is a mechanical implementation of that design, not a new
-derivation. See device.py's setup_palette_index()/update_palettes()/
-build_distance_data() for the two "slow setup" / "fast index" entry
-points and the distance-caching entry point that actually use this store.
+Built-in palettes almost never change, but fetching them means paging
+through all of `/json/palx`, and their blend distances are an O(n^2)
+computation. This store keeps both, so `Device.update_palettes()` only
+fetches and computes the small mutable (custom/usermod) part live. See
+`Device.setup_palette_index()` (slow path), `Device.update_palettes()`
+(fast path) and `Device.build_distance_data()`.
 
-On-disk location: ``Path.home() / ".wled_control" / "palette_index.json"``
--- same directory, same one-JSON-file-per-store convention as
-``boundary_finder.py``'s ``boundary_indices.json``.
+Stored at `~/.wled_control/palette_index.json`, keyed by
+`DeviceIdentity.key`:
 
-On-disk shape:
+```json
+{
+  "mac:aabbccddeeff": {
+    "ip": "192.0.2.10",
+    "name": null,
+    "device_id": "...",
+    "ver": "16.0.1",
+    "static_count": 72,
+    "first_mutable_page": 9,
+    "palcount": 78,
+    "builtin_data": {"6": [...], "7": [...], "71": [...]},
+    "bb_distance": {"6": [...], "7": [...]},
+    "bb_top_n": 10
+  }
+}
+```
 
-    {
-      "mac:aabbccddeeff": {
-        "ip": "192.0.2.10",
-        "name": null,
-        "device_id": "...",
-        "ver": "16.0.1",
-        "static_count": 72,
-        "first_mutable_page": 9,
-        "palcount": 78,
-        "builtin_data": {"6": [...], "7": [...], ..., "71": [...]},
-        "bb_distance": {"6": [...top bb_top_n neighbor entries...], ...},
-        "bb_top_n": 10
-      },
-      ...
-    }
-
-``bb_distance`` holds only each built-in id's `bb_top_n` nearest OTHER
-built-in neighbors (sorted, trimmed) -- never the full built-in x built-in
-distance matrix. Storing every pairwise distance would be pure waste: a
-built-in ranked outside its own top `bb_top_n` among built-ins can never
-rank inside the *global* top-N once mutable palettes are merged in (any
-built-in that beats it is already among the cached entries), so nothing
-beyond `bb_top_n` per id is ever useful to keep. `bb_top_n` records which
-`top_n` the cache was built at, so a later request for a larger `top_n`
-than what's cached is detected as insufficient (see
-``Device.build_distance_data()``) and correctly triggers a full recompute
-instead of silently returning too few neighbors.
-
-``builtin_data``/``bb_distance`` are keyed by the actual palette id, ids 6
-through ``static_count - 1``. The real built-in count varies by firmware
-(66 on WLED 0.16+, 65 pre-0.16 -- confirmed different firmware ships a
-different number of built-in palettes, see the design doc's STATUS
-section) so this range is NEVER hardcoded; every place in this module and
-in device.py that needs it derives it from a live ``static_count``.
-State-defined ids (0-5) are never stored here -- their content is unused
-by this package regardless of firmware, see models.py's
-``StateDefinedPalette``.
-
-JSON object keys are always strings, so palette ids round-trip through
-``str(id)`` on write and ``int(k)`` on read -- ``get()`` below does this
-conversion so callers never see string-keyed ids.
+`builtin_data` and `bb_distance` are keyed by palette id, 6 through
+`static_count - 1`. The built-in count varies by firmware (66 on 0.16+, 65
+before), so the range is always derived from a live `static_count`, never
+hardcoded. State-defined ids 0-5 are never stored. `bb_distance` holds
+only each built-in's `bb_top_n` nearest built-in neighbors: one ranked
+lower can never make the global top N, and `bb_top_n` lets a larger
+request detect the cache is insufficient. Ids are strings on disk;
+`get()` converts them back to ints.
 """
 
 from __future__ import annotations
@@ -75,40 +46,45 @@ from typing import Optional
 from wled_control.boundary_finder import DeviceIdentity
 
 DEFAULT_STORE_PATH = Path.home() / ".wled_control" / "palette_index.json"
+"""Where the palette index store lives by default."""
 
 
 class PaletteIndexStore:
-    """Persists one device's built-in palette gradient data (and,
-    optionally, its built-in x built-in distance-neighbor block) to a
-    local JSON file, keyed by ``DeviceIdentity`` (see
-    ``boundary_finder.py`` -- reused directly rather than inventing a
-    second identity concept for "which controller is this"; there's no
-    reason palette caching needs a different notion of device identity
-    than boundary caching does).
+    """Per-device cache of built-in palette data and blend distances.
 
-    Whole-file load on construction, in-memory mutation, whole-file
-    ``save()`` after each write -- same convention as
-    ``BoundaryIndexStore``, fine at this scale (see that class's
-    docstring for why this doesn't need partial writes or locking).
+    Keyed by `DeviceIdentity`, like `BoundaryIndexStore`. Loads the whole
+    file on construction and rewrites it after each change.
     """
 
     def __init__(self, path: Optional[Path] = None):
+        """Open a store, loading the file if it exists.
+
+        Args:
+            path: The store file. Defaults to `DEFAULT_STORE_PATH`.
+        """
         self.path = Path(path) if path else DEFAULT_STORE_PATH
         self._data: dict[str, dict] = {}
         self.load()
 
     def load(self) -> None:
+        """(Re)load the store from disk; empty if the file doesn't exist."""
         self._data = json.loads(self.path.read_text()) if self.path.exists() else {}
 
     def save(self) -> None:
+        """Write the whole store to disk."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(self._data, indent=2, sort_keys=True))
 
     def get(self, identity: DeviceIdentity) -> Optional[dict]:
-        """This device's cached index entry, with ``builtin_data``/
-        ``bb_distance`` keys converted back to int palette ids -- or
-        ``None`` if this device has never had ``setup_palette_index()``
-        run for it (or it was found stale and hasn't been rebuilt yet)."""
+        """Return a device's cached index entry.
+
+        Args:
+            identity: The device's identity.
+
+        Returns:
+            The entry, with `builtin_data`/`bb_distance` keyed by int
+            palette id, or `None` if the device was never indexed.
+        """
         raw = self._data.get(identity.key)
         if raw is None:
             return None
@@ -119,22 +95,21 @@ class PaletteIndexStore:
         return entry
 
     def is_stale(self, identity: DeviceIdentity, live_static_count: int) -> bool:
-        """True if there's no cached index for this device yet, or its
-        cached ``static_count`` no longer matches the live one -- the
-        static block itself shifted (a firmware upgrade, possibly
-        crossing the 16.0.0 custom-palette id-base boundary too, see
-        models.py's version-aware classification), meaning the cached
-        ``builtin_data``/``first_mutable_page``/``bb_distance`` can no
-        longer be trusted and a full ``setup_palette_index()`` is needed.
+        """Return whether a device's cached built-in block can't be trusted.
 
-        A *matching* ``static_count`` does NOT by itself mean any cached
-        mutable-palette data is current -- there is no cached mutable
-        data. The fast path (``Device.update_palettes()``) always
-        re-fetches the live mutable range regardless of this check; this
-        only gates whether the STATIC (built-in) cache is still
-        trustworthy. See the design doc's "known blind spot" note for why
-        an unconditional re-fetch of the mutable range, every time, is
-        the deliberately conservative choice here."""
+        Stale means never indexed, or the cached `static_count` differs
+        from the live one (the static block shifted, e.g. after a firmware
+        upgrade), so a full `setup_palette_index()` is needed. This only
+        covers the built-in cache: mutable palettes are never cached and
+        are always re-fetched.
+
+        Args:
+            identity: The device's identity.
+            live_static_count: The device's current `static_count`.
+
+        Returns:
+            `True` if stale.
+        """
         entry = self.get(identity)
         return entry is None or entry["static_count"] != live_static_count
 
@@ -148,16 +123,21 @@ class PaletteIndexStore:
         palcount: Optional[int],
         ver: Optional[str] = None,
     ) -> None:
-        """Persist a freshly-built slow-path ("setup local index") result.
-        Wholesale replace -- there's no incremental update to a device's
-        built-in block, only full replace, mirroring
-        ``BoundaryIndexStore``'s own "don't over-engineer" convention.
+        """Store a full slow-path index for a device, replacing any entry.
 
-        Deliberately drops any previously-cached ``bb_distance`` for this
-        device: it was computed against the OLD ``builtin_data``/ids, so a
-        fresh setup pass invalidates it. Call ``set_bb_distance()`` again
-        afterward (``Device.build_distance_data()`` does this
-        automatically) if you want it re-cached."""
+        Drops any cached `bb_distance`, since it was computed against the
+        old built-in data; `Device.build_distance_data()` re-caches it.
+
+        Args:
+            identity: The device's identity.
+            static_count: State-defined plus built-in palette count.
+            builtin_data: `{palette_id: raw_gradient_stops}` for ids 6 to
+                `static_count - 1`.
+            first_mutable_page: The first `/json/palx` page holding a
+                custom/usermod palette (past the last page if none).
+            palcount: The device's `info.palcount`.
+            ver: The device's firmware version.
+        """
         self._data[identity.key] = {
             "ip": identity.ip,
             "name": identity.name,
@@ -173,25 +153,19 @@ class PaletteIndexStore:
     def set_bb_distance(
         self, identity: DeviceIdentity, bb_distance: dict[int, list], top_n: int
     ) -> None:
-        """Cache the built-in x built-in distance-neighbor block --
-        separate from ``set_index()`` since computing this is a distinct,
-        heavier, still-opt-in step (``Device.build_distance_data()``), not
-        something every ``setup_palette_index()`` call should be forced to
-        pay for (that would cost every first-ever ``Device.create()`` a
-        full O(n^2) distance computation it might never need). Raises if
-        this identity has no palette index entry yet -- ``set_index()``
-        (i.e. ``setup_palette_index()``) must run first, there's nothing
-        to attach this to.
+        """Cache a device's built-in x built-in blend-neighbor block.
 
-        ``bb_distance`` must already be trimmed to each id's `top_n`
-        nearest neighbors before calling this -- this method does not
-        trim on your behalf, it just persists what it's given plus the
-        ``top_n`` it was trimmed to (see the module docstring's "on-disk
-        shape" note for why storing more than `top_n` per id would be
-        pure waste). ``top_n`` is recorded as ``bb_top_n`` so a later
-        caller can tell whether this cache is still sufficient for a
-        larger request (``Device.build_distance_data()`` does this
-        check and recaches at the new, larger `top_n` when it isn't)."""
+        Args:
+            identity: The device's identity.
+            bb_distance: `{palette_id: [neighbor entries]}`, already
+                trimmed to each id's `top_n` nearest (not trimmed here).
+            top_n: The trim size, recorded as `bb_top_n` so a later,
+                larger request can tell the cache is insufficient.
+
+        Raises:
+            KeyError: If the device has no index entry yet (run
+                `setup_palette_index()` first).
+        """
         key = identity.key
         if key not in self._data:
             raise KeyError(
@@ -205,6 +179,11 @@ class PaletteIndexStore:
         self.save()
 
     def all(self) -> dict[str, dict]:
+        """Return a shallow copy of every raw entry, by identity key.
+
+        Returns:
+            `{identity_key: entry}` with string-keyed ids, as on disk.
+        """
         return {k: dict(v) for k, v in self._data.items()}
 
     def __repr__(self) -> str:

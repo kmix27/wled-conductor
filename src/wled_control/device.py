@@ -1,26 +1,14 @@
-"""A single WLED controller, wrapped with typed state + segment addressing.
+"""A single WLED controller, wrapped with typed state and segment addressing.
 
-Ported from an earlier prototype notebook. Bugs fixed along the way (see README for
-the full list):
+`Device` holds one controller's typed `State`, its effect and palette
+metadata, presets, and the layout bookkeeping `Installation.set_layout()`
+relies on. Setters (`on()`, `set_effect()`, `set_seg_kwargs()`, ...) only
+queue changes on the local model and return the device for chaining;
+`update()` pushes the queued diff in one request.
 
-- ``unreverse()`` set ``rev=True`` (identical to ``reverse()``); now ``False``.
-- ``set_effect`` / ``set_pal`` / ``set_speed`` didn't exist, so
-  ``Installation.sync_eff/sync_pal/sync_speed`` crashed with ``AttributeError``
-  the moment they were called. Added here, plumbed through ``_seg_kwargs`` like
-  every other per-segment setter, and accept an optional ``seg_id``.
-- ``illuminate_index``'s two branches (single segment vs. ``seg_id=None`` for
-  "all segments") encoded color differently (RGB list vs. hex string) for no
-  functional reason. Both now use the same ``.list`` representation.
-- ``_set_indexed_color`` would raise if a segment's ``col`` hadn't been
-  populated yet (``None``); it now defaults to three black slots first.
-- An f-string built ``self.__repr__`` (the bound method object) instead of
-  calling it; fixed to actually call it.
-
-``fetch_custom_palette_data()`` (added 2026-08-13) is new, not a port: the
-prototype never had a way to see custom/usermod palettes at all, since
-``self.palette_names`` only ever reflects WLED's hardcoded built-in palette
-name list. See its docstring for why that distinction matters for presets
-saved before WLED 0.16 renumbered custom palettes.
+Custom and usermod palettes are fetched separately from `/json/palx`
+(`fetch_custom_palette_data()`), because `/json`'s `palettes` list only
+ever names WLED's built-ins.
 """
 
 from __future__ import annotations
@@ -61,45 +49,37 @@ from wled_control._async import _fetch_sequential
 
 
 def _json_response_complete(resp) -> bool:
-    """True iff a fetched ``/json`` response carries all four top-level
-    keys ``Device.__init__`` needs (``state``/``info``/``effects``/
-    ``palettes``).
+    """Return whether a `/json` response carries everything `Device` needs.
 
-    Confirmed via WLED firmware source (``wled00/json.cpp``): ``palettes``
-    is serialized into the same shared JsonDocument as
-    ``state``/``info``/``effects``, added last and with no heap/size
-    check beforehand -- on a memory-constrained chip (ESP8266) that
-    hasn't recovered from recent heap pressure, ArduinoJson can silently
-    drop the tail of the document (in practice, ``palettes``
-    specifically, since it's added last), while the request still
-    completes "successfully" and the body still parses as valid JSON.
-    Confirmed on real hardware 2026-08-27 via diagnostic logging: a
-    single-connection retry came back missing exactly ``palettes``,
-    immediately after an initial *concurrent* fetch (the pre-2026-08-27
-    design) that raised WLED's ERR_NOBUF (503, {"error": 3}) -- see
-    ``wled-journal-2026-08-27-json-response-shape-validation.md``.
+    WLED serializes `palettes` last into a shared buffer with no size
+    check, so a memory-starved controller (ESP8266 after recent heap
+    pressure) can silently drop it while still returning valid JSON.
+    Checking up front turns that into a clear error instead of a
+    `KeyError` deep inside `Device.__init__`.
 
-    Checked directly in ``Device.create()`` (below) right after fetching
-    ``/json`` -- sequentially fetching it FIRST, before this same call
-    makes the device serve anything else (see ``_fetch_sequential()``'s
-    docstring in ``_async.py``), is expected to make this rare in
-    practice, but this check exists so a still-incomplete response fails
-    loudly and clearly with a specific, actionable exception, instead of
-    silently reaching ``Device.__init__`` and crashing three frames away
-    with a confusing ``KeyError`` on ``self._base["palettes"]``."""
+    Args:
+        resp: The parsed `/json` response.
+
+    Returns:
+        `True` if `resp` is a dict with `state`, `info`, `effects` and
+        `palettes` keys.
+    """
+    # Truncation confirmed on real ESP8266 hardware (missing exactly "palettes").
     return isinstance(resp, dict) and {"state", "info", "effects", "palettes"} <= resp.keys()
 
 
 def _normalize_named_entry(entry: tuple) -> tuple[str, Segment, set[str]]:
-    """Accept either a ``(name, Segment)`` pair (the layout-entry
-    convention) or a ``(name, Segment, tags)`` triple (roadmap item 5,
-    tagging) and return the triple form uniformly, defaulting to an empty
-    tag set for the 2-tuple case. ``tags`` may be any iterable of strings;
-    always normalized to a ``set``.
+    """Normalize a layout entry to the `(name, Segment, tags)` form.
 
-    Central so ``stage_layout()`` and ``Installation.print_cfg_with_
-    rebuilt_tags()`` accept either shape identically, without the 2-tuple
-    convention ever having to change for callers who don't use tags.
+    Lets `stage_layout()` and `Installation.print_cfg_with_rebuilt_tags()`
+    accept both shapes identically.
+
+    Args:
+        entry: A `(name, Segment)` pair or a `(name, Segment, tags)`
+            triple, where `tags` is any iterable of strings.
+
+    Returns:
+        The triple form, with `tags` as a set (empty for a pair).
     """
     if len(entry) == 2:
         name, seg = entry
@@ -109,73 +89,102 @@ def _normalize_named_entry(entry: tuple) -> tuple[str, Segment, set[str]]:
 
 
 class Device:
-    """One physical WLED controller (one IP, one ``/json`` state)."""
+    """One physical WLED controller (one IP, one `/json` state).
+
+    Build one with `await Device.create(ip)`. Setters queue changes on the
+    local `state` and return the device, so calls chain; `await update()`
+    pushes everything queued in a single request.
+
+    Methods that take `seg_id` accept a segment selector: `None` (all
+    segments), a segment id or list of ids, `"even"`/`"odd"`, `"grp_<n>"`
+    (segments whose `grp` is `n`), or a named segment or list of names
+    from the active layout.
+    """
 
     def __init__(self, **kwargs):
+        """Initialize from already-fetched responses.
+
+        Prefer `Device.create()`, which fetches everything and finishes
+        palette setup.
+
+        Args:
+            ip (required): The controller's IP address or hostname.
+            _base (required): The parsed `/json` response.
+            _fxdata (required): The parsed `/json/fxdata` response.
+            _presets (required): The parsed `/presets.json` response.
+            device_state_store (optional): Where applied layouts are
+                recorded (see `device_state`). Defaults to `None`, which
+                disables recording.
+        """
         self.ip = kwargs["ip"]
-        # Set by Installation after construction (Device itself doesn't know
-        # its config-level label) -- None for a bare Device never registered
-        # on an Installation. See device_identity below.
+        """The controller's IP address or hostname."""
         self.ctrl_name: Optional[str] = None
+        """The controller's label in its `Installation`, or `None`.
+
+        Set by `Installation` after construction.
+        """
         self._base = kwargs["_base"]
         self.state = State.from_json(self._base["state"])
+        """The controller's local state model; setters queue changes here."""
         self._initial_seg_state = self.state.seg
         self.info = self._base["info"]
+        """The raw `/json` `info` object."""
         self.effects = self._base["effects"]
+        """Effect names, indexed by effect id."""
         self.palette_names = self._base["palettes"]
+        """Built-in palette names (ids 0 to static count - 1) from `/json`."""
         self.state_history = [self.state.todict()]
+        """Previous states, newest first (up to 50), walked by `revert()`."""
         self.post_history = []
+        """Commands pushed by `post_state()`, newest first (up to 100)."""
         self.n_seg = len(self.state.seg)
+        """Number of segments in the local model."""
         self.state_uri = "/json/state"
         self.named_seg_index: dict[str, int] = {}
-        # {segment_name: {tag, ...}} -- roadmap item 5 (tagging). Populated
-        # from an optional 3rd element on layout entries (see
-        # _normalize_named_entry()) by stage_layout(); merged into
-        # Installation.seg_tags by
-        # Installation._rebuild_seg_idx(), which is also where runtime
-        # tags added via Installation.tag() live on top of whatever's
-        # declared here.
+        """`{segment_name: segment_id}` for the active layout."""
         self.named_tags: dict[str, set[str]] = {}
+        """`{segment_name: {tag, ...}}` declared by the active layout.
+
+        Merged into `Installation.seg_tags` along with runtime tags.
+        """
         self.maxseg_override: Optional[int] = None
-        # set by stage_layout() (Installation.set_layout()) when a layout
-        # switch is queued but not yet pushed -- see stage_layout()/
-        # update() below. _pre_layout_snapshot is what update() rolls
-        # back to if the push that would apply the staged layout fails.
+        """Segment-count cap to use when firmware doesn't report `maxseg`."""
+        # Set by stage_layout(); update() prunes/rolls back from these.
         self._pending_prune_from: Optional[int] = None
         self._pending_prune_maxseg: Optional[int] = None
         self._pre_layout_snapshot: Optional[dict] = None
-        # Name of the layout last staged through stage_layout() (set by
-        # Installation.set_layout(); rolled back on a failed push), or
-        # seeded at create() from the device-facts store (roadmap item 14
-        # section B). active_layout_source says which: "set_layout" /
-        # "stored" / None (nothing known -- layout_drift() infers then).
         self.active_layout: Optional[str] = None
+        """Name of the layout last staged or recorded for this controller.
+
+        Includes a staged layout that hasn't been pushed yet (rolled back
+        if the push fails). See `active_layout_source`.
+        """
         self.active_layout_source: Optional[str] = None
-        # What was last *confirmed* pushed by a layout switch: set only
-        # after a successful update() that applied a staged layout, or
-        # seeded from the store at create(). Unlike active_layout it never
-        # describes a staged-but-unsynced layout. See device_state.py.
+        """Where `active_layout` came from.
+
+        `"set_layout"` (staged this session), `"stored"` (seeded from the
+        device-facts store at `create()`), or `None` (unknown;
+        `Installation.layout_drift()` infers it).
+        """
         self.applied_layout: Optional[AppliedLayout] = None
+        """The last layout confirmed pushed, from this session or the store.
+
+        Unlike `active_layout`, never describes a staged-but-unpushed
+        layout.
+        """
         self._device_state_store: Optional[DeviceStateStore] = kwargs.get("device_state_store")
-        # (layout_name, [pushed entries]) for the layout staged by
-        # stage_layout() -- turned into applied_layout by update() once
-        # the push succeeds.
+        # (layout_name, [pushed entries]); becomes applied_layout after a successful push.
         self._staged_layout_record: Optional[tuple[Optional[str], list[dict]]] = None
         self.fxdata = kwargs['_fxdata']
+        """The raw `/json/fxdata` response (effect parameter metadata)."""
         self._effects_metadata = parse_effects(self.effects, kwargs.get("_fxdata") or [])
         self._set_presets_values(kwargs['_presets'])
         self.buses: Optional[list[Bus]] = None
-        # Populated by update_palettes() (called unconditionally at
-        # the end of create(), 2026-08-25 -- see that method's docstring
-        # for why this is no longer opt-in the way the old build_palettes()
-        # was: the PaletteIndexStore fast path makes this cheap enough,
-        # typically one or two extra /json/palx page fetches, to pay on
-        # every connect). Still pre-defined None here so reading
-        # .palettes/.palette_data before create() has finished this step
-        # (or on a Device built by hand, not via create()) is a clear
-        # None, not an AttributeError.
+        """Physical outputs from `/json/cfg`; `None` until `fetch_buses()`."""
         self.palette_data: Optional[dict[int, list]] = None
+        """`{palette_id: raw_gradient_stops}`; `None` until palettes exist."""
         self.palettes: Optional[DevicePalettes] = None
+        """This device's palettes; `None` until built (`create()` does it)."""
 
 
     def __repr__(self) -> str:
@@ -187,48 +196,34 @@ class Device:
 
     @property
     def maxseg(self) -> Optional[int]:
-        """This controller's segment-count cap (``info.leds.maxseg``), if
-        the connected firmware's ``/json`` response exposes it -- ``None``
-        otherwise.
+        """This controller's segment-count cap (`info.leds.maxseg`), or `None`.
 
-        Confirmed real (kno.wled.ge's JSON API docs) but NOT reliably
-        present on every firmware version -- unlike the rest of what this
-        package reads off ``/json``, this field was found missing while
-        investigating ``Installation.apply_layout()``'s segment-count
-        validation, requiring a read of WLED's ``FX.h``
-        (``MAX_NUM_SEGMENTS``: 16 on ESP8266, 32 on ESP32-S2/plain ESP32
-        without PSRAM, 64 on ESP32 with PSRAM) to pin down by hand for
-        hardware where it's absent. ``Installation.set_layout()`` falls
-        back to ``maxseg_override`` when this is ``None`` -- set that
-        explicitly (e.g. via the CFG dict's ``"maxseg"`` key) for a
-        controller whose firmware doesn't populate this field.
+        Not every firmware version reports it. `Installation.set_layout()`
+        falls back to `maxseg_override` when this is `None`; set that (e.g.
+        via the config's `"maxseg"` key) for such controllers. WLED's
+        `MAX_NUM_SEGMENTS` is 16 on ESP8266, 32 on ESP32/ESP32-S2 without
+        PSRAM, and 64 with PSRAM.
         """
         return ((self.info or {}).get("leds") or {}).get("maxseg")
 
     @property
     def _static_count(self) -> int:
-        """``state_defined`` (6) + built-in count -- the number of
-        ``/json/palx`` entries that unconditionally precede every mutable
-        (custom/usermod) entry in pagination, regardless of firmware
-        version (66 built-ins on WLED 0.16+, 65 pre-0.16 -- confirmed
-        different firmware versions ship a different built-in palette
-        count, see the PaletteIndexStore design doc's STATUS section).
-        This is the same ``len(device.palette_names)`` value the design
-        doc calls ``static_count`` throughout -- see
-        ``palette_index.py``'s module docstring and
-        ``setup_palette_index()``/``update_palettes()`` below for
-        how it anchors page-position arithmetic despite the id-space gaps
-        between built-in and custom/usermod ids."""
+        """Number of `/json/palx` entries that precede every mutable palette.
+
+        State-defined (6) plus built-in palettes, i.e.
+        `len(palette_names)`. Differs by firmware (66 built-ins on 0.16+,
+        65 before) and anchors `PaletteIndexStore` page arithmetic.
+        """
         return len(self.palette_names)
 
     @property
     def device_identity(self) -> DeviceIdentity:
-        """This device's DeviceIdentity: mac/ip/device_id read live off
-        info, plus ctrl_name if Installation has registered this device
-        under one. Single canonical construction path -- PaletteIndexStore,
-        SyncedPresetStore, and Installation's ctrl_name<->identity maps all
-        build on this instead of each reconstructing it themselves
-        (previously duplicated here and in Installation._identity_for())."""
+        """This device's `DeviceIdentity`.
+
+        MAC, IP and device id are read live off `info`, plus `ctrl_name` if
+        an `Installation` registered one. The single construction path
+        every store and `Installation` identity map builds on.
+        """
         info = self.info or {}
         return DeviceIdentity(
             mac=info.get("mac"),
@@ -238,13 +233,34 @@ class Device:
         )
 
     def _palette_identity(self) -> DeviceIdentity:
-        """Backward-compatible alias -- setup_palette_index()/
-        update_palettes()/build_distance_data() already call this name;
-        kept so nothing else needs to change. See device_identity."""
+        """Return `device_identity` (alias kept for existing callers)."""
         return self.device_identity
 
     @classmethod
     async def create(cls, ip, **kwargs) -> "Device":
+        """Connect to a controller and build a fully initialized `Device`.
+
+        Fetches `/json`, `/json/fxdata` and `/presets.json` one after
+        another, seeds `applied_layout` from the device-facts store, and
+        builds palettes (`update_palettes()`), which is cheap on repeat
+        connects thanks to the palette index cache.
+
+        Args:
+            ip: The controller's IP address or hostname.
+            device_state_store (optional): A `DeviceStateStore` for applied
+                layouts. Defaults to one at
+                `~/.wled_control/device_state.json`.
+            palette_index_store (optional): A `PaletteIndexStore` for
+                palette caching. Defaults to one at
+                `~/.wled_control/palette_index.json`.
+
+        Returns:
+            The connected device.
+
+        Raises:
+            WLEDInvalidResponseError: If the `/json` response is missing
+                expected keys (see `_json_response_complete()`).
+        """
         async_base, async_fxdata, async_presets = await _fetch_sequential(
             ip, ["/json", "/json/fxdata", "/presets.json"]
         )
@@ -269,29 +285,16 @@ class Device:
             device_state_store=store if store is not None else DeviceStateStore(),
         )
         self._seed_applied_layout()
-        # Palette data is now built unconditionally as part of create(),
-        # not opt-in the way the old build_palettes() was -- confirmed
-        # with the user 2026-08-25. update_palettes() (see its
-        # docstring) is cheap enough on a repeat connect (typically one or
-        # two extra /json/palx page fetches instead of a full walk) that
-        # paying it here, on every connect, is worth it -- this is what
-        # the design doc's "natively build this data on Device.create()"
-        # goal actually meant. Pass palette_index_store=<PaletteIndexStore
-        # instance> as a create() kwarg to use something other than the
-        # default `~/.wled_control/palette_index.json` store (tests do
-        # this to stay off the real filesystem -- see conftest.py).
         await self.update_palettes(store=kwargs.get("palette_index_store"))
         return self
 
     def _seed_applied_layout(self) -> None:
-        """Seed ``applied_layout``/``active_layout`` from the device-facts
-        store (source ``"stored"``) -- what the last successful
-        ``set_layout()`` push recorded for this controller, in any
-        session. Report-only by design: nothing is pushed, and a stored
-        layout that no longer matches the CFG is left for
-        ``Installation.layout_drift()`` to report. An unreadable store
-        (corrupt JSON, a newer schema) warns and seeds nothing rather than
-        failing ``create()`` over a tool-owned cache file."""
+        """Seed `applied_layout`/`active_layout` from the device-facts store.
+
+        Report-only: nothing is pushed, and a stored layout that no longer
+        matches the config is left for `Installation.layout_drift()` to
+        report. An unreadable store warns and seeds nothing.
+        """
         store = self._device_state_store
         if store is None:
             return
@@ -311,9 +314,14 @@ class Device:
             self.active_layout_source = "stored"
 
     def _record_applied_layout(self, layout_name: Optional[str], entries: list[dict]) -> None:
-        """After a successful push that applied a staged layout: remember
-        it as ``applied_layout`` and write it to the device-facts store.
-        The push already happened, so a store failure only warns."""
+        """Record a pushed layout as `applied_layout` and in the store.
+
+        The push already happened, so a store failure only warns.
+
+        Args:
+            layout_name: The layout's name.
+            entries: The pushed entries (`{"id": ..., **fields}`).
+        """
         applied = AppliedLayout.new(layout_name, entries)
         self.applied_layout = applied
         store = self._device_state_store
@@ -332,80 +340,67 @@ class Device:
 
     def _update_state_history(self):
         if self._pre_layout_snapshot is not None:
-            # stage_layout() already replaced self.state.seg with the
-            # not-yet-pushed TARGET geometry, optimistically, before any
-            # network call -- so self.state.todict() at this point would
-            # capture the wrong "before" snapshot (the state we're about
-            # to move TO, not the one we're moving FROM). revert() would
-            # then diff the live post-push state against this same
-            # snapshot and see no difference to undo. Use the segments as
-            # they actually were, captured by stage_layout(), instead.
+            # state.seg already holds the staged target; snapshot the pre-stage segments instead.
             snapshot = self.state.todict()
             snapshot["seg"] = [s.todict() for s in self._pre_layout_snapshot["seg"]]
             self.state_history = self._keep_last_n([snapshot] + self.state_history, 50)
         else:
             self.state_history = self._keep_last_n([self.state.todict()] + self.state_history, 50)
-    
+
     def _update_post_history(self,data:dict[any,any])-> None:
         self.post_history = self._keep_last_n([data] + self.post_history, 100 )
 
     async def post(self, uri, data=None):
+        """Send a raw POST request to the controller.
+
+        Args:
+            uri: The endpoint path, e.g. `"/json/state"`.
+            data: The JSON body.
+
+        Returns:
+            The parsed response.
+        """
         handler = WLED(self.ip)
         resp = await handler.request(uri=uri, method="POST", data=data)
         await handler.close()
         return resp
-    
+
     def _set_presets_values(self, raw_presets) ->None:
-        """parses raw preset valus from api and sets class attributes from the values"""
+        """Parse a raw `/presets.json` response into the preset attributes."""
         self._raw_presets = raw_presets
         self.presets = State.presets_from_json(self._raw_presets)
         self._populated_preset_slots = set(self.presets.keys())
         self._available_preset_slots = set(range(1,251)).difference(self._populated_preset_slots)
 
     async def _update_presets(self) -> None:
-        """Re-fetches raw preset values from the api, parses, and updates the preset class attributes."""
+        """Re-fetch `/presets.json` and refresh the preset attributes."""
         (raw_presets,) = await _fetch_sequential(self.ip, ["/presets.json"])
         self._set_presets_values(raw_presets)
 
 
     async def fetch_custom_palette_data(self, start_page: int = 0) -> dict[int, list]:
-        """Page through ``/json/palx`` (starting at ``start_page``, default
-        0) and return ``{palette_id: raw_gradient_stops}`` for every entry
-        found from that page onward -- despite the name, this is NOT
-        limited to custom/usermod palettes: ``/json/palx`` also serves
-        ``state_defined`` (ids 0-5) and built-in (ids 6 up to
-        ``static_count - 1``) entries on its early pages, which is exactly
-        what ``setup_palette_index()`` relies on to build the cached
-        built-in block in the first place. Called with the default
-        ``start_page=0`` this returns everything, same as before this
-        parameter existed. ``update_palettes()`` (the fast path)
-        is what actually uses a non-zero ``start_page`` -- resuming from a
-        cached ``first_mutable_page`` instead of re-walking pages known to
-        be pure static data.
+        """Page through `/json/palx` and return raw gradient data.
 
-        This is a less stable hack because WLED doesn't support pagination.
-        https://github.com/frenck/python-wled/issues/2097
+        Despite the name, this returns every entry from `start_page` on,
+        including state-defined (0-5) and built-in ids on the early pages.
+        `/json`'s `palettes` list only ever names WLED's built-ins, so
+        custom and usermod palettes exist only here, as raw gradient stops
+        with no name.
 
-        The plain ``/json`` response's top-level ``"palettes"`` array (what
-        populates ``self.palette_names``) is a hardcoded, compile-time list
-        of ``state_defined`` + built-in palette names only -- WLED has
-        never generated it from the device's actual full palette list, at
-        any version, so custom/usermod palettes never show up there. They
-        only exist behind this separate, paginated endpoint, and only as
-        raw gradient color-stop data (the same shape as a
-        ``palette0.json``-style upload) -- custom palettes have no name in
-        the API at all.
+        Args:
+            start_page: The first page to fetch. `update_palettes()` passes
+                a cached page to skip known static data.
 
-        This matters specifically since WLED 0.16 renumbered custom
-        palettes to count down from id 200 (200, 199, 198, ...), with ids
-        201-255 reserved for usermod-generated palettes (e.g. AudioReactive)
-        -- pre-16 firmware instead counts custom palettes down from id 255,
-        with no separate usermod range at all (see models.py's
-        ``_classify_mutable_palette_ids()``). Presets saved before that
-        renumbering reference the *old* ids and silently resolve to
-        whatever built-in palette now sits there. Diff the gradient stops
-        this returns against your original palette upload files to confirm
-        which id is which before re-saving presets.
+        Returns:
+            `{palette_id: raw_gradient_stops}`.
+
+        Warning:
+            WLED 0.16 renumbered custom palettes to count down from 200
+            (pre-16 counts down from 255). Presets saved before the
+            upgrade still reference the old ids and silently resolve to
+            whatever palette sits there now. Compare the gradient stops
+            returned here against your original palette files to confirm
+            which id is which before re-saving presets.
         """
         page = start_page
         max_page = None
@@ -418,15 +413,18 @@ class Device:
         return out
 
     async def _fetch_palx_page(self, page: int) -> dict:
-        """One page of ``GET /json/palx?page=<page>`` via raw ``aiohttp``,
-        bypassing the ``wled`` client -- see ``fetch_custom_palette_data()``'s
-        docstring for why. Split out from the paging loop above so the one
-        actual network call is a single, easily-substituted seam: tests
-        monkeypatch this method directly (see ``tests/conftest.py``'s
-        ``fake_wled`` fixture) instead of needing a real controller or a
-        full aiohttp mock, the same way the rest of this class's I/O gets
-        faked out by monkeypatching the ``WLED`` name.
+        """Fetch one page of `GET /json/palx?page=<page>`.
+
+        Uses raw `aiohttp`, bypassing the `wled` client. Kept as the single
+        network seam for palette paging, so tests can monkeypatch it.
+
+        Args:
+            page: The page number.
+
+        Returns:
+            The parsed page: `{"m": max_page, "p": {id: stops, ...}}`.
         """
+        # python-wled has no /json/palx paging support: frenck/python-wled#2097.
         url = URL.build(scheme="http", host=self.ip, port=80, path="/json/palx", query={"page": page})
         async with aiohttp.ClientSession() as session:
             async with session.request(
@@ -435,33 +433,24 @@ class Device:
                 return await response.json(content_type=None)
 
     async def setup_palette_index(self, store: Optional[PaletteIndexStore] = None) -> "DevicePalettes":
-        """Slow path -- "setup local index" (see the Claude Project "LED
-        installations" doc claude/wled-journal-2026-08-25-palette-index-
-        store-plan.md for the full design). Full ``/json/palx`` walk from
-        page 0 -- the same cost the old ``build_palettes()`` always paid,
-        every time -- but also records where the mutable (custom/usermod)
-        block starts and persists the static (``state_defined`` +
-        built-in) block to a local ``PaletteIndexStore``, so a later
-        ``update_palettes()`` call can skip re-fetching and
-        re-parsing all of it.
+        """Build palettes with a full `/json/palx` walk and cache the result.
 
-        Always pays the full walk. Call this directly (instead of
-        ``update_palettes()``) to force a full refresh when you
-        know the cache can't be trusted for a reason
-        ``update_palettes()`` can't detect on its own -- an
-        in-place edit to an existing custom palette's colors (same count,
-        so ``info.palcount`` doesn't change), or a custom palette replaced
-        in a way that happens to keep the count identical. Both are
-        documented, accepted blind spots of the fast path -- see the
-        design doc's "known blind spot" notes -- not bugs.
+        The slow path. Records where the mutable (custom/usermod) block
+        starts and persists the static built-in block to a
+        `PaletteIndexStore`, so later `update_palettes()` calls can skip
+        it. Also builds distance-neighbor data (`top_n=10`), so every
+        palette has `.neighbors` from the first connect.
 
-        Also establishes distance-neighbor data (``build_distance_data(
-        top_n=10)``) before returning -- every device gets populated
-        ``.neighbors`` starting from its very first ``create()``, not only
-        from a second connect onward. See ``build_distance_data()``'s
-        docstring for what gets cached (the built-in x built-in block
-        only) vs. what's a one-time result on this call's own
-        ``DevicePalettes`` instance (mutable-palette neighbor data).
+        Call this directly to force a full refresh when the cache can't be
+        trusted for a reason `update_palettes()` can't detect: a custom
+        palette edited in place, or replaced without changing the count.
+
+        Args:
+            store: The palette index store. Defaults to one at
+                `~/.wled_control/palette_index.json`.
+
+        Returns:
+            The rebuilt palettes (also set on `self.palettes`).
         """
         store = store or PaletteIndexStore()
         identity = self._palette_identity()
@@ -481,22 +470,10 @@ class Device:
                     first_mutable_page = page
             page += 1
         if first_mutable_page is None:
-            # No mutable (custom/usermod) palettes exist at all -- every
-            # page fetched was pure static data. Point past the last page
-            # fetched, so a later update_palettes() call's page
-            # walk starts past the end and (correctly) finds nothing new
-            # until a custom palette actually gets added.
+            # No mutable palettes yet: point past the last page so the fast path finds nothing new.
             first_mutable_page = (max_page or 0) + 1
 
         self.palette_data = out
-        # `info=self.info` makes classification version-aware (see
-        # DevicePalettes.__init__/_classify_mutable_palette_ids in
-        # models.py) -- self.info is already fetched as part of Device
-        # creation, so this is zero extra network cost. Pre-16 firmware
-        # counts custom palettes down from 255, not 200, and has no
-        # separate usermod id range at all; confirmed against real
-        # hardware, see
-        # wled-journal-2026-08-25-baseline-compat-fixes-designed.md.
         self.palettes = DevicePalettes(self.palette_names, self.palette_data, info=self.info)
 
         builtin_data = {pid: raw for pid, raw in out.items() if 6 <= pid < static_count}
@@ -508,64 +485,35 @@ class Device:
             palcount=(self.info or {}).get("palcount"),
             ver=(self.info or {}).get("ver"),
         )
-        # 2026-08-25 (later still, per explicit user request): also
-        # establish distance-neighbor data here, not just the id/gradient
-        # index -- setup_palette_index() is already the "pay the full
-        # cost once" path, so folding build_distance_data()'s built-in x
-        # built-in (BB) computation in here means every device gets
-        # populated .neighbors from its very first create() onward, not
-        # only starting with a device's second connect. top_n=10 matches
-        # build_distance_data()'s own default. This also computes and
-        # populates neighbors for whatever mutable (custom/usermod)
-        # palettes exist AT SETUP TIME (this call's DevicePalettes
-        # instance sees everything -- it's the full slow-path walk), via
-        # the same call -- see build_distance_data()'s docstring; only the
-        # BB portion gets cached, the MM/BM portion is this instance's own
-        # one-time result, not persisted (those can change, unlike BB).
+        # Only the built-in x built-in block is cached; mutable neighbors are this call's own result.
         await self.build_distance_data(store=store, top_n=10)
         return self.palettes
 
     async def update_palettes(self, store: Optional[PaletteIndexStore] = None) -> "DevicePalettes":
-        """Fast path -- "index mutable palettes". Reads the free
-        ``static_count``/``palcount`` signals and, if the cached built-in
-        block is still trustworthy (``PaletteIndexStore.is_stale()`` --
-        i.e. this device has been indexed before and its static block
-        hasn't shifted), fetches only the ``/json/palx`` pages needed to
-        cover the mutable (custom/usermod) range -- typically one or two
-        page fetches instead of a full walk from page 0 -- and merges them
-        with the cached built-in data. Falls back to the full
-        ``setup_palette_index()`` automatically the first time this device
-        is seen, or whenever the static block itself has shifted (a
-        firmware upgrade).
+        """Build palettes, reusing the cached built-in block when possible.
 
-        This is what ``Device.create()`` calls unconditionally -- see its
-        docstring for why that's no longer opt-in the way the old
-        ``build_palettes()`` was.
+        The fast path, and what `create()` calls. If the cached static
+        block is still valid (`PaletteIndexStore.is_stale()` is false),
+        fetches only the pages covering custom/usermod palettes (usually
+        one or two) and merges them with the cached built-ins. Otherwise
+        (first connect, or a firmware upgrade shifted the static block)
+        falls back to `setup_palette_index()`.
 
-        Also ends every call with ``await self.build_distance_data(
-        top_n=10)`` (2026-08-26, per explicit user request -- see the
-        Claude Project "LED installations" doc claude/wled-journal-2026-
-        08-25-palette-index-store-followup-fixes.md's follow-up), so the
-        returned ``DevicePalettes`` always comes back with EVERY palette's
-        ``.neighbors`` already populated -- built-in AND custom/usermod --
-        not just id/gradient data. The built-in x built-in (BB) block is
-        reused from the ``PaletteIndexStore`` cache (no LAB math, just
-        ``build_distance_data()``'s own ``cached_bb`` skip), but every
-        pair touching a mutable palette is genuinely recomputed fresh on
-        every single call -- a custom palette's neighbor list can't be
-        cached the way the built-in block can, since the mutable set
-        itself is exactly what might have changed since the last connect
-        (a palette added, edited, or removed). This means "fast path"
-        no longer means "skips distance computation" -- it means "skips
-        the things that provably never need recomputing" (the network
-        re-walk of already-known static data, and the built-in x built-in
-        distance math). The network fetch savings are real and large (one
-        or two page fetches instead of a full walk); spending an extra
-        second or two on the still-cheap-by-comparison MM/BM distance math
-        on every call buys back a `Device` object that's always
-        immediately complete and usable, with no second call a caller has
-        to remember to make to get something that visibly already exists
-        for every built-in palette.
+        Always ends by rebuilding distance-neighbor data (`top_n=10`), so
+        every palette comes back with `.neighbors` populated. Built-in
+        pairs come from the cache; every pair touching a mutable palette
+        is recomputed, since those may have changed.
+
+        Args:
+            store: The palette index store. Defaults to one at
+                `~/.wled_control/palette_index.json`.
+
+        Returns:
+            The rebuilt palettes (also set on `self.palettes`).
+
+        Note:
+            On the fast path `palettes.state_defined` may be empty, since
+            ids 0-5 are never re-fetched. Their content is never used.
         """
         store = store or PaletteIndexStore()
         identity = self._palette_identity()
@@ -576,22 +524,10 @@ class Device:
 
         entry = store.get(identity)
         out: dict[int, list] = dict(entry["builtin_data"])
-        # Note: state_defined ids (0-5) are never included here, unlike a
-        # slow-path walk (which starts at page 0 and sees them for real).
-        # Their content is never used regardless (see StateDefinedPalette
-        # in models.py -- "nothing here ever needs to fetch, cache, or
-        # care about what these 6 entries actually contain"), so
-        # self.palettes.state_defined may end up empty on the fast path
-        # where a slow-path build would have (irrelevant) entries for it.
-        # Deliberately not worth reproducing -- see the design doc.
         fetched = await self.fetch_custom_palette_data(start_page=entry["first_mutable_page"])
         for pid, raw in fetched.items():
             if pid < static_count:
-                # The page we resumed from can legitimately still contain
-                # a few static entries right before the first mutable one
-                # (first_mutable_page is a whole-page granularity anchor,
-                # not an exact offset) -- already have these from the
-                # cached builtin_data, discard the re-fetched copy.
+                # The resume page can still hold a few static entries; the cache has them.
                 continue
             out[pid] = raw
 
@@ -601,52 +537,40 @@ class Device:
         return self.palettes
 
     async def build_palettes(self) -> "DevicePalettes":
-        """Backward-compatible alias for ``update_palettes()`` --
-        kept so existing callers (notebooks, etc.) keep working unchanged
-        after the 2026-08-25 PaletteIndexStore rework. Prefer calling
-        ``update_palettes()``/``setup_palette_index()`` directly by
-        name going forward; this now always goes through the smart
-        fast/slow dispatcher instead of unconditionally paying the full
-        walk the old implementation did. ``self.palettes``/
-        ``self.palette_data`` are ``None`` until this (or ``create()``,
-        which now calls ``update_palettes()`` itself) has run at
-        least once.
+        """Build palettes; alias for `update_palettes()`.
+
+        Kept for existing callers. Prefer `update_palettes()` or
+        `setup_palette_index()`.
+
+        Returns:
+            The rebuilt palettes (also set on `self.palettes`).
         """
         return await self.update_palettes()
 
     async def build_distance_data(
         self, store: Optional[PaletteIndexStore] = None, top_n: int = 10
     ) -> None:
-        """Smart entry point for ``DevicePalettes.build_distance_data()``
-        -- reuses a cached built-in x built-in (BB) distance-neighbor
-        block from the ``PaletteIndexStore`` when one exists for this
-        device (skipping the built-in x built-in pairs, which never
-        change, and only computing pairs that touch a mutable
-        custom/usermod palette), computing and caching it fresh the first
-        time this is called for a device. ``self.palettes`` must already
-        be built (via ``create()``/``update_palettes()``/
-        ``setup_palette_index()``/``build_palettes()``) before calling
-        this. Like ``DevicePalettes.build_distance_data()``, results are
-        stored, not returned -- read ``self.palettes.distance_data`` (or
-        ``self.palettes.nearest()``/each palette's ``.neighbors``).
+        """Build palette blend-neighbor data, reusing cached built-in pairs.
 
-        This is the BB/MM/BM split from the design doc: BB (built-in x
-        built-in) is cached and reused, MM (mutable x mutable) and BM
-        (built-in x mutable) are always recomputed live, since both
-        involve palettes that can change between calls.
+        Wraps `DevicePalettes.build_distance_data()`. Built-in x built-in
+        pairs never change, so they're cached in the `PaletteIndexStore`;
+        pairs involving a mutable (custom/usermod) palette are always
+        recomputed. Results are stored, not returned: read
+        `palettes.distance_data`, `palettes.nearest()` or each palette's
+        `.neighbors`.
 
-        Only each built-in id's `top_n` nearest OTHER built-in neighbors
-        are ever cached -- not the full built-in x built-in matrix. A
-        built-in ranked outside its own top `top_n` among built-ins can
-        never rank inside the *global* top `top_n` once mutable palettes
-        are merged in (every built-in that beats it is already among the
-        cached entries), so caching more than `top_n` per id would be
-        pure storage waste with no correctness benefit. If a later call
-        asks for a larger `top_n` than what's currently cached, the
-        existing cache is no longer sufficient to guarantee correctness
-        (it might be missing a built-in that would now qualify) -- that's
-        detected via the cached `bb_top_n` and triggers a full recompute,
-        which then re-caches at the new, larger `top_n`.
+        Only each built-in's `top_n` nearest built-in neighbors are cached:
+        one ranked lower can never reach the global top `top_n`. A later
+        call with a larger `top_n` than the cache was built at recomputes
+        and re-caches.
+
+        Args:
+            store: The palette index store. Defaults to one at
+                `~/.wled_control/palette_index.json`.
+            top_n: How many nearest neighbors to keep per palette.
+
+        Raises:
+            RuntimeError: If palettes haven't been built yet.
         """
         if self.palettes is None:
             raise RuntimeError(
@@ -659,22 +583,14 @@ class Device:
         entry = store.get(identity)
         raw_cached_bb = entry.get("bb_distance") if entry else None
         cached_top_n = entry.get("bb_top_n") if entry else None
-        # The cache is only usable if it was built at >= the top_n being
-        # asked for now -- a cache built at a smaller top_n might be
-        # missing a built-in that would newly qualify at this larger
-        # top_n (see the docstring above).
+        # A cache built at a smaller top_n may be missing a built-in that now qualifies.
         cache_usable = raw_cached_bb is not None and cached_top_n is not None and cached_top_n >= top_n
         cached_bb = raw_cached_bb if cache_usable else None
 
         self.palettes.build_distance_data(top_n=top_n, cached_bb=cached_bb)
 
         if not cache_usable and entry is not None:
-            # Either no bb_distance was cached yet, or the cached one was
-            # built at a smaller top_n than this call needs -- extract the
-            # built-in x built-in block from what was just (fully)
-            # computed, trim each id down to its top_n nearest OTHER
-            # built-ins, and cache that (never the full matrix -- see the
-            # docstring above).
+            # (Re)cache each built-in's top_n nearest built-ins, never the full matrix.
             bb_ids = {pid for pid, pal in self.palettes._pal.items() if pal.ptype == "builtin"}
             bb_distance = {
                 pid: sorted(entries, key=lambda e: e["d"])[:top_n]
@@ -684,11 +600,27 @@ class Device:
             store.set_bb_distance(identity, bb_distance, top_n=top_n)
 
     async def post_state(self, data=None):
+        """Push a raw state command and replace `state` with the response.
+
+        Records the command in `post_history`. Doesn't touch
+        `state_history`; use `update()` for normal pushes.
+
+        Args:
+            data: The `/json/state` command body.
+        """
         new_state = await self.post(uri=self.state_uri, data=data)
         self.state = State.from_json(new_state)
         self._update_post_history(data=data)
 
     async def status_update(self):
+        """Re-fetch `/json` and replace `state`, `info`, effects and palettes.
+
+        Discards any staged-but-unpushed changes, including a staged
+        `set_layout()`. Use `fetch_live()` for a read-only look.
+
+        Returns:
+            The refreshed state, as `state.todict()`.
+        """
         handler = WLED(self.ip)
         self._base = await handler.request(uri="/json", method="GET")
         self.info = self._base["info"]
@@ -699,14 +631,19 @@ class Device:
         return self.state.todict()
 
     async def fetch_live(self) -> dict:
-        """``GET /json`` without applying anything: returns the raw
-        response (``state``/``info``/``effects``/``palettes``) and leaves
-        ``self.state``/``self.info`` untouched. ``status_update()`` replaces
-        ``self.state`` wholesale, which would silently discard a staged
-        ``set_layout()`` that hasn't been synced yet -- read-only tools
-        (``changes_since()``, ``Installation.layout_drift()``) use this
-        instead. Raises ``WLEDInvalidResponseError`` on a truncated
-        response, same check as ``create()``."""
+        """Fetch `GET /json` without applying anything to the local model.
+
+        Unlike `status_update()`, leaves `state` and `info` untouched, so a
+        staged `set_layout()` survives. Used by read-only tools such as
+        `changes_since()` and `Installation.layout_drift()`.
+
+        Returns:
+            The raw response (`state`/`info`/`effects`/`palettes`).
+
+        Raises:
+            WLEDInvalidResponseError: If the response is truncated (see
+                `_json_response_complete()`).
+        """
         handler = WLED(self.ip)
         try:
             base = await handler.request(uri="/json", method="GET")
@@ -721,14 +658,21 @@ class Device:
         return base
 
     def diff_context(self, base: Optional[dict] = None) -> DiffContext:
-        """A ``segment_diff.DiffContext`` for this device. Pass a fresh
-        ``fetch_live()`` response as ``base`` whenever segments from that
-        same response are being compared: per-segment light capabilities
-        on pre-16 firmware come from ``info.leds.seglc``, which is
-        positional over that response's segments. Without ``base``, the
-        cached ``info`` is used and ``lc`` comes only from segments that
-        report it themselves (16+) -- unknown otherwise, which disables
-        capability gating rather than guessing."""
+        """Build a `segment_diff.DiffContext` for this device.
+
+        Pass the same `fetch_live()` response the compared segments came
+        from: on pre-16 firmware, per-segment light capabilities come from
+        `info.leds.seglc`, which is positional over that response's
+        segments. Without `base`, the cached `info` is used and `lc` is
+        known only for segments that report it themselves (16+); unknown
+        capability disables gating rather than guessing.
+
+        Args:
+            base: A raw `/json` response, or `None` to use cached data.
+
+        Returns:
+            The diff context.
+        """
         if base is None:
             info = dict(self.info or {})
             # cached seglc may describe a different segment array than
@@ -752,21 +696,28 @@ class Device:
         )
 
     async def changes_since(self, snapshot=None) -> StateDiff:
-        """What changed on the device since ``snapshot`` -- read-only, a
-        ``LIVE`` state diff (``segment_diff.diff_states()``) of a fresh
-        ``fetch_live()`` against the reference. ``snapshot`` may be a
-        ``snapshot()``/``state_history`` dict or a ``State``; ``None``
-        means this device's local model (``self.state``, i.e. whatever
-        wled_control last pushed or fetched), so the answer is "what
-        changed outside wled_control since then" -- e.g. edits in the WLED
-        app. Effect parameters, colour slots and the palette are only
-        reported when the running effect uses them (``/json/fxdata``), and
-        colours/palette/cct only where the segment's light capabilities
-        make them visible; see ``segment_diff`` for the rules.
+        """Report what changed on the device since a reference state.
 
-        With a ``set_layout()`` staged but not synced, ``self.state``
-        holds the staged geometry, not what's live -- pass an explicit
-        ``snapshot`` in that case."""
+        Read-only: a `LIVE` diff (`segment_diff.diff_states()`) of a fresh
+        `fetch_live()` against the reference. With no `snapshot`, the
+        reference is the local model, so the answer is "what changed
+        outside wled_control", e.g. edits in the WLED app. Effect
+        parameters, color slots and the palette are only reported when the
+        running effect uses them, and colors/palette/`cct` only where the
+        segment's light capabilities make them visible.
+
+        Args:
+            snapshot: A `snapshot()` or `state_history` dict, a `State`,
+                or `None` for the local model.
+
+        Returns:
+            The state diff (reference side labeled `"before"`, live side
+            `"live"`).
+
+        Raises:
+            RuntimeError: If `snapshot` is `None` while a `set_layout()` is
+                staged but not synced (the local model isn't live state).
+        """
         if snapshot is None:
             if self._pending_prune_from is not None:
                 raise RuntimeError(
@@ -788,23 +739,16 @@ class Device:
         )
 
     async def fetch_buses(self) -> list[Bus]:
-        """Fetch this controller's physical bus/output configuration from
-        ``GET /json/cfg`` and cache it on ``self.buses``.
+        """Fetch the physical output configuration from `GET /json/cfg`.
 
-        Confirmed (2026-08-15, by reading WLED firmware source directly --
-        ``wled00/json.cpp`` + ``wled00/cfg.cpp``) that ``/json/cfg`` serves
-        the output of the exact same ``serializeConfig()`` function WLED
-        uses to write ``cfg.json`` to its own filesystem, so
-        ``hw.led.ins[]`` here is authoritative: one entry per physical
-        output, each pairing a GPIO pin with the global ``[start, start +
-        len)`` pixel range it drives -- the real GPIO -> global-pixel-space
-        mapping the WLED UI itself reads and displays, not something
-        inferred from segments. See ``Bus`` in models.py.
+        Each `hw.led.ins[]` entry pairs GPIO pin(s) with the global pixel
+        range they drive (see `Bus`). Fetched lazily rather than in
+        `create()`, since most tools never need it;
+        `Installation.mark_boundary()`/`get_boundaries()` call it
+        automatically.
 
-        Fetched lazily rather than in ``create()`` -- most tools never need
-        bus resolution, so this avoids an extra HTTP round-trip on every
-        connect. ``Installation.mark_boundary()``/``get_boundaries()`` call
-        this automatically the first time they need it.
+        Returns:
+            The buses (also cached on `self.buses`).
         """
         handler = WLED(self.ip)
         try:
@@ -816,14 +760,19 @@ class Device:
         return self.buses
 
     def bus_for_index(self, global_index: int) -> Bus:
-        """The physical bus/output that drives a given GLOBAL pixel index
-        (the same space ``Segment.start``/``stop`` uses -- not a
-        segment-local ``illuminate_index`` index; add the owning segment's
-        ``start`` first if that's what you have).
+        """Return the physical bus that drives a global pixel index.
 
-        Raises if ``fetch_buses()`` hasn't been called yet (buses aren't
-        auto-fetched at ``create()`` time -- see ``fetch_buses()``), or if
-        no configured bus covers this index.
+        Args:
+            global_index: A device-wide pixel index (the space
+                `Segment.start`/`stop` use). For a segment-local index,
+                add the segment's `start` first.
+
+        Returns:
+            The covering bus.
+
+        Raises:
+            RuntimeError: If `fetch_buses()` hasn't been called yet.
+            ValueError: If no configured bus covers the index.
         """
         if self.buses is None:
             raise RuntimeError(
@@ -839,9 +788,18 @@ class Device:
     def _target_seg(self, arg):
         """Resolve a segment selector into a list of segment ids.
 
-        Accepts: ``None`` (all segments), an int or list of ints (already
-        ids), ``"even"``/``"odd"``, ``"grp_<n>"`` (match ``Segment.grp``), a
-        single named-segment string, or a list of named-segment strings.
+        Args:
+            arg: `None` (all segments), an int or list of ints (ids),
+                `"even"`/`"odd"`, `"grp_<n>"` (match `Segment.grp`), a
+                named segment, or a list of named segments.
+
+        Returns:
+            The matching segment ids.
+
+        Raises:
+            ValueError: If `arg` has an unsupported type, or names are
+                used before any layout is set.
+            KeyError: If a name isn't a named segment.
         """
         if arg is None:
             return list(range(self.n_seg))
@@ -875,42 +833,56 @@ class Device:
         return [self.named_seg_index[k] for k in arg]
 
     def _seg_kwargs(self, seg_id=None, **kwargs):
+        """Queue `Segment` field updates on the selected segments.
+
+        Args:
+            seg_id: Segment selector (see `Device`).
+            **kwargs: `Segment` fields to set; see `set_seg_kwargs()`.
+
+        Returns:
+            This device, for chaining.
+        """
         self.state.seg_id_update(self._target_seg(seg_id), dict(**kwargs))
         return self
 
     def _state_kwargs(self, **kwargs):
+        """Queue top-level `State` field updates.
+
+        Args:
+            **kwargs: `State` fields to set; see `set_state_kwargs()`.
+
+        Returns:
+            This device, for chaining.
+        """
         self.state.update(dict(**kwargs))
         return self
 
     _INHERITABLE_APPEARANCE_FIELDS = ("fx", "pal", "col", "sx", "ix", "c1", "c2", "c3")
 
-    # Structural fields a layout owns (roadmap item 14 Phase 0 decision:
-    # layout entries are structure only -- see wled-config-field-audit.md).
-    # stage_layout() sends every one of these for every staged segment:
-    # the layout entry's own value if it sets one, else WLED's firmware
-    # default. Omitting a field means "keep whatever was there" on the
-    # device -- deserializeSegment() only touches fields present in the
-    # command, and setGeometry() deliberately preserves grp/spc/of across a
-    # start/stop change -- so a reused segment id would otherwise carry
-    # over whatever a previous preset or look left on it. The values are
-    # WLED's Segment constructor defaults, defined once in segment_diff
-    # (STRUCTURAL_DEFAULTS) so the LAYOUT diff normalizes an entry exactly
-    # the way this sends it. "bm" is only parsed on 16.0+; older firmware
-    # silently ignores the key, so sending it is harmless.
+    # Layouts are structure only: stage_layout() sends every one of these for
+    # every staged segment (entry value, else WLED's firmware default), so a
+    # reused segment id can't carry over structure from a previous preset.
+    # "bm" is only parsed on 16.0+; older firmware ignores the key.
     _LAYOUT_STRUCTURAL_DEFAULTS = STRUCTURAL_DEFAULTS
-    # 2D-only structural fields: sent when a layout entry sets them, never
-    # defaulted (WLED only reports them on a matrix, and nothing here has
-    # been verified against 2D hardware).
+    # 2D-only structural fields: sent only when an entry sets them (not verified on 2D hardware).
     _LAYOUT_STRUCTURAL_2D = STRUCTURAL_2D
 
     @classmethod
     def _ignored_layout_fields(cls, name: str, seg: Segment) -> list[str]:
-        """Fields set on a layout entry's ``Segment`` that
-        ``stage_layout()`` will NOT send -- anything outside geometry
-        (``id``/``start``/``stop``), the structural fields above, and the
-        segment's name. A ``Segment.n`` that differs from the entry's CFG
-        name is reported too, since the CFG name always wins. Used to warn
-        instead of dropping these silently."""
+        """List fields on a layout entry that `stage_layout()` won't send.
+
+        Anything outside geometry, the structural fields and the name,
+        plus a `Segment.n` that differs from the entry's config name (the
+        config name always wins), so `stage_layout()` can warn instead of
+        dropping them silently.
+
+        Args:
+            name: The entry's config name.
+            seg: The entry's segment.
+
+        Returns:
+            Field names (and a note for a mismatched `n`).
+        """
         applied = (
             {"id", "start", "stop", "n"}
             | set(cls._LAYOUT_STRUCTURAL_DEFAULTS)
@@ -925,23 +897,19 @@ class Device:
     def _appearance_source_for(
         seg: Segment, old_segs: list[Segment]
     ) -> Optional[Segment]:
-        """Pick which pre-stage (old, still-live) segment a brand-new
-        segment id should inherit its appearance from, for
-        ``stage_layout(inherit_appearance=True)``.
+        """Pick the old segment a brand-new segment id inherits its look from.
 
-        Prefers whichever old segment's live range actually contains the
-        new segment's start pixel -- if several old segments overlap
-        there (an old layout with overlay layers), the lowest-id one
-        wins, matching WLED's own bottom-to-top compositing order, so a
-        newly split fragment inherits the base/primary layer's look, not
-        an overlay's. Falls back to whichever old segment overlaps the
-        new segment's range the most, for the edge case where no old
-        segment's start/stop actually contains the new start pixel
-        (e.g. the new fragment starts exactly on an old boundary edge).
-        Returns ``None`` if nothing overlaps at all -- e.g. the new
-        layout covers pixels no prior segment ever did -- in which case
-        the new id is left on WLED's own default, same as before this
-        existed.
+        Prefers the old segment whose range contains the new segment's
+        start pixel; with overlapping old segments (overlay layers), the
+        lowest id wins, matching WLED's bottom-to-top compositing. Falls
+        back to the old segment with the largest overlap.
+
+        Args:
+            seg: The new segment.
+            old_segs: The pre-stage segments.
+
+        Returns:
+            The source segment, or `None` if nothing overlaps.
         """
         if seg.start is None:
             return None
@@ -970,100 +938,52 @@ class Device:
         inherit_appearance: bool = True,
         layout_name: Optional[str] = None,
     ) -> None:
-        """Locally stage ``entries`` (one layout's resolved ``(name,
-        Segment)`` list, in id order -- or ``(name, Segment, tags)`` if the
-        layout declares tags, see ``_normalize_named_entry()``) as this
-        device's pending segment geometry -- no network I/O. Called by
-        ``Installation.set_layout()``.
+        """Stage a layout as this device's pending segment geometry.
 
-        Replaces ``self.state.seg``/``self.state._seg_map`` with fresh
-        ``Segment`` objects for the target layout's ids, each freshly
-        marked dirty (via ``Segment.update()``) so ``tocommand()``
-        includes its full structure the next time ``update()`` runs --
-        ``start``/``stop``, ``n`` (always the CFG name, for parity with
-        the WLED UI), and every field in ``_LAYOUT_STRUCTURAL_DEFAULTS``
-        (``rev``/``mi``/``grp``/``spc``/``of``/``bm``): the layout entry's
-        own value if set, else WLED's firmware default, so nothing a
-        previous preset or look left on a reused id leaks into the new
-        layout. 2D structural fields (``_LAYOUT_STRUCTURAL_2D``) are sent
-        only when the entry sets them. All of this is sent regardless of
-        whether the values happen to already match what's live, since
-        nothing here reads live state. Updates ``named_seg_index``/``n_seg``
-        immediately, so a ``seg(seg_kwd=...)`` call chained right after
-        (before ``update()``/``sync()`` ever runs) resolves against the
-        NEW layout right away.
+        No network I/O; called by `Installation.set_layout()`. Replaces the
+        local segments with the layout's, each marked dirty so the next
+        `update()` sends its full structure: `start`/`stop`, `n` (always
+        the config name) and every structural field (`rev`/`mi`/`grp`/
+        `spc`/`of`/`bm`, the entry's value or WLED's default), so nothing
+        from a previous preset leaks onto a reused id. 2D structural
+        fields are sent only when the entry sets them. `named_seg_index`
+        and `n_seg` update immediately, so a `seg(seg_kwd=...)` chained
+        right after resolves against the new layout.
 
-        For segment ids that already existed on this device before this
-        call (present in the pre-stage live ``state.seg``), the diff
-        stays structure-only: appearance fields
-        (fx/pal/col/...) are never sent for those ids, so WLED simply
-        keeps whatever effect was already running on that id over its
-        new range -- this is why shrinking a layout (segment count
-        decreasing) always "just worked": the surviving id's effect
-        expands to fill its new, larger range.
+        Segment ids that already existed keep whatever effect was running
+        (appearance is never sent for them), so a shrinking layout's
+        surviving ids simply stretch their effect. Brand-new ids have no
+        live look to keep; with `inherit_appearance`, each is seeded with
+        the `fx`/`pal`/`col`/`sx`/`ix`/`c1`-`c3` of the old segment under
+        its start pixel. Appearance calls chained after `set_layout()`
+        overwrite these seeds before the push.
 
-        For segment ids that are BRAND NEW (the id count is increasing --
-        e.g. one bus's whole-string segment fragmenting into several
-        boundary regions), there is no live baseline for WLED to keep,
-        so it would otherwise fall back to its own built-in default
-        (solid, WLED's default orange) -- confusing after a "naked"
-        ``set_layout()`` call with no appearance chained after it. When
-        ``inherit_appearance=True`` (the default), each new id's
-        fx/pal/col/sx/ix/c1/c2/c3 are proactively seeded from whichever
-        pre-stage segment's live range contains (or most overlaps) that
-        new id's start pixel (see ``_appearance_source_for()``) -- so a
-        naked ``set_layout()`` call preserves whatever was visually
-        running across the region being fragmented, on every new
-        fragment, instead of resetting it. This only ever *seeds* the
-        outgoing diff for ids that didn't exist before; any appearance
-        call chained after ``set_layout()`` (``.seg()``/``.state()``/...)
-        mutates the same staged ``Segment`` objects afterward and simply
-        overwrites these seeded values before the eventual push, so
-        chained commands still take precedence exactly as before. Pass
-        ``inherit_appearance=False`` to opt out and get the old
-        behavior (new ids left on WLED's own default) for a specific
-        call.
+        `update()` then deletes every id from `len(entries)` up to
+        `maxseg`, giving the layout full ownership of the segment array
+        without a live fetch, and rolls everything back if the push fails.
 
-        Remembers ``len(entries)``/``maxseg`` (not the current live
-        segment count -- unknown here, and unneeded) so ``update()`` can
-        append an explicit delete for every id from ``len(entries)`` up
-        to ``maxseg``, guaranteeing full ownership of the segment array
-        without a live fetch -- see ``Installation.set_layout()``'s
-        docstring for why deleting ids that may not actually exist is
-        safe.
+        Args:
+            entries: The layout's resolved `(name, Segment)` or
+                `(name, Segment, tags)` entries, in id order.
+            maxseg: The controller's segment cap; ids up to it are pruned.
+            inherit_appearance: Whether brand-new ids inherit the look of
+                the old segment they cover. `False` leaves them on WLED's
+                default (solid orange).
+            layout_name: Recorded as `active_layout`
+                (`active_layout_source="set_layout"`) and, once pushed, as
+                `applied_layout`.
 
-        Captures a snapshot of the current segments/``named_seg_index``/
-        ``n_seg`` first, so ``update()`` can roll everything back to
-        exactly this if the push that finally applies this layout fails
-        partway. A second ``stage_layout()`` call before the first is
-        ever pushed re-snapshots from the (still-pending, unsent) first
-        call's staged state, not the original live one -- rollback after
-        a failed push only ever undoes the most recent ``stage_layout()``
-        call, not every one since the last successful ``sync()``. (Which
-        also means a second, still-unpushed ``stage_layout()`` call's
-        "new id" appearance inheritance sources from that first call's
-        staged-but-unsent segments, not the original live ones -- correct,
-        since that's the actual pre-stage state a rollback would restore.)
+        Warns:
+            RuntimeWarning: If entries carry fields a layout doesn't
+                apply (appearance, `on`, segment `bri`, ...) or a
+                `Segment.n` that differs from the config name.
 
-        Any segment-appearance field already queued (via
-        ``set_seg_kwargs``) against the OLD ids and not yet pushed is
-        discarded here, since those ids may not exist in the new layout
-        -- chain appearance calls AFTER ``set_layout()``, not before.
-
-        ``layout_name`` (passed by ``Installation.set_layout()``) becomes
-        ``active_layout`` (``active_layout_source="set_layout"``) --
-        rolled back with everything else if the push fails. The entries'
-        ``layout_command_fields()`` are kept too: once ``update()``'s push
-        succeeds they become ``applied_layout`` and are written to the
-        device-facts store (``device_state.py``), which is what
-        ``Installation.layout_drift()`` compares live segments against.
-
-        Layout entries are structure only (roadmap item 14 Phase 0). Any
-        other field set on an entry's ``Segment`` (``fx``, ``col``,
-        ``bri``, ``on``, ...), and a ``Segment.n`` that differs from the
-        entry's CFG name, is not applied -- a ``RuntimeWarning`` names
-        each one rather than dropping it silently. Set appearance by
-        chaining after ``set_layout()`` (``.seg(...)``), or via a preset.
+        Note:
+            Segment updates queued against the old ids before this call
+            are discarded. Chain appearance calls after `set_layout()`,
+            not before. A second `stage_layout()` before a push snapshots
+            the first's staged state, so a failed push only undoes the
+            most recent call.
         """
         old_segs = self.state.seg
         old_by_id = {s.id: s for s in old_segs}
@@ -1119,30 +1039,29 @@ class Device:
         self._staged_layout_record = (layout_name, pushed_entries)
 
     async def update(self, record_history: bool = True) -> "Device":
-        """Push the currently pending diff to the device.
+        """Push the pending diff to the device.
 
-        ``record_history=False`` skips the ``state_history`` push -- for
-        callers that manage their own restore point instead (see
-        ``snapshot()``/``restore()`` below), so their intermediate calls
-        don't land on the undo stack ``revert()`` walks.
+        With a staged layout, also deletes (`stop=0`) every segment id from
+        the layout's count up to its `maxseg`. If the push fails, all of
+        `stage_layout()`'s local changes roll back, so the model never
+        claims a layout that wasn't applied. Only after a successful push
+        is the layout recorded as `applied_layout` and written to the
+        device-facts store (a store failure only warns).
 
-        If a layout is staged and not yet pushed (``stage_layout()``, via
-        ``Installation.set_layout()``), this also appends an explicit
-        delete (``stop=0``) for every segment id from the staged layout's
-        own count up to its ``maxseg`` -- this is what gives
-        ``set_layout()`` full ownership of the segment array without
-        ever reading live state first; see its docstring for why
-        deleting ids that may not actually be live is safe. If the push
-        itself fails, everything ``stage_layout()`` optimistically
-        changed locally (segments, ``named_seg_index``, ``n_seg``) rolls
-        back to exactly what it was immediately before that
-        ``stage_layout()`` call, so a failed switch never leaves the
-        local model claiming a layout that was never actually applied.
+        A pushed `ps`/`pl` is applied asynchronously by WLED, so `state` is
+        re-fetched afterwards; a `psave` refreshes `presets`.
 
-        Only after a push that applied a staged layout succeeds is it
-        recorded: ``applied_layout`` is set and the pushed structure is
-        written to the device-facts store (``device_state.json``) --
-        never on a failed push, and a store write failure only warns.
+        Args:
+            record_history: Whether to push the pre-command state onto
+                `state_history`. `False` is for callers managing their own
+                restore point (`snapshot()`/`restore()`).
+
+        Returns:
+            This device, for chaining.
+
+        Raises:
+            WLEDError: If the push fails; any staged layout is rolled back
+                first, then the error is re-raised.
         """
         command = self.state.tocommand()
         if self._pending_prune_from is not None:
@@ -1194,76 +1113,255 @@ class Device:
         return self
 
     def _diff_command(self, target_state: dict) -> dict:
-        """The WLED command needed to move from the current state to
-        ``target_state`` (a full-state dict, e.g. from ``state.todict()``/
-        ``snapshot()``/a ``state_history`` entry) -- only the fields that
-        actually differ. Shared by ``revert()`` and ``restore()``."""
+        """Return the command that moves the current state to `target_state`.
+
+        Args:
+            target_state: A full-state dict (`state.todict()`,
+                `snapshot()`, a `state_history` entry).
+
+        Returns:
+            Only the top-level fields that differ.
+        """
         cur_state = self.state.todict()
         return {k: v for k, v in target_state.items() if v != cur_state.get(k)}
 
     async def revert(self, steps: int = 1):
+        """Return the device to an earlier entry of `state_history`.
+
+        Args:
+            steps: How many entries back to go.
+
+        Returns:
+            The resulting state, as `state.todict()`.
+        """
         previous_state = self.state_history[steps]
         await self.post_state(data=self._diff_command(previous_state))
         self._update_state_history()
         return self.state.todict()
 
     def snapshot(self) -> dict:
-        """Capture the device's full current state as a plain dict,
-        independent of ``state_history`` -- pair with ``restore()`` so a
-        tool can return to an exact prior state (whatever was actually
-        running -- an effect, a different color, ...) without leaving
-        scratch work on the undo stack ``revert()`` walks. Used by
-        ``Installation.ruler_sweep()``/``bisect_boundary()``/
-        ``boundary_slider()``."""
+        """Capture the full current state as a plain dict.
+
+        Independent of `state_history`: pair with `restore()` to return to
+        an exact prior state without leaving scratch work on the undo
+        stack `revert()` walks. Reads the local model; nothing is fetched.
+
+        Returns:
+            The state, as `state.todict()`.
+        """
         # ToDO force a fetch?
         return self.state.todict()
 
     async def restore(self, snapshot: dict) -> "Device":
-        """Push whatever's needed to bring the device back to a
-        previously captured ``snapshot()``, WITHOUT touching
-        ``state_history`` -- unlike ``revert()``, a ``restore()`` call
-        never lands on the undo stack itself."""
+        """Push whatever is needed to return to a `snapshot()`.
+
+        Unlike `revert()`, never touches `state_history`.
+
+        Args:
+            snapshot: A dict from `snapshot()`.
+
+        Returns:
+            This device, for chaining.
+        """
         await self.post_state(data=self._diff_command(snapshot))
         return self
 
     def on(self) -> "Device":
+        """Queue turning the light on.
+
+        Returns:
+            This device, for chaining.
+        """
         self.state.update({"on": True})
         return self
 
     def off(self) -> "Device":
+        """Queue turning the light off.
+
+        Returns:
+            This device, for chaining.
+        """
         self.state.update({"on": False})
         return self
 
     def reset_offsets(self, seg_id=None) -> "Device":
+        """Queue resetting segment offsets (`of`) to 0.
+
+        Args:
+            seg_id: Segment selector (see `Device`). Defaults to all
+                segments.
+
+        Returns:
+            This device, for chaining.
+        """
         return self._seg_kwargs(seg_id, of=0)
 
     def reverse(self, seg_id=None) -> "Device":
+        """Queue reversing segments (`rev=True`).
+
+        Args:
+            seg_id: Segment selector (see `Device`). Defaults to all
+                segments.
+
+        Returns:
+            This device, for chaining.
+        """
         return self._seg_kwargs(seg_id, rev=True)
 
     def unreverse(self, seg_id=None) -> "Device":
+        """Queue un-reversing segments (`rev=False`).
+
+        Args:
+            seg_id: Segment selector (see `Device`). Defaults to all
+                segments.
+
+        Returns:
+            This device, for chaining.
+        """
         return self._seg_kwargs(seg_id, rev=False)
 
     def bri(self, val: int) -> "Device":
+        """Queue a master brightness change.
+
+        Args:
+            val: Brightness, 0-255.
+
+        Returns:
+            This device, for chaining.
+        """
         return self._state_kwargs(bri=val)
 
     def set_effect(self, fx: int, seg_id=None) -> "Device":
+        """Queue an effect change.
+
+        Args:
+            fx: Effect id (see `Segment.fx`).
+            seg_id: Segment selector (see `Device`). Defaults to all
+                segments.
+
+        Returns:
+            This device, for chaining.
+        """
         return self._seg_kwargs(seg_id, fx=fx)
 
     def set_pal(self, pal: int, seg_id=None) -> "Device":
+        """Queue a palette change.
+
+        Args:
+            pal: Palette id (see `Segment.pal`).
+            seg_id: Segment selector (see `Device`). Defaults to all
+                segments.
+
+        Returns:
+            This device, for chaining.
+        """
         return self._seg_kwargs(seg_id, pal=pal)
 
     def set_speed(self, sx: int, seg_id=None) -> "Device":
+        """Queue an effect speed change.
+
+        Args:
+            sx: Effect speed, 0-255.
+            seg_id: Segment selector (see `Device`). Defaults to all
+                segments.
+
+        Returns:
+            This device, for chaining.
+        """
         return self._seg_kwargs(seg_id, sx=sx)
 
     def randomize_offsets(self) -> "Device":
+        """Queue a random offset (`of`) for every segment.
+
+        Returns:
+            This device, for chaining.
+        """
         for i in range(self.n_seg):
             self.state.seg_id_update(i, {"of": int(np.random.randint(1, max(self.state.seg[i].len - 1, 2)))})
         return self
 
     def set_seg_kwargs(self, seg_id=None, **kwargs) -> "Device":
+        """Queue arbitrary `Segment` field updates on the selected segments.
+
+        Each keyword is a `Segment` field (WLED wire key); see `Segment`
+        for ranges and step/random forms. Keys that aren't `Segment`
+        fields are ignored.
+
+        Args:
+            seg_id: Segment selector (see `Device`). Defaults to all
+                segments.
+            on (optional): Turn the segment on or off. Defaults to
+                unchanged.
+            bri (optional): Segment brightness, 0-255. Defaults to
+                unchanged.
+            col (optional): Color slots, e.g. `[[255, 0, 0], [0, 0, 0],
+                [0, 0, 0]]`. Defaults to unchanged.
+            fx (optional): Effect id. Defaults to unchanged.
+            sx (optional): Effect speed, 0-255. Defaults to unchanged.
+            ix (optional): Effect intensity, 0-255. Defaults to unchanged.
+            pal (optional): Palette id. Defaults to unchanged.
+            c1 (optional): Custom slider 1, 0-255. Defaults to unchanged.
+            c2 (optional): Custom slider 2, 0-255. Defaults to unchanged.
+            c3 (optional): Custom slider 3, 0-31. Defaults to unchanged.
+            o1 (optional): Effect option 1. Defaults to unchanged.
+            o2 (optional): Effect option 2. Defaults to unchanged.
+            o3 (optional): Effect option 3. Defaults to unchanged.
+            rev (optional): Reverse the segment. Defaults to unchanged.
+            mi (optional): Mirror the segment. Defaults to unchanged.
+            of (optional): Offset. Defaults to unchanged.
+            grp (optional): Grouping, 0-255. Defaults to unchanged.
+            spc (optional): Spacing, 0-255. Defaults to unchanged.
+            cct (optional): White temperature. Defaults to unchanged.
+            bm (optional): Blend mode (WLED 16.0+). Defaults to
+                unchanged.
+            frz (optional): Freeze the effect. Defaults to unchanged.
+            n (optional): Segment name. Defaults to unchanged.
+
+        Returns:
+            This device, for chaining.
+        """
         return self._seg_kwargs(seg_id, **kwargs)
 
     def set_state_kwargs(self, seg_id=None, **kwargs) -> "Device":
+        """Queue arbitrary top-level `State` field updates.
+
+        Each keyword is a `State` field (WLED wire key); see `State`.
+        Keys that aren't `State` fields are ignored.
+
+        Args:
+            seg_id: Ignored; accepted for symmetry with `set_seg_kwargs()`.
+            on (optional): Turn the light on or off (`"t"` toggles).
+                Defaults to unchanged.
+            bri (optional): Master brightness, 0-255. Defaults to
+                unchanged.
+            transition (optional): Crossfade time in 100 ms units.
+                Defaults to unchanged.
+            tt (optional): Crossfade time for this call only. Defaults to
+                unchanged.
+            ps (optional): Preset id to load. Defaults to unchanged.
+            pl (optional): Playlist id to start. Defaults to unchanged.
+            psave (optional): Save the current state to this preset id.
+                Defaults to no save.
+            n (optional): Name for a `psave`. Defaults to none.
+            ib (optional): Include brightness in a `psave`. Defaults to
+                WLED's default.
+            sb (optional): Include segment bounds in a `psave`. Defaults
+                to WLED's default.
+            sc (optional): Save only selected segments in a `psave`.
+                Defaults to WLED's default.
+            pdel (optional): Delete this preset id. Defaults to none.
+            nl (optional): Nightlight settings dict. Defaults to
+                unchanged.
+            udpn (optional): UDP sync settings dict. Defaults to
+                unchanged.
+            mainseg (optional): Main segment id. Defaults to unchanged.
+            np (optional): Advance the running playlist. Defaults to no.
+            bs (optional): Blending style (WLED 16.0+). Defaults to
+                unchanged.
+
+        Returns:
+            This device, for chaining.
+        """
         return self._state_kwargs(**kwargs)
 
     def _set_indexed_color(self, color: Color, color_idx: int = 0, seg_id=None) -> "Device":
@@ -1293,15 +1391,54 @@ class Device:
         return self
 
     def set_primary_color(self, color: Color, seg_id=None) -> "Device":
+        """Queue a primary color (slot 0) change.
+
+        Args:
+            color: The new color.
+            seg_id: Segment selector (see `Device`). Defaults to all
+                segments.
+
+        Returns:
+            This device, for chaining.
+        """
         return self._set_indexed_color(color, 0, seg_id)
 
     def set_secondary_color(self, color: Color, seg_id=None) -> "Device":
+        """Queue a secondary (background) color (slot 1) change.
+
+        Args:
+            color: The new color.
+            seg_id: Segment selector (see `Device`). Defaults to all
+                segments.
+
+        Returns:
+            This device, for chaining.
+        """
         return self._set_indexed_color(color, 1, seg_id)
 
     def set_tertiary_color(self, color: Color, seg_id=None) -> "Device":
+        """Queue a tertiary color (slot 2) change.
+
+        Args:
+            color: The new color.
+            seg_id: Segment selector (see `Device`). Defaults to all
+                segments.
+
+        Returns:
+            This device, for chaining.
+        """
         return self._set_indexed_color(color, 2, seg_id)
 
     def set_all_black(self, seg_id=None) -> "Device":
+        """Queue black for all three color slots.
+
+        Args:
+            seg_id: Segment selector (see `Device`). Defaults to all
+                segments.
+
+        Returns:
+            This device, for chaining.
+        """
         from .colors import Colors
 
         return (
@@ -1311,11 +1448,16 @@ class Device:
         )
 
     def illuminate_index(self, idx: int, color: Color, seg_id: Optional[int] = 0) -> "Device":
-        """Set one pixel index to a color.
+        """Queue setting one pixel to a color (via the segment `i` field).
 
-        ``seg_id`` defaults to ``0`` (targets a single segment's local pixel
-        index). Pass ``seg_id=None`` explicitly to instead push the same
-        indexed-color command onto every segment.
+        Args:
+            idx: The pixel index, local to the segment.
+            color: The color to set.
+            seg_id: A single segment id. `None` sends the same command to
+                every segment.
+
+        Returns:
+            This device, for chaining.
         """
         if seg_id is not None:
             self.state.seg_id_update(seg_id, {"i": [idx, color.list]})

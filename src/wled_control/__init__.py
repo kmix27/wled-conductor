@@ -1,22 +1,24 @@
 """wled_control: a multi-device control layer on top of the WLED JSON API.
 
-WLED's own UI (and its underlying API) is scoped to one controller. Real
-installations are often driven by several controllers at once -- e.g. a large
-structure wired across two or more boards to stay under per-channel pixel/
-current limits. This package's ``Installation`` class merges named segments
-from multiple ``Device`` objects into a single flat namespace, so you can
-address a fixture by its physical name/location and have it resolve to the
-right controller + segment automatically.
+WLED's UI and API are scoped to one controller, but real installations are
+often driven by several (e.g. a large structure wired across boards to
+stay under per-channel pixel and current limits). `Installation` merges
+the named segments of several `Device` objects into one namespace, so a
+fixture is addressed by name and resolves to the right controller and
+segment automatically.
 
+Example:
+    ```python
     from wled_control import Installation, Segment
 
     MY_INSTALL = {
         "c0": {"ip": "192.0.2.10", "named_segments": {"strings": [...]}},
         "c1": {"ip": "192.0.2.11", "named_segments": {"strings": [...]}},
     }
-    install = await Installation.create(MY_INSTALL)
-    await install.set_layout("strings").sync()
-    await install.seg(seg_kwd="string", bri=120).sync()
+    inst = await Installation.create(MY_INSTALL)
+    await inst.set_layout("strings").sync()
+    await inst.seg(seg_kwd="string", bri=120).sync()
+    ```
 """
 
 from ._async import gather_await

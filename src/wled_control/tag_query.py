@@ -1,21 +1,25 @@
-"""``where_tags`` boolean query DSL over a segment's tag set.
+"""The `where_tags` boolean query language over a segment's tag set.
 
-Grammar (tightest to loosest precedence, matching Python's own
-``not``/``and``/``or``)::
+Operators, from loosest to tightest binding (matching Python's
+`or`/`and`/`not`):
 
-    expr    := or_expr
-    or_expr := and_expr ( "|" and_expr )*
-    and_expr:= not_expr ( "&" not_expr )*
-    not_expr:= "!" not_expr | atom
-    atom    := IDENT | "(" expr ")"
-    IDENT   := one or more of [A-Za-z0-9_-]
+```text
+expr     := or_expr
+or_expr  := and_expr ( "|" and_expr )*
+and_expr := not_expr ( "&" not_expr )*
+not_expr := "!" not_expr | atom
+atom     := IDENT | "(" expr ")"
+IDENT    := one or more of [A-Za-z0-9_-]
+```
 
-Whitespace between tokens is insignificant. An unknown tag name is not
-an error -- it just never matches, same convention ``seg_tags`` uses
-today.
+Whitespace between tokens is ignored. An unknown tag name isn't an
+error; it just never matches, like `seg_tags`.
 
-Public API: ``parse_tag_query(expr: str) -> TagQuery``, whose result
-exposes ``.matches(tags: set[str]) -> bool``.
+Example:
+    ```python
+    query = parse_tag_query("(trunk | branch) & even & !overlay")
+    query.matches({"trunk", "even"})  # True
+    ```
 """
 
 from __future__ import annotations
@@ -25,7 +29,7 @@ from typing import Union
 
 
 class TagQuerySyntaxError(ValueError):
-    """A ``where_tags`` expression failed to parse."""
+    """A `where_tags` expression failed to parse."""
 
 
 # ---------------------------------------------------------------------------
@@ -35,27 +39,42 @@ class TagQuerySyntaxError(ValueError):
 
 @dataclass(frozen=True)
 class Tag:
+    """A tag name: matches a segment that carries it."""
+
     name: str
+    """The tag name."""
 
 
 @dataclass(frozen=True)
 class Not:
+    """Negation: `!expr`."""
+
     expr: "Node"
+    """The negated expression."""
 
 
 @dataclass(frozen=True)
 class And:
+    """Conjunction: `left & right`."""
+
     left: "Node"
+    """The left operand."""
     right: "Node"
+    """The right operand."""
 
 
 @dataclass(frozen=True)
 class Or:
+    """Disjunction: `left | right`."""
+
     left: "Node"
+    """The left operand."""
     right: "Node"
+    """The right operand."""
 
 
 Node = Union[Tag, Not, And, Or]
+"""Any parsed query node."""
 
 
 # ---------------------------------------------------------------------------
@@ -65,9 +84,18 @@ Node = Union[Tag, Not, And, Or]
 
 @dataclass(frozen=True)
 class Token:
-    kind: str  # "IDENT" | "AND" | "OR" | "NOT" | "LPAREN" | "RPAREN" | "EOF"
+    """One lexical token of a query expression."""
+
+    kind: str
+    """The token type.
+
+    One of `"IDENT"`, `"AND"`, `"OR"`, `"NOT"`, `"LPAREN"`, `"RPAREN"`,
+    `"EOF"`.
+    """
     text: str
-    pos: int  # 0-indexed offset into the original expression
+    """The token's source text."""
+    pos: int
+    """0-indexed offset into the original expression."""
 
 
 _IDENT_CHARS = frozenset(
@@ -84,6 +112,11 @@ _SINGLE_CHAR_TOKENS = {
 
 
 def _tokenize(expr: str) -> list[Token]:
+    """Split an expression into tokens, ending with an `EOF` token.
+
+    Raises:
+        TagQuerySyntaxError: On a character outside the grammar.
+    """
     tokens: list[Token] = []
     i = 0
     n = len(expr)
@@ -115,6 +148,8 @@ def _tokenize(expr: str) -> list[Token]:
 
 
 class _Parser:
+    """Recursive-descent parser over a token list."""
+
     def __init__(self, expr: str, tokens: list[Token]):
         self._expr = expr
         self._tokens = tokens
@@ -132,6 +167,14 @@ class _Parser:
         return TagQuerySyntaxError(f"{message} in {self._expr!r}")
 
     def parse(self) -> Node:
+        """Parse the whole expression.
+
+        Returns:
+            The expression tree.
+
+        Raises:
+            TagQuerySyntaxError: If the tokens don't form an expression.
+        """
         if self._peek().kind == "EOF":
             raise self._error("empty expression")
         node = self._parse_or()
@@ -189,10 +232,7 @@ class _Parser:
 
 
 def _parse_not_trailing(expr: str, tokens: list[Token]) -> None:
-    # Friendlier message for a dangling operator at end-of-input, e.g.
-    # "trunk &" or a lone "!" -- caught generically by _parse_atom's EOF
-    # branch above, but detected here first so the message names the
-    # operator rather than just "unexpected end of expression".
+    """Raise a clearer error for a dangling trailing operator (`"trunk &"`)."""
     if len(tokens) >= 2 and tokens[-2].kind in ("AND", "OR", "NOT"):
         op_tok = tokens[-2]
         raise TagQuerySyntaxError(
@@ -206,16 +246,29 @@ def _parse_not_trailing(expr: str, tokens: list[Token]) -> None:
 
 
 class TagQuery:
-    """A parsed ``where_tags`` expression. Call ``.matches(tags)`` to
-    evaluate it against a segment's tag set."""
+    """A parsed `where_tags` expression; build one with `parse_tag_query()`."""
 
     __slots__ = ("_root", "_source")
 
     def __init__(self, root: Node, source: str):
+        """Wrap a parsed tree.
+
+        Args:
+            root: The parsed expression tree.
+            source: The original expression text.
+        """
         self._root = root
         self._source = source
 
     def matches(self, tags: set[str]) -> bool:
+        """Evaluate the query against a segment's tags.
+
+        Args:
+            tags: The segment's tag set.
+
+        Returns:
+            Whether the tags satisfy the expression.
+        """
         return _eval(self._root, tags)
 
     def __repr__(self) -> str:
@@ -226,6 +279,7 @@ class TagQuery:
 
 
 def _eval(node: Node, tags: set[str]) -> bool:
+    """Evaluate a query node against a tag set."""
     if isinstance(node, Tag):
         return node.name in tags
     if isinstance(node, Not):
@@ -238,8 +292,18 @@ def _eval(node: Node, tags: set[str]) -> bool:
 
 
 def parse_tag_query(expr: str) -> TagQuery:
-    """Parse a ``where_tags`` boolean expression string into a
-    ``TagQuery``. Raises ``TagQuerySyntaxError`` on malformed input."""
+    """Parse a `where_tags` expression.
+
+    Args:
+        expr: The expression, e.g. `"(trunk | branch) & !overlay"`.
+
+    Returns:
+        The parsed query.
+
+    Raises:
+        TagQuerySyntaxError: If `expr` isn't a string, is empty, or
+            doesn't parse (the message says where).
+    """
     if not isinstance(expr, str):
         raise TagQuerySyntaxError(f"expression must be a string, got {expr!r}")
     stripped = expr.strip()

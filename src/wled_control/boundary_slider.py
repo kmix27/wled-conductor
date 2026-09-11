@@ -1,13 +1,9 @@
-"""Live ipywidgets.IntSlider bound to Device.illuminate_index -- roadmap
-item 3's third segment-boundary-location approach (after ruler_sweep and
-bisect_boundary in installation.py), best suited to free-form browsing
-rather than either's more structured search.
+"""A notebook slider for finding segment boundaries by eye.
 
-Optional dependency: requires ipywidgets (``pip install
-wled_control[widgets]``). Imported lazily by
-``Installation.boundary_slider()`` so importing wled_control itself never
-requires ipywidgets to be installed -- same pattern as
-``LEDUtils.show_tints``'s lazy matplotlib import.
+The free-form companion to `Installation.ruler_sweep()` and
+`Installation.bisect_boundary()`. Requires `ipywidgets`
+(`pip install wled_control[widgets]`), imported lazily so wled_control
+itself doesn't depend on it.
 """
 
 from __future__ import annotations
@@ -19,31 +15,21 @@ from .colors import Color, Colors
 
 
 class BoundarySlider:
-    """Wraps an ipywidgets.IntSlider (plus a label box, mark/restore
-    buttons, and a status Output) bound to one controller's segment.
-    Construct via ``Installation.boundary_slider(...)`` rather than
-    directly -- it needs a live Installation to resolve the controller and
-    to record marks through the same ``mark_boundary()`` every other
-    roadmap-item-3 tool uses.
+    """A slider that lights one pixel of a segment, with mark/restore buttons.
 
-    Unlike ruler_sweep/bisect_boundary, this does NOT auto-revert when
-    done -- there's no natural end point for a widget sitting in a
-    notebook cell waiting for more interaction. Call ``.restore()`` (or
-    click the "Restore original" button) when you're finished scrubbing --
-    this brings back whatever the segment's exact state was at
-    construction time (an effect, a different color, off, ...), not just
-    black, confirmed against real hardware 2026-08-15 that always
-    reverting to black regardless of what was there before was confusing
-    to work with. None of this widget's own illuminate calls are recorded
-    onto the device's undo history (``state_history``), so
-    ``Installation.revert()``/``Device.revert()`` afterward see straight
-    through to whatever was current before the slider was constructed,
-    same as if it had never been opened.
+    Create it with `Installation.boundary_slider()`. Drag the slider to
+    move the lit pixel, type a label and click "Mark boundary here" to
+    record the position with `Installation.mark_boundary()`.
 
-        display(install.boundary_slider("t0", seg_id=0))
-        # drag the slider, watch the lit pixel move; type a label and
-        # click "Mark boundary here" to record the current position;
-        # click "Restore original" (or call .restore()) when done
+    It doesn't restore the segment automatically: click "Restore
+    original" (or call `restore()`) when done, which brings back the
+    segment's exact state from construction time. None of its commands
+    land on `state_history`.
+
+    Example:
+        ```python
+        display(inst.boundary_slider("t0", seg_id=0))
+        ```
     """
 
     def __init__(
@@ -57,6 +43,21 @@ class BoundarySlider:
         color: Optional[Color] = None,
         label: str = "",
     ):
+        """Build the widget and light the first pixel.
+
+        Args:
+            installation: The installation that owns the controller.
+            ctr_name: The controller.
+            seg_id: The segment to browse.
+            start: The slider's lowest segment-local index.
+            stop: The index the slider stops before. Defaults to the
+                segment length.
+            color: The color to light the pixel with. Defaults to white.
+            label: The initial boundary label.
+
+        Raises:
+            ValueError: If the range is empty.
+        """
         import ipywidgets as widgets  # optional dependency, lazy import
 
         self._installation = installation
@@ -69,9 +70,7 @@ class BoundarySlider:
             raise ValueError(f"empty range: start={start} >= stop={stop}")
         self._last_task: Optional["asyncio.Task"] = None
         self._prev_idx: Optional[int] = None
-        # Captured before the first illumination below -- whatever the
-        # segment's exact state is right now (an effect, a different
-        # color, off, ...) is what .restore() brings back later.
+        # Captured before the first illumination; what restore() brings back.
         self._snapshot = self._device.snapshot()
 
         self.slider = widgets.IntSlider(
@@ -101,17 +100,22 @@ class BoundarySlider:
         self._schedule(self._illuminate(start))
 
     def _schedule(self, coro) -> "asyncio.Task":
-        """Fire-and-forget a coroutine onto the notebook kernel's already-
-        running event loop -- ipywidgets callbacks are synchronous, so
-        there's no ``await`` point available to run ``Device.update()``
-        from directly. Standard pattern for combining ipywidgets with
-        asyncio in Jupyter (ipykernel keeps a loop running between cells);
-        tests can ``await`` the returned task directly since pytest-asyncio
-        also runs each test on a live loop."""
+        """Schedule a coroutine on the kernel's running event loop.
+
+        ipywidgets callbacks are synchronous, so there's no `await` point
+        to run `Device.update()` from. Tests can await the returned task.
+
+        Args:
+            coro: The coroutine.
+
+        Returns:
+            The scheduled task.
+        """
         self._last_task = asyncio.ensure_future(coro)
         return self._last_task
 
     async def _illuminate(self, idx: int) -> None:
+        """Black out the previous pixel and light `idx` (errors print)."""
         try:
             if self._prev_idx is not None and self._prev_idx != idx:
                 await self._device.illuminate_index(
@@ -137,10 +141,7 @@ class BoundarySlider:
         self._schedule(self._mark(label, self.slider.value))
 
     async def _mark(self, label: str, idx: int) -> None:
-        # mark_boundary() may need to fetch bus config (Device.fetch_buses(),
-        # a network call) the first time it resolves this controller's
-        # physical bus -- routed through _schedule() like _illuminate(),
-        # since ipywidgets button callbacks are synchronous.
+        """Record a boundary (may fetch bus config, hence async)."""
         try:
             await self._installation.mark_boundary(
                 self._ctr_name, label, idx, seg_id=self._seg_id
@@ -152,16 +153,18 @@ class BoundarySlider:
                 print(f"{self._ctr_name}[{self._seg_id}] error marking {label!r}: {e}")
 
     def restore(self) -> "asyncio.Task":
-        """Restore the segment to exactly the state it was in when this
-        slider was constructed -- call when done scrubbing, since this
-        widget doesn't auto-revert the way ruler_sweep/bisect_boundary do.
-        Doesn't touch the device's undo history (``state_history``)."""
+        """Restore the segment's exact state from when the slider was built.
+
+        Doesn't touch `state_history`.
+
+        Returns:
+            The scheduled restore task.
+        """
         self._prev_idx = None
         return self._schedule(self._device.restore(self._snapshot))
 
     def _ipython_display_(self) -> None:
-        """Lets ``install.boundary_slider(...)`` alone as a cell's last
-        expression auto-render, matching normal ipywidgets ergonomics."""
+        """Render the widget when it's a notebook cell's last expression."""
         from IPython.display import display
 
         display(self.widget)
