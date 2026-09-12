@@ -374,7 +374,7 @@ class Device:
 
     async def _update_presets(self) -> None:
         """Re-fetch `/presets.json` and refresh the preset attributes."""
-        (raw_presets,) = await _fetch_sequential(self.ip, ["/presets.json"])
+        (raw_presets,) = await _fetch_sequential(self.ip, [API.PRESETS])
         self._set_presets_values(raw_presets)
 
 

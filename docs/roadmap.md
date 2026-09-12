@@ -240,11 +240,6 @@ wizard/generator side of A, then C/D/E).
 
 ## Open items / natural next steps
 
-- **`const.py`'s `APIRoutes.PRESETS` isn't used everywhere yet** —
-  `Device.create()` fetches presets via `API.PRESETS`, but
-  `Device._update_presets()`'s later refetch still hardcodes the literal
-  `"/presets.json"`. Same endpoint, harmless as is; small follow-up to
-  switch that call site onto the constant.
 - **`tree.json` copied into `~/.wled_control/installations/` and in light
   use** (referenced from `scratch.ipynb`; not exercised heavily yet).
   **`lamp.json` not yet copied over** — still just drafted. Lamp CFG, for

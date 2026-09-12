@@ -211,11 +211,8 @@ class APIRoutes:
     """Every saved preset, keyed by preset id (string keys in JSON).
 
     `GET` shape: `{"<id>": {<state fields>, "n": "<name>", ...}, ...}`.
-    Fetched once in `Device.create()` and parsed into typed `State`
-    objects via `State.presets_from_json()`. Note: `Device.
-    _update_presets()`'s later refetch still hardcodes the literal
-    `"/presets.json"` rather than this constant -- same endpoint, just
-    not yet switched over.
+    Fetched in `Device.create()` and again by `Device._update_presets()`,
+    both parsed into typed `State` objects via `State.presets_from_json()`.
     """
 
     FXDATA = "/json/fxdata"
