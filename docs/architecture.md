@@ -312,10 +312,13 @@ are async (may need a device's bus config on first resolve).
 that's only true on the tree today by routing coincidence, not guaranteed
 in general (e.g. the house). `mark_bus_bounds()` is the assumption-free
 alternative, deriving bus bounds straight from `Device.buses` instead of
-through any segment's `.start`. **Current real-hardware gap:** only
-`bus_start`/`bus_end` are actually marked on `t0`/`t1` — interior region
-markers haven't been re-recorded, so every bus currently resolves to one
-unnamed placeholder region.
+through any segment's `.start`. **`bus_start`/`bus_end` are the only
+labels ever marked automatically** (by `mark_bus_bounds()`); every other
+label is manual, recorded per-installation via `mark_boundary()`/
+`ruler_sweep()`/`bisect_boundary()` at the user's own discretion — a bus
+with no manually-recorded interior markers resolves to one unnamed
+placeholder region until the user marks more, which is expected, not a
+gap to fix.
 
 **Setup wizard (item 4), v1.** Reconstructs named segment configs from
 recorded boundaries via a fencepost walk; output is review-and-paste only,
@@ -338,6 +341,30 @@ matching `"trunk"`); `seg_tags=["overlay"]` disambiguates precisely.
 `_drop_oversized_layouts()` filters out any layout exceeding a device's
 `maxseg` before it's printed or registered, with a `RuntimeWarning` naming
 what was dropped.
+
+**`layout_plan.py` — `LayoutPlan`, targeted layout authoring (item 14
+section A).** The other direction from the wizard/generator above: those
+are exhaustive (every recorded boundary becomes exactly one segment, at
+maximum granularity); `Installation.layout_plan(ctrl_name)` (async — fetches
+buses first if needed) returns a `LayoutPlan` for declaring one named
+segment at a time between two arbitrary points in the controller's global
+pixel-index space, merging or skipping as many recorded seams as the
+layout's intent wants. A point is a literal `int` (no boundary data
+needed — the hand-measured-with-a-tape-measure case), a recorded label
+(needs `bus=`), or an explicit `(bus_index, label)` pair for a span
+whose ends sit on different buses (cross-bus spans are ordinary
+contiguous ranges — WLED's segment addressing is one flat global index
+space per controller regardless of physical output count; confirmed by
+the tree's own `"single"` layout already spanning all 8 buses). Real
+non-contiguous composition (skip a physical gap) needs a `ledmap.json`
+remap and is explicitly out of scope — see item 14 section G. `.segment()`
+takes any `Segment` field as an override and an `overlay=True` helper
+(adds a `"<name>_overlay"` sibling at the identical span, tagged
+`{"overlay"}` against the primary's `{"primary"}`, same disambiguation
+convention as `_generate_basic_layout_records()`). `.materialize(layout_name)`
+writes the accumulated entries into the live `ControllerConfig` in
+memory only — persisting is a separate, explicit `save_cfg()` call, the
+same mutate/persist split `tag(..., persist=True)` already uses.
 
 **`layout_drift(ctrl_name=None, layout_name=None)` — read-only drift
 report (item 14).** One fetch per controller; nothing pushed, local model

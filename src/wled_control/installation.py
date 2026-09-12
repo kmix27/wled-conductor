@@ -77,6 +77,7 @@ from wled_control.device_state import DeviceStateStore
 from wled_control.config import InstallationConfig, LayoutEntry
 from wled_control.colors import Color, Colors
 from wled_control.device import Device, _normalize_named_entry
+from wled_control.layout_plan import LayoutPlan
 from wled_control.models import Segment, State
 from wled_control.segment_diff import (
     Category,
@@ -414,6 +415,27 @@ class Installation:
         text = self.cfg.to_python(var)
         print(text)
         return text
+
+    async def layout_plan(self, ctrl_name: str) -> "LayoutPlan":
+        """Start a `LayoutPlan` for one controller.
+
+        See `layout_plan.py` for the authoring model: pick two points in
+        the controller's global pixel-index space per named segment,
+        spanning or skipping recorded boundaries as the layout demands.
+        Fetches buses first if they haven't been already (same as
+        `_generate_segment_records()`).
+
+        Args:
+            ctrl_name: The controller to build a layout for. Must be
+                connected.
+
+        Returns:
+            A new, empty plan.
+        """
+        device = self._ctrl[ctrl_name]
+        if device.buses is None:
+            await device.fetch_buses()
+        return LayoutPlan(self, ctrl_name)
 
     def _identity_for(self, ctr_name: str) -> DeviceIdentity:
         """Return a connected controller's `DeviceIdentity`."""

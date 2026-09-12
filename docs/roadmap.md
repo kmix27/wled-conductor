@@ -1,8 +1,11 @@
-> **Journal-fragment references below** (`wled-journal-*.md`) point to
-> files that live in the "LED installations" Claude project on claude.ai,
-> not in this repo — they're the pre-2026-09-11 session history/narrative
-> archive. Don't `Read`/`Glob` for them locally; ask the user for a
-> specific one if you genuinely need the full narrative behind an item.
+> **Journal-fragment references below** (`wled-journal-*.md`) are the
+> pre-2026-09-11 session history/narrative archive, sourced from the "LED
+> installations" Claude project on claude.ai. As of 2026-09-11 the user
+> can drop specific fragments into `docs/project_archive_ref/`
+> (gitignored, local-only, read-only reference — not tracked, not part of
+> current-state docs) on request. If a referenced fragment isn't there,
+> ask the user for it by name (or by description if the name's unknown)
+> rather than guessing at its contents.
 
 # wled_control — Roadmap, Backlog & Open Items (current state, no session history)
 
@@ -72,9 +75,11 @@ Roughly in dependency order (earlier items unblock or simplify later ones).
    mutable); `ruler_sweep()`/`bisect_boundary()`/`boundary_slider()`/
    `mark_boundary()`/`get_boundaries()`. See `docs/architecture.md` for the
    design (including `mark_uniform_boundary()`'s known segment↔bus
-   assumption and `mark_bus_bounds()`, its fix). **Current gap:** only
-   `bus_start`/`bus_end` are actually marked on real `t0`/`t1` — interior
-   region markers need re-recording.
+   assumption and `mark_bus_bounds()`, its fix). `bus_start`/`bus_end` are
+   the only labels marked automatically; interior markers are always
+   manual, per-installation, at the user's discretion — `t0`/`t1` already
+   have several (`trunk_end`, `mid_branch_start`/`end`,
+   `upper_branch_start`) recorded on real hardware.
 4. **Setup wizard — v1 done.** Reconstructs named segment configs from
    recorded boundaries; review-and-paste only, never touches a live
    device. Verified against real `t0` data (24 segments, 8×3). Output is
@@ -160,17 +165,20 @@ Roughly in dependency order (earlier items unblock or simplify later ones).
     `pal()`/`speed()` via `where_tags`/`exclude_kwd` parameters; `seg_kwd`
     also accepts a list. Deliberately independent of item 14 — only reads
     `name → tags` (`add_tag_where()` reuses the same selectors).
-14. **Config data model refactor — Phase 0, the structured segment diff
-    and section B (batch A device facts, batch B config files + section
-    A's minimal model) done and applied (B: 2026-09-11).** The CFG used
-    to be four disconnected things sharing one name (the pasted dict, what
-    `create()` parsed and then discarded, the derived `seg_idx`/`seg_tags`
-    caches, and the disconnected `print_*` generators) with no single
-    canonical owner — which is why `add_tag_where()` had nowhere real to
-    write to, why new-device onboarding with synced presets has no defined
-    path (item 8, presets), why item 4's wizard can't compose multiple
-    boundary regions into one segment, and why item 12's defaults refactor
-    has nowhere to live. This is item 8's generalization.
+14. **Config data model refactor — Phase 0, section B, and section A's
+    targeted-authoring builder done and applied (B: 2026-09-11; A's
+    builder: 2026-09-11).** The CFG used to be four disconnected things
+    sharing one name (the pasted dict, what `create()` parsed and then
+    discarded, the derived `seg_idx`/`seg_tags` caches, and the
+    disconnected `print_*` generators) with no single canonical owner —
+    which is why `add_tag_where()` had nowhere real to write to, why
+    new-device onboarding with synced presets has no defined path (item 8,
+    presets), why item 4's wizard can't compose multiple boundary regions
+    into one segment, and why item 12's defaults refactor has nowhere to
+    live. This is item 8's generalization. Full brief:
+    `docs/project_archive_ref/wled-journal-2026-09-10-config-model-
+    refactor-roadmap.md` (gitignored, local-only — ask for it by name if
+    it's ever missing).
     - **Phase 0:** every `Segment`/`State` field classified from firmware
       source (0.14.0/0.14.4/0.15.0/16.0.1) with a verdict per context
       (layout / look / live), plus four decisions (three contexts; state
@@ -192,18 +200,43 @@ Roughly in dependency order (earlier items unblock or simplify later ones).
       `config.py` — `InstallationConfig`/`ControllerConfig`/`LayoutEntry`,
       `Installation.load()`/`save_cfg()`/`print_cfg()`, `persist=True`
       tags, `add_tag_where()` — see `docs/architecture.md`.
+    - **Section A, targeted-authoring builder — applied 2026-09-11:**
+      `layout_plan.py`/`LayoutPlan`, `Installation.layout_plan(ctrl_name)`
+      — declare one named segment at a time between two arbitrary points
+      (literal index, recorded label, or cross-bus `(bus_index, label)`)
+      in a controller's pixel space, `overlay=True` helper,
+      `.materialize()` writes into the in-memory `ControllerConfig` (a
+      separate `save_cfg()` persists). This is the real requirement the
+      brief's "composite-region gap" turned out to be, confirmed against
+      the house's real (pre-this-package, about-to-be-redone) config and
+      the tree's real `boundary_indices.json`: not non-adjacent
+      composition (needs a `ledmap.json` remap — confirmed out of scope,
+      section G, "explicitly last, if ever") but merging/skipping
+      *adjacent* recorded seams under one name, exactly like `tree.json`'s
+      hand-coded `branch` layout already merges `mid_branch`+`upper_branch`
+      into one segment. `LayoutEntry`/`Segment` needed no shape change —
+      only the authoring layer was missing. See `docs/architecture.md`.
+    - **Not yet built, section A:** the wizard/generator side
+      (`_generate_basic_layout_records()`, `_generate_segment_records()`)
+      still only produces exhaustive, one-region-per-segment output;
+      `LayoutPlan` is additive, not a replacement.
     - **Next:** the user copies the drafted `tree.json`/`lamp.json` into
       `~/.wled_control/installations/`; real-hardware check (walkthrough
-      cell, then `Installation.load("tree")`); then
-      C/D/E per the brief (C: defaults/short names; the other three
-      `print_*` generators folding into the model's serializer).
+      cell, then `Installation.load("tree")`); the house configs (`h0`/
+      `h1`/`h2`) need a full redo with `LayoutPlan` once real boundary
+      data is recorded on that hardware, not a straight port of the old
+      hand-typed dict; then sections C/D/E, per the brief's own
+      sequencing (not yet started — the "C: defaults/short names" gloss
+      previously here conflated section A's leftover serializer-folding
+      work with C; corrected).
 
 **Suggested order:** 1→2→3→4(v1)→5 done → 6 → 7 (once the dwell-strategy
 question is answered) → 8 (palette caching done; presets unblocked;
 custom-palette content-hash identity still open, likely folds into item
 14) → 9 done → 10 → 11 done (pending the empirical timing check in Open
 Items) → 12 (Idea 1 only, if shipped standalone) → 13 (`where_tags`,
-done) → 14 (Phase 0, diff, section B done; next C/D/E).
+done) → 14 (Phase 0, diff, section B, section A's builder done; next the
+wizard/generator side of A, then C/D/E).
 
 ## Open items / natural next steps
 
@@ -265,8 +298,6 @@ done) → 14 (Phase 0, diff, section B done; next C/D/E).
   task still open; `PaletteIndexStore`-backed tooling now more capable.
 - Decide whether `Installation` should ever span tree + house once
   `h0`/`h1` are reactivated.
-- Re-mark interior boundary landmarks on real hardware — only
-  `bus_start`/`bus_end` present on `t0`/`t1` as of the last check.
 - Add the 19 `sync_save()` tests to the live `tests/` directory — offered,
   not yet requested.
 - Automated cross-device content replay for preset backfill — explicitly

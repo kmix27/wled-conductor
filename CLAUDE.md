@@ -82,6 +82,7 @@ wled_control/
 │   ├── device_state.py     # DeviceStateStore/AppliedLayout (~/.wled_control/device_state.json)
 │   ├── _jsonfile.py        # atomic JSON writes + schema check
 │   ├── config.py          # InstallationConfig/ControllerConfig/LayoutEntry
+│   ├── layout_plan.py      # LayoutPlan — targeted layout authoring (roadmap item 14 section A)
 │   ├── device.py           # Device — one physical WLED controller
 │   ├── installation.py      # Installation — merges Devices into one namespace
 │   ├── boundary_finder.py    # BoundaryIndexStore/DeviceIdentity/BusIdentity
@@ -100,7 +101,8 @@ See `docs/architecture.md` for what each module actually does and why.
 
 Done: items 1, 2, 3, 4 (v1), 5, 9, 11, 13. Item 8: palette dimension done,
 presets dimension has a first implementation, cross-device custom-palette
-identity still open. Item 14 (config data model refactor): Phase 0 and
-section B (device-facts + config-file persistence) done and applied. Not
+identity still open. Item 14 (config data model refactor): Phase 0,
+section B (device-facts + config-file persistence), and section A's
+targeted-authoring builder (`layout_plan.py`) done and applied. Not
 started: 6, 7, 10. Full detail, open items, and exact next steps:
 `docs/roadmap.md`.
