@@ -120,15 +120,42 @@ Roughly in dependency order (earlier items unblock or simplify later ones).
    see item 14 for the full framing. Each dimension's own status:
      - **Palettes.** Local-caching layer (`PaletteIndexStore`) built and
        refined from real-use feedback — see `docs/architecture.md` for the
-       current contract. **Still open:** cross-device content-hash
-       identity for custom palettes (unbuilt — open research question:
-       can WLED target a specific id on upload, or are ids assigned purely
-       by upload order). The segment diff reports cross-device custom
-       palettes as `UNRESOLVED` and has a `DiffContext.palette_identity`
-       hook waiting for this. Built-in ids 0–70 are confirmed identical
-       across the fleet's firmware (item 14 Phase 0). Baseline-compat
-       prereqs (ESP8266 support, version-aware classification) resolved
-       and reconfirmed 5/5 on real hardware.
+       current contract. **Still open:** cross-device *identity* for
+       near-duplicate custom palettes — not content-hash matching (float/
+       rounding noise across independently-edited customs means "same"
+       is fuzzy), but an interactive unification tool: CIELAB distance
+       over each palette's 16 quantized anchor colors (the same 16 colors
+       `/json/palx` already reports — see below), RMS-aggregate,
+       threshold. User confirms which candidates really match (grouped
+       via union-find for >2 controllers), then those palettes are made
+       byte-identical at a shared id across devices — including
+       automatically repointing everything the id-swap touches
+       (segments/layouts/presets) — same pattern as `sync_save()` for
+       presets. Design settled 2026-09-13, not yet built:
+       `docs/project_archive_ref/palette-unification-design-2026-09-13.md`
+       (gitignored, local-only — ask for it by name if it's ever missing).
+       **Both former blocking research items are now confirmed against
+       firmware source** (2026-09-13, against a local firmware checkout,
+       same commit as `wled-json-api-firmware-ref.md`): custom-palette id
+       targeting on write is real and simple (`/paletteN.json`'s filename
+       IS the id, via a standard `POST /upload` multipart write, live
+       reload, no reboot — full citations in the design brief), and the
+       interpolation-fidelity question turned out to be moot for
+       comparison purposes (WLED itself only ever reports a custom
+       palette's already-quantized 16 anchor colors over `/json/palx` —
+       there's no richer "original" gradient this package could compare
+       against even if it wanted to). That research pass also surfaced
+       new must-handle findings not in the original design: a required
+       index-255 terminator stop on every palette write (its absence
+       silently fades the tail to white), an ESP8266 10-slot custom-
+       palette cap vs. ESP32's 129, a 20-slot gap cutoff on `sync_id`
+       placement, and gray placeholder-gap palettes that could
+       false-positive as unification candidates. The segment diff reports
+       cross-device custom palettes as `UNRESOLVED` and has a
+       `DiffContext.palette_identity` hook waiting for this. Built-in ids
+       0–70 are confirmed identical across the fleet's firmware (item 14
+       Phase 0). Baseline-compat prereqs (ESP8266 support, version-aware
+       classification) resolved and reconfirmed 5/5 on real hardware.
      - **Presets.** First implementation done: `sync_save()`/
        `sync_coverage()`/`clear_synced_store()` (see `docs/architecture.md`).
        Simpler identity than palettes — keyed on preset id, not
@@ -266,8 +293,10 @@ wizard/generator side of A, then C/D/E).
 - `PaletteIndexStore.is_stale()` only checks `static_count`, not
   `bb_top_n` presence — a pre-top-N-fix cache entry could silently skip
   re-trimming. Not yet hit in practice; not yet fixed.
-- Cross-device content-hash identity for custom palettes (item 8) — still
-  unbuilt; the segment diff's `palette_identity` hook is where it plugs in.
+- Cross-device custom-palette unification (item 8) — still unbuilt; design
+  captured in `docs/project_archive_ref/palette-unification-design-2026-
+  09-13.md`; the segment diff's `palette_identity` hook is where it plugs
+  in once built.
 - `handlePresets()` timing race (item 11) — unconfirmed empirically; no
   dedicated test coverage yet; playlist *ongoing* drift not addressed.
 - Sporadic `WLEDInvalidResponseError` — same root cause as the ESP8266

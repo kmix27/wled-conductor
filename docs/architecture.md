@@ -284,6 +284,14 @@ identity (`DeviceIdentity`) — added because `SyncedPresetStore` (below)
 needed something durable to key on instead of the mutable `ctrl_name`
 config label; `DeviceStateStore` keys on it too.
 
+**Cross-device custom-palette unification — designed, not built (item
+8).** `Palette.distance()`/`nearest()` above answer a different question
+(segment-to-segment blend compatibility, 2 colors per pair) than
+unification needs (whole-gradient shape identity, 255-point interpolated
+comparison) — see `docs/project_archive_ref/palette-unification-
+design-2026-09-13.md` (gitignored, local-only) for the full design and
+open gaps before this is built.
+
 ### `installation.py` — `Installation`
 
 Owns several `Device`s and merges every device's named segments into one
