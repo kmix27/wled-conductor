@@ -75,7 +75,9 @@ wled_control/
 ├── README.md
 ├── src/wled_control/
 │   ├── __init__.py       # public API surface
-│   ├── colors.py         # Color, Colors, CVal, RGB, CTemp, LEDUtils
+│   ├── colors.py         # Color (incl. hex), CVal, RGB, CTemp, LEDUtils, ColorUtils
+│   ├── named_colors.py    # Colors enum: RED/BLACK/GREEN/WHITE + the xkcd color survey
+│   ├── xkcd_colors.py      # XKCD_COLORS: vendored {name: hex} survey data
 │   ├── const.py          # MIN/MAX_PRESET_ID; ColorConstants, PaletteConstants, APIRoutes
 │   ├── models.py          # Segment, State, Bus; version-aware palette id classification
 │   ├── segment_diff.py    # structured segment/state diff (roadmap item 14)

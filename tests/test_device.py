@@ -1,6 +1,7 @@
 import pytest
 
-from wled_control.colors import Color, Colors
+from wled_control.colors import Color
+from wled_control.named_colors import Colors
 from wled_control.device import Device, _json_response_complete
 from wled_control.models import DevicePalettes, Segment
 from wled_control.segment_diff import Verdict
@@ -85,6 +86,15 @@ async def test_set_indexed_color_handles_missing_col(fake_wled):
     d = await make_device(fake_wled)
     d.state.seg[0].col = None
     d.set_primary_color(Colors.GREEN.value, seg_id=0)
+    cmd = d.state.tocommand()
+    (seg_cmd,) = cmd["seg"]
+    assert seg_cmd["col"][0] == [0, 255, 0]
+
+
+async def test_set_indexed_color_accepts_a_bare_colors_member(fake_wled):
+    d = await make_device(fake_wled)
+    d.state.seg[0].col = None
+    d.set_primary_color(Colors.GREEN, seg_id=0)
     cmd = d.state.tocommand()
     (seg_cmd,) = cmd["seg"]
     assert seg_cmd["col"][0] == [0, 255, 0]

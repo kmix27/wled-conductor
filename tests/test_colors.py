@@ -4,6 +4,8 @@ and LEDUtils.tinted_white() (no test ever called either). See the
 2026-08-25 code-review journal fragment for the full bug list this covers.
 """
 
+import sys
+
 import pytest
 
 from wled_control.colors import (
@@ -11,12 +13,11 @@ from wled_control.colors import (
     CVal,
     Color,
     ColorComponent,
-    Colors,
     ColorUtils,
     LEDUtils,
     PaletteColor,
 )
-
+from wled_control.named_colors import Colors
 
 
 class TestCVal:
@@ -77,6 +78,53 @@ class TestColorRGB:
         black = Color(0, 0, 0)
         assert white.lum > black.lum
         assert black.lum == 0
+
+
+class TestColorHex:
+    def test_rgb_hex_with_hash(self):
+        assert Color("#ff8000").tuple == (255, 128, 0)
+
+    def test_rgb_hex_without_hash(self):
+        assert Color("ff8000").tuple == (255, 128, 0)
+
+    def test_rgbw_hex_is_eight_digits(self):
+        c = Color("#ff8000c8")
+        assert c.is_rgbw is True
+        assert c.tuple == (255, 128, 0, 200)
+
+    def test_hex_round_trips_through_color_hex(self):
+        assert Color(Color("#ff8000").hex).tuple == (255, 128, 0)
+
+    def test_wrong_length_raises(self):
+        with pytest.raises(ValueError):
+            Color("#fff")
+        with pytest.raises(ValueError):
+            Color("#ff80001")
+
+    def test_non_hex_digits_raise(self):
+        with pytest.raises(ValueError):
+            Color("#zzzzzz")
+
+
+class TestColorShow:
+    def test_returns_html_when_ipython_available(self):
+        pytest.importorskip("IPython")
+        result = Color(255, 0, 0).show()
+        assert "#ff0000" in result.data
+
+    def test_named_member_includes_its_name(self):
+        pytest.importorskip("IPython")
+        result = Colors.RED.show()
+        assert "RED" in result.data
+        assert "#ff0000" in result.data
+
+    def test_falls_back_to_ansi_without_ipython(self, monkeypatch, capsys):
+        monkeypatch.setitem(sys.modules, "IPython.display", None)
+        result = Color(255, 0, 0).show()
+        assert result is None
+        out = capsys.readouterr().out
+        assert "\033[48;2;255;0;0m" in out
+        assert "#ff0000" in out
 
 
 class TestPaletteColor:
@@ -144,6 +192,37 @@ class TestColorUtils:
         mean = ColorUtils.mean_lab_lum(colors)
         assert 0 < mean < 100
 
+    def test_coerce_color_from_color_instance(self):
+        assert ColorUtils.coerce_color(Color(255, 0, 0)) == [255, 0, 0]
+
+    def test_coerce_color_from_colors_member(self):
+        assert ColorUtils.coerce_color(Colors.RED) == [255, 0, 0]
+
+    def test_coerce_color_from_hex_string(self):
+        assert ColorUtils.coerce_color("#ff8000") == [255, 128, 0]
+
+    def test_coerce_color_from_plain_list_passes_through_as_list(self):
+        assert ColorUtils.coerce_color((1, 2, 3)) == [1, 2, 3]
+
+    def test_coerce_color_leaves_non_hex_sentinel_strings_alone(self):
+        assert ColorUtils.coerce_color("r") == "r"
+
+    def test_normalize_col_none_stays_none(self):
+        assert ColorUtils.normalize_col(None) is None
+
+    def test_normalize_col_wraps_bare_color(self):
+        assert ColorUtils.normalize_col(Color(255, 0, 0)) == [[255, 0, 0]]
+
+    def test_normalize_col_wraps_bare_colors_member(self):
+        assert ColorUtils.normalize_col(Colors.RED) == [[255, 0, 0]]
+
+    def test_normalize_col_wraps_bare_hex_string(self):
+        assert ColorUtils.normalize_col("#ff0000") == [[255, 0, 0]]
+
+    def test_normalize_col_mixed_slot_list(self):
+        result = ColorUtils.normalize_col([Colors.RED, [0, 0, 0], "#00ff00"])
+        assert result == [[255, 0, 0], [0, 0, 0], [0, 255, 0]]
+
 
 class TestLEDUtilsTintedWhite:
     """tinted_white() had zero coverage and was fully broken by the
@@ -175,3 +254,96 @@ class TestColors:
     def test_named_colors_carry_their_name(self):
         assert Colors.RED.value.name == "RED"
         assert Colors.RED.value.tuple == (255, 0, 0)
+
+    def test_legacy_primaries_are_pure(self):
+        assert Colors.BLACK.value.tuple == (0, 0, 0)
+        assert Colors.GREEN.value.tuple == (0, 255, 0)
+        assert Colors.WHITE.value.tuple == (255, 255, 255)
+
+    def test_xkcd_member_matches_survey_hex(self):
+        assert Colors.ReddishPurple.value.hex == "#910951"
+
+    def test_apostrophe_collapses_into_one_word(self):
+        """"robin's egg blue" must read as RobinsEggBlue, not split the
+        possessive "s" into a word of its own (RobinSEggBlue)."""
+        assert Colors.RobinsEggBlue.value.hex == "#98eff9"
+        assert Colors.RobinsEgg.value.hex == "#6dedfd"
+
+    def test_slash_and_space_variants_stay_distinct(self):
+        """xkcd's survey has two passes per word pair: a monitor-dialog
+        pick ("green/yellow") and a free-typed crowd name ("green
+        yellow"), with different hex values -- both must survive as
+        separate members."""
+        assert Colors.GreenOrYellow.value.hex != Colors.GreenYellow.value.hex
+
+    def test_every_xkcd_survey_name_has_a_member(self):
+        from wled_control.named_colors import _xkcd_identifier
+        from wled_control.xkcd_colors import XKCD_COLORS
+
+        for name, hexval in XKCD_COLORS.items():
+            member = Colors[_xkcd_identifier(name)]
+            assert member.value.hex == hexval
+
+    def test_member_count(self):
+        # 4 legacy pure primaries + one per xkcd survey name.
+        from wled_control.xkcd_colors import XKCD_COLORS
+
+        assert len(list(Colors)) == 4 + len(XKCD_COLORS)
+
+
+class TestHueGroup:
+    def test_legacy_primaries_land_in_expected_groups(self):
+        from wled_control.named_colors import hue_group
+
+        assert hue_group(Colors.RED.value) == "Reds"
+        assert hue_group(Colors.GREEN.value) == "Greens"
+        assert hue_group(Colors.BLACK.value) == "Neutrals (grays, black, white)"
+        assert hue_group(Colors.WHITE.value) == "Neutrals (grays, black, white)"
+
+    def test_low_saturation_color_is_neutral_regardless_of_hue(self):
+        from wled_control.named_colors import hue_group
+
+        # A pale, nearly-grey blue: hue reads as blue, but saturation is
+        # low enough that it should still land in Neutrals.
+        assert hue_group(Color(200, 198, 202)) == "Neutrals (grays, black, white)"
+
+
+class TestGroupedMembers:
+    def test_every_member_is_bucketed_exactly_once(self):
+        from wled_control.named_colors import GROUP_ORDER, grouped_members
+
+        buckets = grouped_members()
+        assert set(buckets.keys()) == set(GROUP_ORDER)
+        all_members = [m for members in buckets.values() for m in members]
+        assert len(all_members) == len(list(Colors))
+        assert len(set(all_members)) == len(all_members)  # no duplicates
+
+    def test_groups_sorted_by_hue_then_lightness(self):
+        from wled_control.named_colors import grouped_members
+
+        buckets = grouped_members()
+        reds = buckets["Reds"]
+        keys = [(m.value.hue_degrees, m.value.lightness_percent) for m in reds]
+        assert keys == sorted(keys)
+
+
+class TestColorsShowGrid:
+    def test_html_grid_includes_every_requested_group(self):
+        pytest.importorskip("IPython")
+        result = Colors.show_grid(groups=["Reds", "Greens"])
+        assert "Reds" in result.data
+        assert "Greens" in result.data
+        assert "Yellows" not in result.data
+
+    def test_html_grid_tile_carries_name_and_hex_as_tooltip(self):
+        pytest.importorskip("IPython")
+        result = Colors.show_grid(groups=["Reds"])
+        assert 'title="RED #ff0000"' in result.data
+
+    def test_ansi_fallback_without_ipython(self, monkeypatch, capsys):
+        monkeypatch.setitem(sys.modules, "IPython.display", None)
+        result = Colors.show_grid(groups=["Reds"])
+        assert result is None
+        out = capsys.readouterr().out
+        assert "=== Reds" in out
+        assert "RED #ff0000" in out

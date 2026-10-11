@@ -2,7 +2,26 @@ import warnings
 
 import pytest
 
+from wled_control.colors import Color
 from wled_control.models import Segment, State
+from wled_control.named_colors import Colors
+
+
+def test_segment_construction_normalizes_col_slots():
+    seg = Segment(id=0, col=[Colors.RED, Color(0, 255, 0), "#0000ff"])
+    assert seg.col == [[255, 0, 0], [0, 255, 0], [0, 0, 255]]
+
+
+def test_segment_construction_wraps_a_bare_colors_member():
+    seg = Segment(id=0, col=Colors.RED)
+    assert seg.col == [[255, 0, 0]]
+
+
+def test_segment_update_normalizes_col_slots():
+    seg = Segment(id=0)
+    seg.update({"col": [Colors.RED, Colors.BLACK]})
+    assert seg.col == [[255, 0, 0], [0, 0, 0]]
+    assert seg.tocommand()["col"] == [[255, 0, 0], [0, 0, 0]]
 
 
 def test_segment_tocommand_only_includes_changed_fields():

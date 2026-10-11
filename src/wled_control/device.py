@@ -23,7 +23,7 @@ from wled import WLED, WLEDInvalidResponseError
 from yarl import URL
 
 from wled_control.boundary_finder import DeviceIdentity
-from wled_control.colors import Color
+from wled_control.colors import Color, ColorUtils
 from wled_control.models import (
     Bus,
     Segment,
@@ -1295,7 +1295,9 @@ class Device:
             bri (optional): Segment brightness, 0-255. Defaults to
                 unchanged.
             col (optional): Color slots, e.g. `[[255, 0, 0], [0, 0, 0],
-                [0, 0, 0]]`. Defaults to unchanged.
+                [0, 0, 0]]`; each slot also accepts a `Color`, a
+                `named_colors.Colors` member, or a hex string. Defaults
+                to unchanged.
             fx (optional): Effect id. Defaults to unchanged.
             sx (optional): Effect speed, 0-255. Defaults to unchanged.
             ix (optional): Effect intensity, 0-255. Defaults to unchanged.
@@ -1365,6 +1367,8 @@ class Device:
         return self._state_kwargs(**kwargs)
 
     def _set_indexed_color(self, color: Color, color_idx: int = 0, seg_id=None) -> "Device":
+        color = ColorUtils.coerce_color(color)
+
         def _with_color_set(seg):
             cur = seg.col if seg.col is not None else [
                 Color(0, 0, 0).list,
@@ -1374,7 +1378,7 @@ class Device:
             cur = list(cur)
             while len(cur) <= color_idx:
                 cur.append(Color(0, 0, 0).list)
-            cur[color_idx] = color.list
+            cur[color_idx] = color
             return cur
 
         if seg_id is not None:
@@ -1394,7 +1398,9 @@ class Device:
         """Queue a primary color (slot 0) change.
 
         Args:
-            color: The new color.
+            color: The new color. Also accepts a
+                `named_colors.Colors` member or a hex string
+                (`ColorUtils.coerce_color()`).
             seg_id: Segment selector (see `Device`). Defaults to all
                 segments.
 
@@ -1407,7 +1413,9 @@ class Device:
         """Queue a secondary (background) color (slot 1) change.
 
         Args:
-            color: The new color.
+            color: The new color. Also accepts a
+                `named_colors.Colors` member or a hex string
+                (`ColorUtils.coerce_color()`).
             seg_id: Segment selector (see `Device`). Defaults to all
                 segments.
 
@@ -1420,7 +1428,9 @@ class Device:
         """Queue a tertiary color (slot 2) change.
 
         Args:
-            color: The new color.
+            color: The new color. Also accepts a
+                `named_colors.Colors` member or a hex string
+                (`ColorUtils.coerce_color()`).
             seg_id: Segment selector (see `Device`). Defaults to all
                 segments.
 
@@ -1439,7 +1449,7 @@ class Device:
         Returns:
             This device, for chaining.
         """
-        from .colors import Colors
+        from .named_colors import Colors
 
         return (
             self.set_primary_color(Colors.BLACK.value, seg_id)

@@ -247,8 +247,13 @@ class Segment:
     Each slot is an RGB or RGBW array. Firmware also accepts hex strings
     (8-digit hex is RRGGBBWW), kelvin and `"r"` on write, but always
     reports arrays. New segments default slot 0 to orange (`0xFFA000`).
-    Diff: appearance, per slot, gated on the active effect's use of the
-    slot and on `lc`; layout n/a, look drift, live drift.
+    On write, each slot also accepts a `Color`, a `named_colors.Colors`
+    member, or a hex string in place of the array -- normalized by
+    `ColorUtils.normalize_col()` on construction and on `update()`. A
+    bare `Color`/`Colors` member/hex string (not wrapped in a list) is
+    treated as a single slot. Diff: appearance, per slot, gated on the
+    active effect's use of the slot and on `lc`; layout n/a, look drift,
+    live drift.
     """
     fx: Optional[Union[int, str]] = field(default=None)
     """Active effect ID (0 to fxcount-1), `"~"`/`"~-"` to step, `"r"` random.
@@ -425,6 +430,8 @@ class Segment:
     def __post_init__(self):
         self._updated: set[str] = set()
         self._unknown: dict[str, Any] = {}
+        if self.col is not None:
+            self.col = ColorUtils.normalize_col(self.col)
 
     @classmethod
     def from_json(cls, data: dict) -> "Segment":
@@ -470,7 +477,10 @@ class Segment:
         """Set fields and mark them for the next command.
 
         Keys that aren't `Segment` fields are ignored. `id` is always
-        marked, since WLED needs it to target a partial update.
+        marked, since WLED needs it to target a partial update. `col` is
+        normalized (`ColorUtils.normalize_col()`), so a `Color`, a named
+        `Colors` member, or a hex string works as a slot alongside plain
+        RGB/RGBW lists.
 
         Args:
             fields: `{field: value}` to apply.
@@ -480,6 +490,8 @@ class Segment:
         """
         for k, v in fields.items():
             if hasattr(self, k):
+                if k == "col" and v is not None:
+                    v = ColorUtils.normalize_col(v)
                 setattr(self, k, v)
                 self._updated.add(k)
         self._updated.add("id")

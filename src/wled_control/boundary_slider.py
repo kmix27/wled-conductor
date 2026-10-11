@@ -11,7 +11,8 @@ from __future__ import annotations
 import asyncio
 from typing import Optional
 
-from .colors import Color, Colors
+from .colors import Color
+from .named_colors import Colors
 
 
 class BoundarySlider:

@@ -1,10 +1,16 @@
 """Color model and small LED-oriented utilities.
 
 `Color` wraps an RGB or RGBW value and exposes it in the shapes WLED
-expects (`list`, `hex`) plus CIELAB for perceptual comparisons.
-`PaletteColor` adds a gradient position for palette stops. `matplotlib`
-is only imported by the `LEDUtils.show_tints()` debug helper, so it isn't
-a hard dependency.
+expects (`list`, `hex`) plus CIELAB for perceptual comparisons; it can be
+built from channel values or a single hex string, and `.show()` renders
+a swatch (`IPython.display.HTML` in a notebook, an ANSI block in a
+terminal). `PaletteColor` adds a gradient position for palette stops.
+`ColorUtils.coerce_color()`/
+`normalize_col()` accept a `Color`, a named-color enum member (see
+`named_colors.Colors`), a hex string, or a plain sequence, and are what
+let a `Segment.col` field take any of those directly. `matplotlib` is
+only imported by the `LEDUtils.show_tints()` debug helper, so it isn't a
+hard dependency.
 """
 
 
@@ -166,16 +172,21 @@ class Color:
     """
 
     def __init__(self, *args):
-        """Build a color from channel values.
+        """Build a color from channel values, or a single hex string.
 
         Args:
             *args: 3 (RGB) or 4 (RGBW) channel values, each an int 0-255
-                or a float 0.0-1.0.
+                or a float 0.0-1.0; or a single `#rrggbb`/`#rrggbbww`
+                string (the `#` is optional), matching the hex forms
+                WLED's own `col` accepts on write.
 
         Raises:
-            ValueError: If a channel value is out of range.
+            ValueError: If a channel value is out of range, or a hex
+                string isn't 6 or 8 hex digits.
             TypeError: If a channel value is neither an int nor a float.
         """
+        if len(args) == 1 and isinstance(args[0], str):
+            args = Color._parse_hex(args[0])
         self.is_rgbw = len(args) == 4
         self._r = CVal(args[0], ColorComponent.R, self.is_rgbw)
         self._g = CVal(args[1], ColorComponent.G, self.is_rgbw)
@@ -195,6 +206,30 @@ class Color:
         else:
             self._w = self.sw = self.white = None
         self.name = None
+
+    @staticmethod
+    def _parse_hex(value: str) -> tuple:
+        """Parse a `#rrggbb`/`#rrggbbww` string into channel ints.
+
+        Args:
+            value: The hex string; a leading `#` is optional.
+
+        Returns:
+            A 3-tuple (RGB) or 4-tuple (RGBW) of ints 0-255.
+
+        Raises:
+            ValueError: If `value` isn't 6 or 8 hex digits.
+        """
+        digits = value[1:] if value.startswith("#") else value
+        if len(digits) not in (6, 8):
+            raise ValueError(
+                f"Hex color must be 6 (#rrggbb) or 8 (#rrggbbww) hex "
+                f"digits, got {value!r}"
+            )
+        try:
+            return tuple(int(digits[i : i + 2], 16) for i in range(0, len(digits), 2))
+        except ValueError as e:
+            raise ValueError(f"Invalid hex color {value!r}") from e
 
     @property
     def hex(self) -> str:
@@ -278,6 +313,37 @@ class Color:
         """
         return ColorUtils.delta_e_cie76(self, other)
 
+    def show(self):
+        """Display a swatch of this color.
+
+        In a Jupyter/IPython context (detected by whether
+        `IPython.display` imports), returns an `IPython.display.HTML`
+        swatch -- rendered automatically if this call is a cell's last
+        expression, otherwise pass the result to
+        `IPython.display.display()`. Without IPython installed, prints a
+        true-color ANSI swatch to the terminal instead; either way,
+        there's no hard dependency.
+
+        Returns:
+            An `IPython.display.HTML` object, or `None` when it printed
+            to the terminal instead.
+        """
+        label = f"{self.name} {self.hex}" if self.name else self.hex
+        try:
+            from IPython.display import HTML
+        except ImportError:
+            HTML = None
+        if HTML is not None:
+            text_color = "#000" if self.lum >= 140 else "#fff"
+            return HTML(
+                '<div style="display:inline-block; padding:10px 18px; '
+                f"background:{self.hex}; color:{text_color}; "
+                'font:13px monospace; border-radius:6px; '
+                f'border:1px solid rgba(0,0,0,.25);">{label}</div>'
+            )
+        print(f"\033[48;2;{self.red};{self.green};{self.blue}m      \033[0m {label}")
+        return None
+
     def __str__(self) -> str:
         return self.hex
 
@@ -311,21 +377,8 @@ class PaletteColor(Color):
         super().__init__(*args[1:])
 
 
-class Colors(Enum):
-    """A few named, ready-made `Color` instances (use `.value`)."""
-
-    RED = [255, 0, 0]
-    BLACK = [0, 0, 0]
-    GREEN = [0, 255, 0]
-    WHITE = [255, 255, 255]
-
-    def __init__(self, args):
-        self._value_ = Color(*args)
-        self.value._set_name(self.name)
-
-
 class ColorUtils:
-    """Color-space conversion and distance helpers (static methods)."""
+    """Color-space conversion, distance and color-literal helpers (static methods)."""
 
     def __init__():
         pass
@@ -426,6 +479,59 @@ class ColorUtils:
 
         return mean([c.to_lab()[0] for c in colors])
 
+    @staticmethod
+    def coerce_color(value) -> list:
+        """Normalize one color value to the list WLED's `col` expects.
+
+        Accepts the shapes a caller might reasonably pass for a single
+        color slot: a `Color`, an `Enum` member whose `.value` is a
+        `Color` (e.g. `named_colors.Colors`), a hex string (`Color`'s
+        hex forms), or a plain RGB/RGBW sequence, passed through as a
+        list. Anything else is returned unchanged, so a step/random
+        sentinel string (`"r"`) still reaches WLED as written.
+
+        Args:
+            value: The color slot to normalize.
+
+        Returns:
+            An RGB/RGBW list, or `value` itself if it wasn't one of the
+            recognized color shapes.
+        """
+        if isinstance(value, Color):
+            return value.list
+        if isinstance(value, Enum) and isinstance(value.value, Color):
+            return value.value.list
+        if isinstance(value, str):
+            try:
+                return Color(value).list
+            except ValueError:
+                return value  # not hex -- e.g. a "r" sentinel or kelvin
+        if isinstance(value, (list, tuple)):
+            return list(value)
+        return value
+
+    @staticmethod
+    def normalize_col(col: Optional[list]) -> Optional[list]:
+        """Normalize a `Segment.col` value into WLED-ready color slots.
+
+        A bare `Color`, `Colors` enum member, or hex string is treated as
+        a single slot and wrapped in a list; each slot of an already-list
+        `col` is normalized with `coerce_color()`. Lets callers write
+        `col=[Colors.ReddishPurple, Colors.YellowOrange]` (or a single
+        `col=Colors.Red`) instead of unwrapping `.value.list` by hand.
+
+        Args:
+            col: The `col` value to normalize, or `None`.
+
+        Returns:
+            `None` if `col` is `None`, else the normalized slot list.
+        """
+        if col is None:
+            return None
+        if isinstance(col, (Color, Enum, str)):
+            col = [col]
+        return [ColorUtils.coerce_color(slot) for slot in col]
+
 
 class LEDUtils:
     """Standalone helpers that don't belong to a Device or Installation."""
@@ -506,7 +612,7 @@ class LEDUtils:
                 )
             )
         side = int(np.ceil(np.sqrt(n)))
-        padded = colors + [Colors.BLACK.value] * (side * side - len(colors))
+        padded = colors + [Color(0, 0, 0)] * (side * side - len(colors))
         rgb = np.array([c.list for c in padded], dtype=np.uint8).reshape(side, side, 3)
         plt.imshow(rgb, interpolation="none", aspect="auto")
         plt.show()

@@ -75,7 +75,8 @@ from wled_control.boundary_finder import BoundaryIndexStore, BusIdentity, Device
 from wled_control.preset_sync import SyncedPresetStore
 from wled_control.device_state import DeviceStateStore
 from wled_control.config import InstallationConfig, LayoutEntry
-from wled_control.colors import Color, Colors
+from wled_control.colors import Color
+from wled_control.named_colors import Colors
 from wled_control.device import Device, _normalize_named_entry
 from wled_control.layout_plan import LayoutPlan
 from wled_control.models import Segment, State
@@ -2408,7 +2409,9 @@ class Installation:
             bri (optional): Segment brightness, 0-255. Defaults to
                 unchanged.
             col (optional): Color slots, e.g. `[[255, 0, 0], [0, 0, 0],
-                [0, 0, 0]]`. Defaults to unchanged.
+                [0, 0, 0]]`; each slot also accepts a `Color`, a
+                `named_colors.Colors` member, or a hex string. Defaults
+                to unchanged.
             fx (optional): Effect id. Defaults to unchanged.
             sx (optional): Effect speed, 0-255. Defaults to unchanged.
             ix (optional): Effect intensity, 0-255. Defaults to unchanged.
@@ -2620,7 +2623,9 @@ class Installation:
         """Queue a primary color (slot 0) for every segment.
 
         Args:
-            color: The new color.
+            color: The new color. Also accepts a
+                `named_colors.Colors` member or a hex string
+                (`ColorUtils.coerce_color()`).
 
         Returns:
             This installation, for chaining.
@@ -2631,7 +2636,9 @@ class Installation:
         """Queue a secondary (background) color (slot 1) for every segment.
 
         Args:
-            color: The new color.
+            color: The new color. Also accepts a
+                `named_colors.Colors` member or a hex string
+                (`ColorUtils.coerce_color()`).
 
         Returns:
             This installation, for chaining.
@@ -2642,7 +2649,9 @@ class Installation:
         """Queue a tertiary color (slot 2) for every segment.
 
         Args:
-            color: The new color.
+            color: The new color. Also accepts a
+                `named_colors.Colors` member or a hex string
+                (`ColorUtils.coerce_color()`).
 
         Returns:
             This installation, for chaining.
