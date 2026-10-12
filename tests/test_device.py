@@ -63,16 +63,6 @@ async def test_illuminate_index_default_targets_single_segment(fake_wled):
     assert seg_cmd["i"] == [12, [255, 0, 0]]
 
 
-async def test_illuminate_index_none_targets_all_segments_same_encoding(fake_wled):
-    # Regression test: the seg_id=None branch used to encode the color as a
-    # hex string while the single-segment branch used an RGB list.
-    d = await make_device(fake_wled)
-    d.illuminate_index(12, Colors.RED.value, seg_id=None)
-    cmd = d.state.tocommand()
-    for seg_cmd in cmd["seg"]:
-        assert seg_cmd["i"] == [12, [255, 0, 0]]
-
-
 async def test_named_segment_addressing(fake_wled):
     d = await make_device(fake_wled, named=NAMED)
     d.set_seg_kwargs("string_01", bri=50)
@@ -146,9 +136,9 @@ async def test_create_now_builds_palettes_automatically(fake_wled):
     """Behavior change, 2026-08-25 (PaletteIndexStore rework, confirmed
     with the user): Device.create() now calls index_mutable_palettes()
     unconditionally, so .palettes/.palette_data are populated right after
-    create() returns -- no separate opt-in build_palettes() call needed
-    (though it, and index_mutable_palettes()/setup_palette_index()
-    directly, still exist for an explicit re-index). This supersedes the
+    create() returns -- no separate opt-in palette build call needed
+    (update_palettes()/setup_palette_index() still exist for an explicit
+    re-index). This supersedes the
     old test_palettes_predefined_none_before_build_palettes, which
     asserted the opposite (the old, deliberately opt-in design)."""
     d = await make_device(fake_wled)
@@ -176,13 +166,13 @@ async def test_palettes_predefined_none_before_index_ever_runs(fake_wled):
     assert d.palette_data is None
 
 
-async def test_build_palettes_wires_up_device_palettes(fake_wled):
+async def test_update_palettes_wires_up_device_palettes(fake_wled):
     ip = "10.0.0.91"
     fake_wled._blobs[ip] = make_json_blob(ip)
     fake_wled._blobs[ip]["_palx_entries"] = {200: [[0, 255, 0, 0], [255, 0, 0, 255]]}
 
     d = await Device.create(ip)
-    result = await d.build_palettes()
+    result = await d.update_palettes()
 
     assert isinstance(d.palettes, DevicePalettes)
     assert result is d.palettes
@@ -190,9 +180,9 @@ async def test_build_palettes_wires_up_device_palettes(fake_wled):
     assert d.palettes._pal[200].name == "custom_0"
 
 
-async def test_build_palettes_is_version_aware_for_pre_v16_firmware(fake_wled):
+async def test_update_palettes_is_version_aware_for_pre_v16_firmware(fake_wled):
     """Integration coverage for the 2026-08-25 fix, end to end through
-    Device.build_palettes() (not just DevicePalettes directly): on pre-16
+    Device.update_palettes() (not just DevicePalettes directly): on pre-16
     firmware, a custom palette sitting at a high id (255-down, not
     200-down) must still classify as 'custom' -- confirmed against real
     ESP8266/ESP32 hardware running pre-16 firmware, see
@@ -207,7 +197,7 @@ async def test_build_palettes_is_version_aware_for_pre_v16_firmware(fake_wled):
     fake_wled._blobs[ip]["_palx_entries"] = {255: [[0, 255, 0, 0]], 254: [[0, 0, 255, 0]]}
 
     d = await Device.create(ip)
-    await d.build_palettes()
+    await d.update_palettes()
 
     assert d.palettes._pal[255].ptype == "custom"
     assert d.palettes._pal[255].name == "custom_0"

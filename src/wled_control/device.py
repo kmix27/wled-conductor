@@ -352,7 +352,7 @@ class Device:
     def _update_post_history(self,data:dict[any,any])-> None:
         self.post_history = self._keep_last_n([data] + self.post_history, 100 )
 
-    async def post(self, uri, data=None):
+    async def _post(self, uri, data=None):
         """Send a raw POST request to the controller.
 
         Args:
@@ -635,17 +635,6 @@ class Device:
         await self.build_distance_data(store=store, top_n=10)
         return self.palettes
 
-    async def build_palettes(self) -> "DevicePalettes":
-        """Build palettes; alias for `update_palettes()`.
-
-        Kept for existing callers. Prefer `update_palettes()` or
-        `setup_palette_index()`.
-
-        Returns:
-            The rebuilt palettes (also set on `self.palettes`).
-        """
-        return await self.update_palettes()
-
     async def build_distance_data(
         self, store: Optional[PaletteIndexStore] = None, top_n: int = 10
     ) -> None:
@@ -674,8 +663,8 @@ class Device:
         if self.palettes is None:
             raise RuntimeError(
                 f"{self!r}.palettes hasn't been built yet -- call "
-                "`await device.build_palettes()` (or "
-                "update_palettes()/setup_palette_index()) first."
+                "`await device.update_palettes()` (or "
+                "setup_palette_index()) first."
             )
         store = store or PaletteIndexStore()
         identity = self._palette_identity()
@@ -707,7 +696,7 @@ class Device:
         Args:
             data: The `/json/state` command body.
         """
-        new_state = await self.post(uri=API.STATE, data=data)
+        new_state = await self._post(uri=API.STATE, data=data)
         self.state = State.from_json(new_state)
         self._update_post_history(data=data)
 
@@ -1534,20 +1523,16 @@ class Device:
             .set_tertiary_color(Colors.BLACK.value, seg_id)
         )
 
-    def illuminate_index(self, idx: int, color: Color, seg_id: Optional[int] = 0) -> "Device":
+    def illuminate_index(self, idx: int, color: Color, seg_id: int = 0) -> "Device":
         """Queue setting one pixel to a color (via the segment `i` field).
 
         Args:
             idx: The pixel index, local to the segment.
             color: The color to set.
-            seg_id: A single segment id. `None` sends the same command to
-                every segment.
+            seg_id: The segment id.
 
         Returns:
             This device, for chaining.
         """
-        if seg_id is not None:
-            self.state.seg_id_update(seg_id, {"i": [idx, color.list]})
-        else:
-            self.state.seg_update({"i": [idx, color.list]})
+        self.state.seg_id_update(seg_id, {"i": [idx, color.list]})
         return self

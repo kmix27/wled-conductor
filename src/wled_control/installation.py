@@ -84,6 +84,7 @@ from wled_control.models import Segment, State
 from wled_control.segment_diff import (
     Category,
     LayoutDriftReport,
+    LayoutDriftReports,
     compare_layout,
     geometry_mismatches,
     layout_entries_changes,
@@ -497,21 +498,45 @@ class Installation:
         bus = await self._bus_identity_for(device, global_index)
         self.boundaries.mark(self._identity_for(ctr_name), bus, label, index, global_index)
     
-    async def mark_uniform_boundary(self, ctr_name:str, label:str,  index:int ) -> None:
-        """Record the same boundary label at the same index on every segment.
+    async def mark_uniform_boundary(self, ctr_name: str, label: str, index: int) -> None:
+        """Record the same boundary label at the same index on every bus.
 
-        Calls `mark_boundary()` once per segment, so it's only correct when
-        segments map 1:1 onto physical strings. `mark_bus_bounds()` avoids
-        that assumption.
+        For controllers whose strings share one physical pattern (e.g. every
+        string of a tree runs trunk then branch). `index` is local to each
+        bus (its first pixel is 0) and resolved from bus geometry
+        (`Device.buses`), not through segments, so the result doesn't
+        depend on which layout is applied. Fetches `device.buses` first if
+        needed.
 
         Args:
             ctr_name: The controller.
             label: The boundary label.
-            index: The segment-local pixel index, applied to each segment.
+            index: The bus-local pixel index, applied to each bus.
+
+        Raises:
+            ValueError: If `index` is past the end of any bus, or a bus is
+                missing `start`/`len` data. Checked before anything is
+                recorded.
         """
         device = self._ctrl[ctr_name]
-        for i in range(device.n_seg):
-            await self.mark_boundary(ctr_name, label, index, i )
+        if device.buses is None:
+            await device.fetch_buses()
+        for bus in device.buses:
+            if bus.start is None or bus.len is None:
+                raise ValueError(
+                    f"{device!r}: bus {bus.pin!r} is missing start/len data "
+                    "from /json/cfg -- can't resolve a bus-local index."
+                )
+            if not 0 <= index < bus.len:
+                raise ValueError(
+                    f"{device!r}: index {index} is outside bus {bus.pin!r} "
+                    f"(length {bus.len}); nothing was recorded."
+                )
+        identity = self._identity_for(ctr_name)
+        for bus in device.buses:
+            self.boundaries.mark(
+                identity, BusIdentity.from_bus(bus), label, index, bus.start + index
+            )
 
     async def mark_bus_bounds(
         self, ctr_name: str, start_label: str = "bus_start", end_label: str = "bus_end"
@@ -1202,7 +1227,7 @@ class Installation:
 
     async def layout_drift(
         self, ctrl_name: Optional[str] = None, layout_name: Optional[str] = None
-    ) -> dict[str, LayoutDriftReport]:
+    ) -> LayoutDriftReports:
         """Check whether each controller's live segments match its layout.
 
         Read-only: one concurrent `GET /json` per controller; nothing is
@@ -1239,8 +1264,10 @@ class Installation:
                 applied or inferred one.
 
         Returns:
-            `{ctrl_name: LayoutDriftReport}`. An unreachable controller
-            gets a report with `error` set instead of failing the call.
+            `{ctrl_name: LayoutDriftReport}`, which prints (or displays
+            in a notebook) as every report's summary. An unreachable
+            controller gets a report with `error` set instead of failing
+            the call.
 
         Raises:
             KeyError: If `ctrl_name` isn't a controller here.
@@ -1260,7 +1287,7 @@ class Installation:
         results = await asyncio.gather(
             *(self._ctrl[n].fetch_live() for n in targets), return_exceptions=True
         )
-        reports: dict[str, LayoutDriftReport] = {}
+        reports = LayoutDriftReports()
         for name, result in zip(targets, results):
             if isinstance(result, (WLEDConnectionError, WLEDInvalidResponseError)):
                 reports[name] = LayoutDriftReport(name, None, "error", error=result)
@@ -1371,23 +1398,6 @@ class Installation:
                     "set_layout() (e.g. a preset carrying segment geometry)?"
                 )
         return report
-
-    async def print_layout_drift(
-        self, ctrl_name: Optional[str] = None, layout_name: Optional[str] = None
-    ) -> dict[str, LayoutDriftReport]:
-        """Run `layout_drift()` and print one summary per controller.
-
-        Args:
-            ctrl_name: Report on this controller only. Defaults to all.
-            layout_name: Compare against this layout instead of the
-                applied or inferred one.
-
-        Returns:
-            The reports, as from `layout_drift()`.
-        """
-        reports = await self.layout_drift(ctrl_name, layout_name)
-        print("\n".join(r.summary() for r in reports.values()))
-        return reports
 
     async def ruler_sweep(
         self,
@@ -2100,10 +2110,6 @@ class Installation:
         [c.bri(val) for c in self.ctrl]
         return self
 
-    def _resolve_by_kwd(self, seg_kwd: str) -> dict[int, list[int]]:
-        """Resolve a name-substring selector; see `_resolve_selector()`."""
-        return self._resolve_selector(seg_kwd=seg_kwd)
-
     def _resolve_selector(
         self,
         seg_kwd: Optional[str | list[str]] = None,
@@ -2404,6 +2410,38 @@ class Installation:
         """
         return set(self.tag_idx.get(tag, set()))
 
+    def _per_ctrl_targets(
+        self, seg_kwd, seg_id, seg_tags, tag_mode, where_tags, exclude_kwd
+    ) -> dict[int, object]:
+        """Resolve `seg()`-style selectors to a segment selector per controller.
+
+        Args:
+            seg_kwd: A name substring, or a list matching any of them.
+            seg_id: A per-controller segment selector, used only when no
+                other selector is given.
+            seg_tags: Tags to match, per `tag_mode`.
+            tag_mode: `"any"` or `"all"`.
+            where_tags: A boolean tag expression (see `tag_query`).
+            exclude_kwd: Drop names containing this substring.
+
+        Returns:
+            `{ctrl_index: selector}`: matched segment ids when any name or
+            tag selector is given (controllers with no match left out),
+            else `seg_id` for every controller.
+
+        Raises:
+            ValueError: If `tag_mode` is invalid.
+            TagQuerySyntaxError: If `where_tags` doesn't parse.
+        """
+        if (
+            seg_kwd is not None
+            or seg_tags is not None
+            or where_tags is not None
+            or exclude_kwd is not None
+        ):
+            return self._resolve_selector(seg_kwd, seg_tags, tag_mode, where_tags, exclude_kwd)
+        return {i: seg_id for i in range(len(self.ctrl))}
+
     def seg(
         self,
         seg_kwd=None,
@@ -2468,16 +2506,9 @@ class Installation:
             ValueError: If `tag_mode` is invalid.
             TagQuerySyntaxError: If `where_tags` doesn't parse.
         """
-        if (
-            seg_kwd is not None
-            or seg_tags is not None
-            or where_tags is not None
-            or exclude_kwd is not None
-        ):
-            idx = self._resolve_selector(seg_kwd, seg_tags, tag_mode, where_tags, exclude_kwd)
-            [c.set_seg_kwargs(seg_id=idx.get(i), **kwargs) for i, c in enumerate(self.ctrl) if i in idx]
-        else:
-            [c.set_seg_kwargs(seg_id, **kwargs) for c in self.ctrl]
+        targets = self._per_ctrl_targets(seg_kwd, seg_id, seg_tags, tag_mode, where_tags, exclude_kwd)
+        for cidx, sid in targets.items():
+            self.ctrl[cidx].set_seg_kwargs(sid, **kwargs)
         return self
 
     def state(self, **kwargs) -> "Installation":
@@ -2534,12 +2565,15 @@ class Installation:
     ) -> "Installation":
         """Queue an effect change on the selected segments.
 
+        Shorthand for `seg(fx=...)`, with the same selectors.
+
         Args:
             eff_id: Effect id. Ids differ across firmware versions, so
                 check each controller's `effects` list.
             seg_kwd: A name substring, or a list matching any of them.
-            seg_id: A per-controller segment selector, used only when no
-                other selector is given. Defaults to all segments.
+            seg_id: A per-controller segment selector (see `Device`), used
+                only when no other selector is given. Defaults to all
+                segments.
             seg_tags: Tags to match, per `tag_mode`.
             tag_mode: `"any"` or `"all"`.
             where_tags: A boolean tag expression (see `tag_query`).
@@ -2548,17 +2582,7 @@ class Installation:
         Returns:
             This installation, for chaining.
         """
-        if (
-            seg_kwd is not None
-            or seg_tags is not None
-            or where_tags is not None
-            or exclude_kwd is not None
-        ):
-            idx = self._resolve_selector(seg_kwd, seg_tags, tag_mode, where_tags, exclude_kwd)
-            [c.set_effect(eff_id, seg_id=idx.get(i)) for i, c in enumerate(self.ctrl) if i in idx]
-        else:
-            [c.set_effect(eff_id, seg_id=seg_id) for c in self.ctrl]
-        return self
+        return self.seg(seg_kwd, seg_id, seg_tags, tag_mode, where_tags, exclude_kwd, fx=eff_id)
 
     def pal(
         self,
@@ -2572,11 +2596,14 @@ class Installation:
     ) -> "Installation":
         """Queue a palette change on the selected segments.
 
+        Shorthand for `seg(pal=...)`, with the same selectors.
+
         Args:
             val: Palette id.
             seg_kwd: A name substring, or a list matching any of them.
-            seg_id: A per-controller segment selector, used only when no
-                other selector is given. Defaults to all segments.
+            seg_id: A per-controller segment selector (see `Device`), used
+                only when no other selector is given. Defaults to all
+                segments.
             seg_tags: Tags to match, per `tag_mode`.
             tag_mode: `"any"` or `"all"`.
             where_tags: A boolean tag expression (see `tag_query`).
@@ -2585,17 +2612,7 @@ class Installation:
         Returns:
             This installation, for chaining.
         """
-        if (
-            seg_kwd is not None
-            or seg_tags is not None
-            or where_tags is not None
-            or exclude_kwd is not None
-        ):
-            idx = self._resolve_selector(seg_kwd, seg_tags, tag_mode, where_tags, exclude_kwd)
-            [c.set_pal(val, seg_id=idx.get(i)) for i, c in enumerate(self.ctrl) if i in idx]
-        else:
-            [c.set_pal(val, seg_id=seg_id) for c in self.ctrl]
-        return self
+        return self.seg(seg_kwd, seg_id, seg_tags, tag_mode, where_tags, exclude_kwd, pal=val)
 
     def speed(
         self,
@@ -2609,11 +2626,14 @@ class Installation:
     ) -> "Installation":
         """Queue an effect speed change on the selected segments.
 
+        Shorthand for `seg(sx=...)`, with the same selectors.
+
         Args:
             val: Effect speed, 0-255.
             seg_kwd: A name substring, or a list matching any of them.
-            seg_id: A per-controller segment selector, used only when no
-                other selector is given. Defaults to all segments.
+            seg_id: A per-controller segment selector (see `Device`), used
+                only when no other selector is given. Defaults to all
+                segments.
             seg_tags: Tags to match, per `tag_mode`.
             tag_mode: `"any"` or `"all"`.
             where_tags: A boolean tag expression (see `tag_query`).
@@ -2622,60 +2642,115 @@ class Installation:
         Returns:
             This installation, for chaining.
         """
-        if (
-            seg_kwd is not None
-            or seg_tags is not None
-            or where_tags is not None
-            or exclude_kwd is not None
-        ):
-            idx = self._resolve_selector(seg_kwd, seg_tags, tag_mode, where_tags, exclude_kwd)
-            [c.set_speed(val, seg_id=idx.get(i)) for i, c in enumerate(self.ctrl) if i in idx]
-        else:
-            [c.set_speed(val, seg_id=seg_id) for c in self.ctrl]
+        return self.seg(seg_kwd, seg_id, seg_tags, tag_mode, where_tags, exclude_kwd, sx=val)
+
+    def _indexed_color(
+        self, color: Color, color_idx: int, seg_kwd, seg_id, seg_tags, tag_mode, where_tags, exclude_kwd
+    ) -> "Installation":
+        """Queue one color slot on the selected segments; see `primary()`."""
+        targets = self._per_ctrl_targets(seg_kwd, seg_id, seg_tags, tag_mode, where_tags, exclude_kwd)
+        for cidx, sid in targets.items():
+            self.ctrl[cidx]._set_indexed_color(color, color_idx, sid)
         return self
 
-    def _indexed_color(self, color: Color, color_idx: int) -> "Installation":
-        [c._set_indexed_color(color, color_idx) for c in self.ctrl]
-        return self
+    def primary(
+        self,
+        color: Color,
+        seg_kwd=None,
+        seg_id=None,
+        seg_tags=None,
+        tag_mode="any",
+        where_tags=None,
+        exclude_kwd=None,
+    ) -> "Installation":
+        """Queue a primary color (slot 0) on the selected segments.
 
-    def primary(self, color: Color) -> "Installation":
-        """Queue a primary color (slot 0) for every segment.
-
-        Args:
-            color: The new color. Also accepts a
-                `named_colors.Colors` member or a hex string
-                (`ColorUtils.coerce_color()`).
-
-        Returns:
-            This installation, for chaining.
-        """
-        return self._indexed_color(color, 0)
-
-    def secondary(self, color: Color) -> "Installation":
-        """Queue a secondary (background) color (slot 1) for every segment.
+        Sets only that slot, keeping each segment's other colors. Selectors
+        work as in `seg()`.
 
         Args:
             color: The new color. Also accepts a
                 `named_colors.Colors` member or a hex string
                 (`ColorUtils.coerce_color()`).
+            seg_kwd: A name substring, or a list matching any of them.
+            seg_id: A per-controller segment selector (see `Device`), used
+                only when no other selector is given. Defaults to all
+                segments.
+            seg_tags: Tags to match, per `tag_mode`.
+            tag_mode: `"any"` or `"all"`.
+            where_tags: A boolean tag expression (see `tag_query`).
+            exclude_kwd: Drop names containing this substring.
 
         Returns:
             This installation, for chaining.
         """
-        return self._indexed_color(color, 1)
+        return self._indexed_color(color, 0, seg_kwd, seg_id, seg_tags, tag_mode, where_tags, exclude_kwd)
 
-    def tertiary(self, color: Color) -> "Installation":
-        """Queue a tertiary color (slot 2) for every segment.
+    def secondary(
+        self,
+        color: Color,
+        seg_kwd=None,
+        seg_id=None,
+        seg_tags=None,
+        tag_mode="any",
+        where_tags=None,
+        exclude_kwd=None,
+    ) -> "Installation":
+        """Queue a secondary color (slot 1) on the selected segments.
+
+        The background color for most effects. Sets only that slot, keeping each segment's other colors. Selectors
+        work as in `seg()`.
 
         Args:
             color: The new color. Also accepts a
                 `named_colors.Colors` member or a hex string
                 (`ColorUtils.coerce_color()`).
+            seg_kwd: A name substring, or a list matching any of them.
+            seg_id: A per-controller segment selector (see `Device`), used
+                only when no other selector is given. Defaults to all
+                segments.
+            seg_tags: Tags to match, per `tag_mode`.
+            tag_mode: `"any"` or `"all"`.
+            where_tags: A boolean tag expression (see `tag_query`).
+            exclude_kwd: Drop names containing this substring.
 
         Returns:
             This installation, for chaining.
         """
-        return self._indexed_color(color, 2)
+        return self._indexed_color(color, 1, seg_kwd, seg_id, seg_tags, tag_mode, where_tags, exclude_kwd)
+
+    def tertiary(
+        self,
+        color: Color,
+        seg_kwd=None,
+        seg_id=None,
+        seg_tags=None,
+        tag_mode="any",
+        where_tags=None,
+        exclude_kwd=None,
+    ) -> "Installation":
+        """Queue a tertiary color (slot 2) on the selected segments.
+
+        Sets only that slot, keeping each segment's other colors. Selectors
+        work as in `seg()`.
+
+        Args:
+            color: The new color. Also accepts a
+                `named_colors.Colors` member or a hex string
+                (`ColorUtils.coerce_color()`).
+            seg_kwd: A name substring, or a list matching any of them.
+            seg_id: A per-controller segment selector (see `Device`), used
+                only when no other selector is given. Defaults to all
+                segments.
+            seg_tags: Tags to match, per `tag_mode`.
+            tag_mode: `"any"` or `"all"`.
+            where_tags: A boolean tag expression (see `tag_query`).
+            exclude_kwd: Drop names containing this substring.
+
+        Returns:
+            This installation, for chaining.
+        """
+        return self._indexed_color(color, 2, seg_kwd, seg_id, seg_tags, tag_mode, where_tags, exclude_kwd)
 
     def offsets(
         self,
@@ -2804,74 +2879,40 @@ class Installation:
             return seg.stop - seg.start
         return seg.len or 0
 
-    def reverse(self, seg_id=None) -> "Installation":
-        """Queue reversing segments on every controller.
-
-        Args:
-            seg_id: A per-controller segment selector (see `Device`).
-                Defaults to all segments.
+    def on(self) -> "Installation":
+        """Queue turning every controller on.
 
         Returns:
             This installation, for chaining.
         """
-        [c.reverse(seg_id) for c in self.ctrl]
+        [c.on() for c in self.ctrl]
         return self
 
-    def unreverse(self, seg_id=None) -> "Installation":
-        """Queue un-reversing segments on every controller.
-
-        Args:
-            seg_id: A per-controller segment selector (see `Device`).
-                Defaults to all segments.
+    def off(self) -> "Installation":
+        """Queue turning every controller off.
 
         Returns:
             This installation, for chaining.
         """
-        [c.unreverse(seg_id) for c in self.ctrl]
+        [c.off() for c in self.ctrl]
         return self
 
-    def mirror(self, seg_id=None) -> "Installation":
-        """Queue mirroring segments on every controller.
+    async def on_sync(self):
+        """Turn every controller on now: `on().sync()`.
 
-        Args:
-            seg_id: A per-controller segment selector (see `Device`).
-                Defaults to all segments.
+        Anything else already queued is pushed with it.
 
         Returns:
-            This installation, for chaining.
+            Each controller's `update()` result, as from `sync()`.
         """
-        [c.set_seg_kwargs(seg_id, mi=True) for c in self.ctrl]
-        return self
+        return await self.on().sync()
 
-    def unmirror(self, seg_id=None) -> "Installation":
-        """Queue un-mirroring segments on every controller.
+    async def off_sync(self):
+        """Turn every controller off now: `off().sync()`.
 
-        Args:
-            seg_id: A per-controller segment selector (see `Device`).
-                Defaults to all segments.
+        Anything else already queued is pushed with it.
 
         Returns:
-            This installation, for chaining.
+            Each controller's `update()` result, as from `sync()`.
         """
-        [c.set_seg_kwargs(seg_id, mi=False) for c in self.ctrl]
-        return self
-
-    async def save(self, preset_id: int):
-        """Save the current state to a preset on every controller, now.
-
-        Pushes immediately. Prefer `sync_save()`, which checks for free
-        ids and records the preset as synced.
-
-        Args:
-            preset_id: The preset id, 1-250.
-        """
-        await self.state(psave=preset_id).sync()
-
-    async def on(self):
-        """Turn every controller on, now (pushes immediately)."""
-        await self.state(on=True).sync()
-
-    async def off(self):
-        """Turn every controller off, now (pushes immediately)."""
-        await self.state(on=False).sync()
-
+        return await self.off().sync()

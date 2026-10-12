@@ -141,6 +141,53 @@ async def test_eff_respects_seg_kwd(fake_wled):
     assert len(c1_touched) == 1 and c1_touched[0]["id"] == 0 and c1_touched[0]["fx"] == 9
 
 
+async def test_color_setters_respect_selectors_and_keep_other_slots(fake_wled):
+    install = await create_installation(FAKE_INSTALL)
+    install.seg(col=[[1, 1, 1], [2, 2, 2], [3, 3, 3]])
+    await install.sync()
+
+    install.secondary([9, 9, 9], seg_kwd="eave")
+
+    touched = {
+        (dev.ctrl_name, seg.id): seg.tocommand()
+        for dev in install.ctrl
+        for seg in dev.state.seg
+        if seg.tocommand()
+    }
+    assert set(touched) == {("c0", 1), ("c1", 0)}
+    for cmd in touched.values():
+        assert cmd["col"] == [[1, 1, 1], [9, 9, 9], [3, 3, 3]]
+
+
+async def test_primary_without_selector_reaches_every_segment(fake_wled):
+    install = await create_installation(FAKE_INSTALL)
+    install.primary([5, 6, 7])
+    for dev in install.ctrl:
+        for seg in dev.state.seg:
+            assert seg.tocommand()["col"][0] == [5, 6, 7]
+
+
+async def test_on_off_queue_and_chain_like_device(fake_wled):
+    install = await create_installation(FAKE_INSTALL)
+    posts = [len(d.post_history) for d in install.ctrl]
+
+    assert install.off() is install
+    assert [len(d.post_history) for d in install.ctrl] == posts  # nothing pushed yet
+    assert all(d.state.on is False for d in install.ctrl)
+
+    await install.on().sync()
+    assert all(d.post_history[0].get("on") is True for d in install.ctrl)
+
+
+async def test_on_sync_and_off_sync_push_immediately(fake_wled):
+    install = await create_installation(FAKE_INSTALL)
+
+    await install.off_sync()
+    assert all(d.post_history[0].get("on") is False for d in install.ctrl)
+    await install.on_sync()
+    assert all(d.post_history[0].get("on") is True for d in install.ctrl)
+
+
 async def test_offsets_rejects_unknown_mode(fake_wled):
     install = await create_installation(FAKE_INSTALL)
     with pytest.raises(ValueError):
@@ -525,6 +572,53 @@ async def test_mark_bus_bounds_uses_custom_labels(fake_wled, tmp_path):
             "string_end": {"local": 49, "global": 49},
         }
     }
+
+
+async def test_mark_uniform_boundary_marks_every_bus_whatever_the_segments(fake_wled, tmp_path):
+    # Two buses but only one segment spanning both: resolving through
+    # segments (the old behavior) would mark bus 0 only. Bus geometry marks
+    # each bus at its own local index.
+    ip = "10.0.0.89"
+    fake_wled._blobs[ip] = make_json_blob(
+        ip,
+        n_seg=1,
+        seg_len=260,
+        buses=[
+            {"pin": [16], "start": 0, "len": 130},
+            {"pin": [17], "start": 130, "len": 130},
+        ],
+    )
+    install = await Installation.create(
+        {"t0": {"ip": ip}}, boundary_store_path=tmp_path / "boundaries.json"
+    )
+
+    await install.mark_uniform_boundary("t0", "trunk_end", 39)
+
+    assert install.get_boundaries_all("t0") == {
+        "pin:16": {"trunk_end": {"local": 39, "global": 39}},
+        "pin:17": {"trunk_end": {"local": 39, "global": 169}},
+    }
+
+
+async def test_mark_uniform_boundary_rejects_index_past_a_bus_before_marking(fake_wled, tmp_path):
+    ip = "10.0.0.88"
+    fake_wled._blobs[ip] = make_json_blob(
+        ip,
+        n_seg=2,
+        seg_len=130,
+        buses=[
+            {"pin": [16], "start": 0, "len": 130},
+            {"pin": [17], "start": 130, "len": 91},
+        ],
+    )
+    install = await Installation.create(
+        {"t0": {"ip": ip}}, boundary_store_path=tmp_path / "boundaries.json"
+    )
+
+    with pytest.raises(ValueError, match="outside bus"):
+        await install.mark_uniform_boundary("t0", "upper_branch_start", 100)
+
+    assert install.get_boundaries_all("t0") == {}
 
 
 async def test_mark_bus_bounds_fetches_buses_lazily(fake_wled, tmp_path):
@@ -1402,7 +1496,7 @@ async def test_boundary_overlay_seg_kwd_collision_is_expected(fake_wled, tmp_pat
 
     install.set_layout("boundary_overlay")
 
-    matched = install._resolve_by_kwd("trunk")
+    matched = install._resolve_selector(seg_kwd="trunk")
     device = install._ctrl["t0"]
     cidx = install.ctrl.index(device)
     matched_names = {
@@ -2192,13 +2286,14 @@ async def test_active_layout_rolls_back_on_failed_push(fake_wled):
     assert install.c0.active_layout == "halves"
 
 
-async def test_print_layout_drift_prints_every_summary(fake_wled, capsys):
+async def test_layout_drift_reports_print_as_every_summary(fake_wled):
     install = await Installation.create(DRIFT_CFG)
     await install.set_layout("halves", "c0").sync()
-    capsys.readouterr()
-    reports = await install.print_layout_drift()
-    out = capsys.readouterr().out
+    reports = await install.layout_drift()
+    out = str(reports)
     assert "c0: layout 'halves' (active) -- matches" in out
+    assert out == "\n".join(r.summary() for r in reports.values())
+    assert str(reports["c0"]) == reports["c0"].summary()
     assert set(reports) == {"c0", "c1"}
 
 

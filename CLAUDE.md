@@ -28,9 +28,9 @@ inactive). Full design: `docs/architecture.md`. Status/backlog:
 - **Just run the real suite: `pytest`.** No sandbox mirror venv, no
   AST-equivalence workaround, no offline stub harness — those existed
   only because an earlier cloud-sandbox workflow couldn't reach this
-  venv, the LAN, or PyPI. None of that applies running locally. Baseline
-  as of the last handoff: 445 passed, 0 failed, plus 11 skipped
-  (`test_boundary_slider.py`, needs `ipywidgets`).
+  venv, the LAN, or PyPI. None of that applies running locally. Baseline:
+  584 passed, 0 failed, 0 skipped (the widget tests skip without
+  `ipywidgets`/`matplotlib` installed).
 - Hardware is directly reachable from this machine (`192.168.1.x`).
   `wled_fleet_probe.py` (gitignored — read/modify it freely as a
   live-hardware feedback loop, see `.gitignore` for the standing

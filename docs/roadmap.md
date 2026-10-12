@@ -74,8 +74,8 @@ Roughly in dependency order (earlier items unblock or simplify later ones).
    on hardware identity + physical bus/GPIO (not segment id, which is
    mutable); `ruler_sweep()`/`bisect_boundary()`/`boundary_slider()`/
    `mark_boundary()`/`get_boundaries()`. See `docs/architecture.md` for the
-   design (including `mark_uniform_boundary()`'s known segment↔bus
-   assumption and `mark_bus_bounds()`, its fix). `bus_start`/`bus_end` are
+   design (`mark_uniform_boundary()` and `mark_bus_bounds()` both resolve
+   through bus geometry, not segments). `bus_start`/`bus_end` are
    the only labels marked automatically; interior markers are always
    manual, per-installation, at the user's discretion — `t0`/`t1` already
    have several (`trunk_end`, `mid_branch_start`/`end`,
@@ -110,7 +110,9 @@ Roughly in dependency order (earlier items unblock or simplify later ones).
    different effects on 0.14.4 vs 16.0.1). Open: identifier-sanitizing
    convention for names like "2D Firenoise." Note: an effect with an
    empty fxdata string is *undeclared* (UI shows a default control set),
-   not control-less — `parse_effect_metadata()` now flags this.
+   not control-less — `parse_effect_metadata()` now flags this. Intended
+   to be selector-aware, which would make `Installation.eff()` (now a
+   thin `seg(fx=...)` shorthand) unnecessary.
 7. **Parameter sweep helpers — not started.** Natural fit after item 6.
    Open question, deferred by the user: fixed dwell time vs.
    wait-for-advance vs. a live widget slider.
@@ -369,8 +371,7 @@ house config redo are both tabled** — see Open Items for why.
   section D/E, not forgotten, just tracked at the bigger scope now.
 - Decide the effect-class identifier-sanitizing convention (item 6) and
   the parameter-sweep interaction model (item 7).
-- Consider hardening `mark_uniform_boundary()`'s segment↔bus assumption,
-  and exposing more of `Bus`'s fields for other uses.
+- Consider exposing more of `Bus`'s fields for other uses.
 - Research WLED's UDP sync-groups mechanism (item 10 prereq).
 - Before publishing: see Open-sourcing prep above (LICENSE, CI, README,
   MkDocs site, grep-sweep re-run).

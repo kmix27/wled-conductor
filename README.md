@@ -63,7 +63,8 @@ await install.seg(seg_kwd="string", bri=120).sync()
 # Substring matching works the same way for effects/palette/speed:
 await install.eff(5, seg_kwd="string_0").pal(3).sync()
 
-await install.save(90)  # save current state as WLED preset 90
+# Save the current look as the same preset on every controller.
+await install.sync_save("warm_glow")
 ```
 
 ## Module layout

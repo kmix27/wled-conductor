@@ -340,11 +340,12 @@ dict-built installation, `print_cfg()` prints the owned model.
 
 **Boundary tooling (item 3):** `mark_boundary()`/`get_boundaries()` etc.
 are async (may need a device's bus config on first resolve).
-`mark_uniform_boundary()` inherits a segment↔bus 1:1-in-order assumption
-that's only true on the tree today by routing coincidence, not guaranteed
-in general (e.g. the house). `mark_bus_bounds()` is the assumption-free
-alternative, deriving bus bounds straight from `Device.buses` instead of
-through any segment's `.start`. **`bus_start`/`bus_end` are the only
+`mark_uniform_boundary(ctrl, label, index)` marks the same bus-local index
+on every bus, and `mark_bus_bounds()` marks each bus's first/last pixel —
+both derive positions straight from `Device.buses`, never through a
+segment's `.start`, so the result doesn't depend on the applied layout.
+`mark_uniform_boundary()` validates `index` against every bus before
+recording anything. **`bus_start`/`bus_end` are the only
 labels ever marked automatically** (by `mark_bus_bounds()`); every other
 label is manual, recorded per-installation via `mark_boundary()`/
 `ruler_sweep()`/`bisect_boundary()` at the user's own discretion — a bus
@@ -424,7 +425,8 @@ Entries pair with the live segment at their id via `LAYOUT` diffs; live
 ids beyond the layout are `extra` (a `set_layout()` would delete them). A
 renamed or cleared name is drift (the CFG wins on the next `set_layout()`).
 An unreachable controller gets a report with `.error`; other exceptions
-propagate. `print_layout_drift()` prints the summaries.
+propagate. The return value is a `LayoutDriftReports` dict that prints
+(and displays in a notebook) as every controller's `summary()`.
 
 **`set_layout(layout_name, ctrl_name=None)` — synchronous, chainable, no
 network I/O.** Validates only against already-cached `maxseg`, stages via

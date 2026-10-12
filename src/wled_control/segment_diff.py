@@ -1394,6 +1394,31 @@ class LayoutDriftReport:
             )
         return "\n".join(lines)
 
+    def __str__(self) -> str:
+        """Return `summary()`."""
+        return self.summary()
+
+    def _repr_pretty_(self, p, cycle) -> None:
+        """Display as `summary()` in IPython/Jupyter."""
+        p.text(self.summary())
+
+
+class LayoutDriftReports(dict):
+    """`{ctrl_name: LayoutDriftReport}`, displayed as the summaries.
+
+    What `Installation.layout_drift()` returns. A plain dict otherwise:
+    `print()` it, or leave it as a notebook cell's last expression, to see
+    every controller's `summary()`.
+    """
+
+    def __str__(self) -> str:
+        """Return every report's `summary()`, one per controller."""
+        return "\n".join(r.summary() for r in self.values())
+
+    def _repr_pretty_(self, p, cycle) -> None:
+        """Display as the summaries in IPython/Jupyter."""
+        p.text(str(self))
+
 
 def _entry_field_order(keys: Iterable[str]) -> list[str]:
     """Sort field names into `id` + `FIELD_RULES` order, unknowns last."""
