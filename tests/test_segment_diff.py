@@ -291,7 +291,7 @@ def test_cross_device_palette_identity():
     only16 = diff_segments(s(71, 2), s(71, 1), LOOK, _ctx16(), _ctx14())
     assert only16["pal"].verdict is Verdict.UNRESOLVED and "built-in on one side" in only16["pal"].reason
     custom = diff_segments(s(255, 1), s(200, 2), LOOK, _ctx14(), _ctx16())
-    assert custom["pal"].verdict is Verdict.UNRESOLVED and "item 8" in custom["pal"].reason
+    assert custom["pal"].verdict is Verdict.UNRESOLVED and "no cross-device identity" in custom["pal"].reason
 
 
 def test_cross_device_palette_identity_hook_resolves_custom_palettes():

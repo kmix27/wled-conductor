@@ -1081,7 +1081,7 @@ def _diff_pal_cross(na: int, nb: int, base: Verdict, ctx_a: DiffContext,
                 return None
             return FieldDiff("pal", cat, base, na, nb, "custom palettes differ by content identity")
     return FieldDiff("pal", cat, Verdict.UNRESOLVED, na, nb,
-                     "custom palette identity across devices is unresolved (roadmap item 8)")
+                     "no cross-device identity available for this custom/usermod palette")
 
 
 def _diff_colors(a: Segment, b: Segment, base: Verdict, ctx_a: DiffContext, ctx_b: DiffContext,

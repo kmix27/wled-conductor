@@ -2667,16 +2667,6 @@ class Installation:
         [c.randomize_offsets() for c in self.ctrl]
         return self
 
-    # Duplicate of reset_offsets() above (this definition wins); slated for removal.
-    def reset_offsets(self) -> "Installation":
-        """Queue resetting every segment's offset to 0 on every controller.
-
-        Returns:
-            This installation, for chaining.
-        """
-        [c.reset_offsets() for c in self.ctrl]
-        return self
-
     def reverse(self, seg_id=None) -> "Installation":
         """Queue reversing segments on every controller.
 

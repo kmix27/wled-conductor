@@ -157,7 +157,8 @@ Roughly in dependency order (earlier items unblock or simplify later ones).
        Phase 0). Baseline-compat prereqs (ESP8266 support, version-aware
        classification) resolved and reconfirmed 5/5 on real hardware.
      - **Presets.** First implementation done: `sync_save()`/
-       `sync_coverage()`/`clear_synced_store()` (see `docs/architecture.md`).
+       `sync_coverage()`/`clear_synced_store()` (see `docs/architecture.md`),
+       with dedicated test coverage in `tests/test_preset_sync.py`.
        Simpler identity than palettes — keyed on preset id, not
        content-hash. **Still open:** no actual content-diff drift
        detection (only checks the synced-store's own records) — the
@@ -278,21 +279,18 @@ wizard/generator side of A, then C/D/E).
   notebook's `TREE`/`TREE_UNNAMED` cells are still list-form and raise;
   `print_cfg_with_rebuilt_tags(cfg, list_layout_name=...)` converts them.
 - **Real-hardware check of `layout_drift()`/`changes_since()` and the
-  device-facts store** — run `notebooks/item14_drift_walkthrough_cell.py`.
-  Verified only against the fake client so far. One pre-16 and one 16.x
-  controller check is worth doing (bm and `seglc` paths differ).
+  device-facts store — done 2026-10-11, 22/22 checks passed** (`t0`/`t1`,
+  via `notebooks/item14_drift_walkthrough_cell.py`): layout apply/drift,
+  outside-the-app edits (rev, rename, palette, dormant param, geometry
+  with WLED's name-clear-on-resize behavior), re-apply recovery,
+  device-state persistence across a fresh session, explicit non-live-
+  layout comparison, staged-but-unsynced reporting, and cross-device LOOK
+  diff all confirmed. **Still open:** no `bm ... [info]` rows appeared, so
+  this only exercised the 16.x path — a pre-16 controller check (`bm`/
+  `seglc` gating) is still outstanding.
 - Rendered API docs never previewed (MkDocs/mkdocstrings). Worth one
   `mkdocs build --strict` (needs `warn_unknown_params: false`; see
   `docs/docstring-style.md`).
-- Two runtime strings still reference project docs and should be cleaned
-  in a small code change (docstring passes never edit message text): the
-  `DevicePalettes` unpredicted-palette `RuntimeWarning` in `models.py`
-  (names a journal file; `test_palettes.py` only matches its "wasn't
-  predicted" prefix) and `_diff_pal_cross()`'s `UNRESOLVED` reason in
-  `segment_diff.py` ("roadmap item 8").
-- `PaletteIndexStore.is_stale()` only checks `static_count`, not
-  `bb_top_n` presence — a pre-top-N-fix cache entry could silently skip
-  re-trimming. Not yet hit in practice; not yet fixed.
 - Cross-device custom-palette unification (item 8) — still unbuilt; design
   captured in `docs/project_archive_ref/palette-unification-design-2026-
   09-13.md`; the segment diff's `palette_identity` hook is where it plugs
@@ -316,14 +314,10 @@ wizard/generator side of A, then C/D/E).
   `print_basic_layouts()`, `print_cfg_with_rebuilt_tags()`) still build
   their own strings; `Installation.print_cfg()` prints the owned model.
   Folding them together is later item 14 work.
-- Remove the duplicate `reset_offsets()` in `installation.py` — still
-  present (the later definition wins; a comment now marks it).
 - Confirm/fix the 5 custom palette ids from the 0.16 upgrade — original
   task still open; `PaletteIndexStore`-backed tooling now more capable.
 - Decide whether `Installation` should ever span tree + house once
   `h0`/`h1` are reactivated.
-- Add the 19 `sync_save()` tests to the live `tests/` directory — offered,
-  not yet requested.
 - Automated cross-device content replay for preset backfill — explicitly
   scoped out of `sync_save()` as real-but-separate; this is item 14's
   section D/E, not forgotten, just tracked at the bigger scope now.

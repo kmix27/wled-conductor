@@ -1223,8 +1223,7 @@ class DevicePalettes:
                     f"DevicePalettes: palette id {id} wasn't predicted by "
                     f"info.cpalcount/umpalcount for firmware version "
                     f"{(info or {}).get('ver')!r} -- falling back to a "
-                    f"guess from its id range. See "
-                    f"wled-journal-2026-08-25-baseline-compat-fixes-designed.md.",
+                    f"guess from its id range.",
                     RuntimeWarning,
                 )
             pal = Palette.create(id, name, raw, ptype=ptype, custom_base=custom_base)
