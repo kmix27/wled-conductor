@@ -19,9 +19,11 @@ A point is one of:
   on different buses (bus index is ascending `start` order, the same
   convention `_generate_segment_records()` uses for `s0`/`s1`/...).
 
-`materialize()` writes the accumulated entries into the live
-`Installation`'s `ControllerConfig`; persisting them to disk is a
-separate, explicit `save_cfg()` call, matching `tag()`/`untag()`'s
+Every entry is auto-tagged with its name's `stem_tags()`, the same as
+`Installation.generate_layouts()` output. `materialize()` writes the
+accumulated entries into the live `Installation`'s `ControllerConfig`
+and registers the layout for `set_layout()`; persisting them to disk is
+a separate, explicit `save_cfg()` call, matching `tag()`/`untag()`'s
 `persist=True` split between mutating the model and writing the file.
 
 Example:
@@ -41,7 +43,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Optional, Union
 
 from wled_control.boundary_finder import BusIdentity
-from wled_control.config import LayoutEntry
+from wled_control.config import LayoutEntry, stem_tags
 from wled_control.models import Segment
 
 if TYPE_CHECKING:
@@ -144,13 +146,14 @@ class LayoutPlan:
             bus: Bus index `start`/`end` resolve a bare label against.
                 Unused for literal ints or explicit `(bus_index, label)`
                 points.
-            tags: Tags for the entry.
+            tags: Tags for the entry, added to the name's
+                `stem_tags()`.
             overlay: Also add a `"<name>_overlay"` entry at the identical
                 span, tagged `{"overlay"}`, with `bm=overlay_bm`. The
                 primary entry is tagged `{"primary"}` in addition to
                 `tags`, so the two stay distinguishable by
                 `seg_tags=["overlay"]`/exclusion, matching
-                `_generate_basic_layout_records()`'s convention.
+                `Installation.generate_layouts()`'s convention.
             overlay_bm: Blend mode for the overlay entry. Required if
                 `overlay=True`.
             **overrides: Any other `Segment` field (`rev`, `mi`, `grp`,
@@ -174,7 +177,7 @@ class LayoutPlan:
             raise ValueError(f"{name!r}: overlay=True needs overlay_bm")
 
         entry_tags = set(tags or ())
-        primary_tags = entry_tags | ({"primary"} if overlay else set())
+        primary_tags = stem_tags(name) | entry_tags | ({"primary"} if overlay else set())
         seg = Segment(
             id=self._next_id,
             start=start_g,
@@ -198,16 +201,18 @@ class LayoutPlan:
             self._entries.append(
                 LayoutEntry(
                     name=f"{name}_overlay", segment=ov_seg,
-                    tags=entry_tags | {"overlay"},
+                    tags=stem_tags(f"{name}_overlay") | entry_tags | {"overlay"},
                 )
             )
         return self
 
     def materialize(self, layout_name: str) -> "Installation":
-        """Write the accumulated entries into the live `ControllerConfig`.
+        """Write the accumulated entries into the config and register them.
 
-        In-memory only -- call `Installation.save_cfg()` separately to
-        persist, the same mutate/persist split as `tag(...,
+        The layout goes into the controller's `ControllerConfig` and onto
+        `Installation.layouts`, so `set_layout(layout_name)` works right
+        away. In-memory only -- call `Installation.save_cfg()` separately
+        to persist, the same mutate/persist split as `tag(...,
         persist=True)`.
 
         Args:
@@ -220,12 +225,12 @@ class LayoutPlan:
         Raises:
             ValueError: If the controller has no entry in
                 `Installation.cfg`.
+
+        Warns:
+            RuntimeWarning: If the layout exceeds the controller's
+                `maxseg`; it's kept in the config but not registered.
         """
-        cc = self._installation.cfg.controllers.get(self._ctrl_name)
-        if cc is None:
-            raise ValueError(
-                f"{self._ctrl_name!r} has no entry in this "
-                "installation's config"
-            )
-        cc.layouts[layout_name] = list(self._entries)
+        self._installation._put_layouts(
+            self._ctrl_name, {layout_name: list(self._entries)}
+        )
         return self._installation

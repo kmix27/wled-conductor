@@ -353,9 +353,9 @@ placeholder region until the user marks more, which is expected, not a
 gap to fix.
 
 **Setup wizard (item 4), v1.** Reconstructs named segment configs from
-recorded boundaries via a fencepost walk; output is review-and-paste only,
-never pushed to a live device, printed as a one-layout
-`{"boundary": [...]}` dict. Every generated segment explicitly carries
+recorded boundaries via a fencepost walk — the `"boundary"` pattern of
+`generate_layouts()` (below), never pushed to a live device until
+`set_layout()`. Every generated segment explicitly carries
 `bm=0` — fixes a real bug where a segment previously touched by an
 overlay-using layout could silently keep a stale non-zero blend mode,
 since WLED only updates fields present in an outgoing diff. **Deferred,
@@ -363,6 +363,11 @@ not forgotten:** doesn't preserve an existing segment's other config when
 regenerating over it.
 
 **Overlay layouts (item 9), current shape — redesigned three times.**
+`generate_layouts(ctrl_name=None, *, overlay_bm, patterns=None,
+overwrite=False)` writes these into `Installation.cfg` and registers them
+for `set_layout()` (the same `_put_layouts()` path as
+`LayoutPlan.materialize()`; `save_cfg()` persists). An existing layout name
+is refused without `overwrite=True`, checked before anything is written.
 `_generate_basic_layout_records()` produces 5 fixed named patterns from
 existing boundary data (plain per-bus segments, the fragmented wizard
 geometry, and three overlay variants). Every primary segment carries
@@ -371,7 +376,7 @@ geometry, and three overlay variants). Every primary segment carries
 substring collision between a region and its own overlay (e.g. both
 matching `"trunk"`); `seg_tags=["overlay"]` disambiguates precisely.
 `_drop_oversized_layouts()` filters out any layout exceeding a device's
-`maxseg` before it's printed or registered, with a `RuntimeWarning` naming
+`maxseg` before it's written or registered, with a `RuntimeWarning` naming
 what was dropped.
 
 **`layout_plan.py` — `LayoutPlan`, targeted layout authoring (item 14
@@ -393,10 +398,13 @@ remap and is explicitly out of scope — see item 14 section G. `.segment()`
 takes any `Segment` field as an override and an `overlay=True` helper
 (adds a `"<name>_overlay"` sibling at the identical span, tagged
 `{"overlay"}` against the primary's `{"primary"}`, same disambiguation
-convention as `_generate_basic_layout_records()`). `.materialize(layout_name)`
-writes the accumulated entries into the live `ControllerConfig` in
-memory only — persisting is a separate, explicit `save_cfg()` call, the
-same mutate/persist split `tag(..., persist=True)` already uses.
+convention as `_generate_basic_layout_records()`). Entries get their
+name's `stem_tags()` like generated ones. `.materialize(layout_name)`
+writes the accumulated entries into the live `ControllerConfig` and
+registers the layout (if it fits `maxseg`) so `set_layout()` sees it
+immediately, in memory only — persisting is a separate, explicit
+`save_cfg()` call, the same mutate/persist split `tag(..., persist=True)`
+already uses.
 
 **`layout_drift(ctrl_name=None, layout_name=None)` — read-only drift
 report (item 14).** One fetch per controller; nothing pushed, local model
@@ -456,26 +464,23 @@ of `add_tag_where()`'s matches), and then updates the registered layout
 and the device's `named_tags` — which is what makes `untag(persist=True)`
 permanent.
 
-**Auto-tagging, expanded (2026-09-10).** `Installation._stem_tags(name)`
-derives tags straight from a segment name: every underscore-separated
-stem becomes its own tag (`"t0_s2_upper_branch"` -> `{"t0", "s2", "upper",
-"branch"}`), and specifically the `"s<N>"` string-index stem also
-contributes a parity tag (`"even"`/`"odd"`) from its trailing digit run.
-Other `<letters><digits>`-shaped stems — controller/house names like
+**Auto-tagging.** `config.stem_tags(name)` derives tags straight from a
+segment name: every underscore-separated stem becomes its own tag
+(`"t0_s2_upper_branch"` -> `{"t0", "s2", "upper", "branch"}`), and
+specifically the `"s<N>"` string-index stem also contributes a parity tag
+(`"even"`/`"odd"`) from its trailing digit run. Other
+`<letters><digits>`-shaped stems — controller/house names like
 `"t0"`/`"h1"` — become plain tags only; they never contribute parity,
 since `s<N>` is the only stem whose digit run actually means "this
 segment's string index" and letting the controller name's own trailing
 digit leak into parity would mark every segment on that controller with
-the same spurious tag. Folded into `_format_segment_record()`, which now unions
-`_stem_tags(name)` with whatever explicit context tags a caller passes
-(`"primary"`/`"overlay"`) on every rendered line. `Installation.print_cfg_
-with_rebuilt_tags(cfg)` — static, no live device/network I/O — takes an
-already-built `CFG` dict and re-prints it with every segment's tags
-rebuilt through the same path, so tagging-logic improvements apply
-retroactively without re-deriving geometry; existing tags are only ever
-supplemented, never dropped. Output is always dict form; an old plain-list
-`named_segments` is converted to one layout (`list_layout_name=`), making
-this the migration path for pre-2026-09-10 CFGs.
+the same spurious tag. Stem tags are written into the config entry when
+it's authored (`generate_layouts()`, `LayoutPlan`), not re-derived at
+load. When the rules change, `InstallationConfig.rebuild_stem_tags()`
+(offline) or `Installation.rebuild_stem_tags()` (also refreshes this
+session's registered layouts and live tags) re-applies them to every
+entry; existing tags are only ever supplemented, never dropped. Persist
+with `save()`/`save_cfg()`.
 
 **`sync_save()`/`sync_coverage()`/`clear_synced_store()` — presets (item
 8).** Resolves a target preset id (explicit int, a range, or "lowest id

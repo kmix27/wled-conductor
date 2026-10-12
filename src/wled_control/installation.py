@@ -63,7 +63,6 @@ Example:
 from __future__ import annotations
 import asyncio
 import random
-import re
 import warnings
 from collections import defaultdict
 from pathlib import Path
@@ -76,10 +75,10 @@ from wled_control.boundary_finder import BoundaryIndexStore, BusIdentity, Device
 from wled_control.preset_sync import SyncedPresetStore
 from wled_control.palette_sync import SyncedPaletteStore
 from wled_control.device_state import DeviceStateStore
-from wled_control.config import InstallationConfig, LayoutEntry
+from wled_control.config import InstallationConfig, LayoutEntry, stem_tags
 from wled_control.colors import Color
 from wled_control.named_colors import Colors
-from wled_control.device import Device, _normalize_named_entry
+from wled_control.device import Device
 from wled_control.layout_plan import LayoutPlan
 from wled_control.models import Segment, State
 from wled_control.segment_diff import (
@@ -284,8 +283,7 @@ class Installation:
         Raises:
             TypeError: If a controller's `named_segments` is a list (the
                 removed list form), before any controller is contacted.
-                Wrap it as `{"<name>": [...]}` or convert it with
-                `print_cfg_with_rebuilt_tags()`.
+                Wrap it as `{"<name>": [...]}`.
         """
         # Validated (list-form named_segments raises) before any controller is contacted.
         cfg = InstallationConfig.from_dict(ctr_conf)
@@ -332,7 +330,7 @@ class Installation:
         inst.failed = failed
         for ctr_name, lc in layouts_conf_by_ctrl.items():
             layouts_by_name = {name: [e.as_tuple() for e in entries] for name, entries in lc.items()}
-            # Same maxseg filter the layout printers apply, so oversized layouts aren't selectable.
+            # Same maxseg filter generate_layouts() applies, so oversized layouts aren't selectable.
             inst.layouts[ctr_name] = inst._drop_oversized_layouts(
                 ctrl[ctr_name], layouts_by_name
             )
@@ -633,7 +631,7 @@ class Installation:
                 stem, role = label[: -len("_end")], "end"
             else:
                 warnings.warn(
-                    f"generate_segment_config: boundary label {label!r} "
+                    f"generate_layouts: boundary label {label!r} "
                     "doesn't match the '<stem>_start'/'<stem>_end' "
                     "convention -- skipped, not consumed for segment "
                     "generation.",
@@ -658,7 +656,7 @@ class Installation:
             else:
                 name = f"{uniq[0]}_to_{uniq[1]}"
                 warnings.warn(
-                    f"generate_segment_config: ambiguous region between "
+                    f"generate_layouts: ambiguous region between "
                     f"{stem1}_{role1}@{i1} and {stem2}_{role2}@{i2} -- "
                     f"neither side is the bus sentinel and they don't "
                     f"share a stem, named {name!r}. Consider re-marking "
@@ -676,8 +674,8 @@ class Installation:
     ) -> list[tuple[str, int, int, int]]:
         """Reconstruct a controller's named regions from recorded boundaries.
 
-        The setup wizard's core, shared by `_generate_segment_config()`
-        and the `"boundary"` basic-layout pattern. Each bus is partitioned
+        The setup wizard's core: the `"boundary"` pattern of
+        `_generate_basic_layout_records()`. Each bus is partitioned
         by `_partition_bus_into_regions()`; a bus with no interior markers
         still gets one whole-bus `"<ctr>_s<i>_unnamed"` segment. Names are
         `"<ctr_name>_s<i>_<region>"`, where `<i>` is the bus's position in
@@ -717,278 +715,6 @@ class Installation:
                 records.append((seg_name, seg_id, global_start, global_stop))
                 seg_id += 1
         return records
-
-    # The string-index stem, e.g. "s2": literal "s" followed by a digit run.
-    # Controller/house stems ("t0", "h1", ...) look the same shape but must
-    # not contribute parity -- see _stem_tags().
-    _STEM_INDEX_RE = re.compile(r"^s(\d+)$")
-
-    @staticmethod
-    def _stem_tags(name: str) -> set[str]:
-        """Derive auto-tags from a segment name's underscore-separated stems.
-
-        Every stem becomes a tag (`"t0_s2_upper_branch"` gives `{"t0",
-        "s2", "upper", "branch"}`), and the `"s<N>"` string-index stem also
-        adds `"even"` or `"odd"` from its digits. Other `<letters><digits>`
-        stems (controller/house names like `"t0"`/`"h1"`) become plain
-        tags only -- they don't contribute parity, since a controller's own
-        trailing digit has nothing to do with any given segment's string
-        index and would otherwise mark every segment on that controller
-        with the same spurious parity. A pure function of the name.
-
-        Args:
-            name: The segment name.
-
-        Returns:
-            The derived tags.
-        """
-        tags: set[str] = set()
-        for stem in name.split("_"):
-            if not stem:
-                continue
-            tags.add(stem)
-            m = Installation._STEM_INDEX_RE.match(stem)
-            if m:
-                tags.add("even" if int(m.group(1)) % 2 == 0 else "odd")
-        return tags
-
-    @staticmethod
-    def _format_segment_record(
-        name: str,
-        seg_id: int,
-        start: int,
-        stop: int,
-        bm: Optional[int] = 0,
-        tags: Optional[set[str]] = None,
-        rev: Optional[bool] = False,
-        mi: Optional[bool] = False,
-        extra: Optional[dict] = None,
-    ) -> str:
-        """Render one segment record as a pasteable config line.
-
-        Produces `("name", Segment(id=.., start=.., stop=.., rev=False,
-        mi=False, bm=0), {tags})`. The tag set is always the name's
-        `_stem_tags()` plus any explicit `tags`, so pattern tags like
-        `"overlay"` are kept.
-
-        Args:
-            name: The segment name.
-            seg_id: The segment id.
-            start: The global start index.
-            stop: The global stop index (exclusive).
-            bm: Blend mode. Rendered explicitly by default, since an id
-                that carried a non-default `bm` from an overlay layout
-                would otherwise keep it. `None` omits the field.
-            tags: Extra tags to add to the stem tags.
-            rev: Reverse flag; `None` renders as `False`.
-            mi: Mirror flag; `None` renders as `False`.
-            extra: Other `Segment` fields to render verbatim, in order,
-                between `mi` and `bm` (so re-printing a hand-edited entry
-                never drops a field).
-
-        Returns:
-            The source line.
-        """
-        bm_part = f", bm={bm}" if bm is not None else ""
-        extra_part = "".join(f", {k}={v!r}" for k, v in (extra or {}).items())
-        seg_expr = (
-            f"Segment(id={seg_id}, start={start}, stop={stop}, "
-            f"rev={bool(rev)}, mi={bool(mi)}{extra_part}{bm_part})"
-        )
-        all_tags = Installation._stem_tags(name) | (tags or set())
-        tags_repr = "{" + ", ".join(repr(t) for t in sorted(all_tags)) + "}"
-        return f'("{name}", {seg_expr}, {tags_repr})'
-
-    async def _generate_segment_config(
-        self,
-        ctr_name: str,
-        bus_start_label: str = "bus_start",
-        bus_end_label: str = "bus_end",
-    ) -> list[str]:
-        """Format a controller's generated regions as pasteable config lines.
-
-        Shared by `print_segment_config()` and
-        `_generate_installation_config()`, which add the surrounding
-        `named_segments`/`CFG` wrapper.
-
-        Args:
-            ctr_name: The controller.
-            bus_start_label: The label treated as each bus's start.
-            bus_end_label: The label treated as each bus's end.
-
-        Returns:
-            One `_format_segment_record()` line per region.
-        """
-        records = await self._generate_segment_records(ctr_name, bus_start_label, bus_end_label)
-        return [self._format_segment_record(*record) for record in records]
-
-    async def print_segment_config(
-        self,
-        ctr_name: str,
-        bus_start_label: str = "bus_start",
-        bus_end_label: str = "bus_end",
-        layout_name: str = "boundary",
-    ) -> str:
-        """Print a controller's boundary-derived layout as pasteable config.
-
-        A `named_segments = {layout_name: [...]}` block with one layout,
-        reconstructed from recorded boundaries (see
-        `_generate_segment_records()` for the naming scheme). Never
-        touches a live device's segments.
-
-        Args:
-            ctr_name: The controller.
-            bus_start_label: The label treated as each bus's start.
-            bus_end_label: The label treated as each bus's end.
-            layout_name: The layout name to print. `"boundary"` matches
-                the name `print_basic_layouts()` gives this geometry.
-
-        Returns:
-            The printed text.
-        """
-        lines = await self._generate_segment_config(ctr_name, bus_start_label, bus_end_label)
-        if lines:
-            seg_body = ",\n        ".join(lines)
-            body = f'    "{layout_name}": [\n        {seg_body},\n    ],'
-        else:
-            body = f'    "{layout_name}": [],'
-        text = "named_segments = {\n" + body + "\n}"
-        print(text)
-        return text
-
-    async def _generate_installation_config(
-        self,
-        bus_start_label: str = "bus_start",
-        bus_end_label: str = "bus_end",
-    ) -> dict[str, list[str]]:
-        """Return `_generate_segment_config()` output for every controller.
-
-        Args:
-            bus_start_label: The label treated as each bus's start.
-            bus_end_label: The label treated as each bus's end.
-
-        Returns:
-            `{ctr_name: [line, ...]}`.
-        """
-        return {
-            name: await self._generate_segment_config(name, bus_start_label, bus_end_label)
-            for name in self._ctrl
-        }
-
-    async def print_installation_config(
-        self,
-        bus_start_label: str = "bus_start",
-        bus_end_label: str = "bus_end",
-        layout_name: str = "boundary",
-    ) -> str:
-        """Print a full `CFG` dict built from recorded boundary data.
-
-        One block per controller with `"ip"` and a single-layout
-        `"named_segments"` dict, ready to paste and apply with
-        `set_layout(layout_name)`.
-
-        Args:
-            bus_start_label: The label treated as each bus's start.
-            bus_end_label: The label treated as each bus's end.
-            layout_name: The layout name to print.
-
-        Returns:
-            The printed text.
-        """
-        lines = ["CFG = {"]
-        for name in self._ctrl:
-            device = self._ctrl[name]
-            seg_lines = await self._generate_segment_config(name, bus_start_label, bus_end_label)
-            lines.append(f'    "{name}": {{')
-            lines.append(f'        "ip": "{device.ip}",')
-            lines.append('        "named_segments": {')
-            if seg_lines:
-                seg_body = ",\n                ".join(seg_lines)
-                lines.append(f'            "{layout_name}": [')
-                lines.append(f"                {seg_body},")
-                lines.append("            ],")
-            else:
-                lines.append(f'            "{layout_name}": [],')
-            lines.append("        },")
-            lines.append("    },")
-        lines.append("}")
-        text = "\n".join(lines)
-        print(text)
-        return text
-
-    # Fields _format_segment_record() takes positionally; the rest go through `extra`.
-    _RECORD_POSITIONAL_FIELDS = ("id", "start", "stop", "rev", "mi", "bm")
-
-    @staticmethod
-    def print_cfg_with_rebuilt_tags(cfg: dict, list_layout_name: str = "default") -> str:
-        """Reprint a `CFG` dict with every segment's auto-tags rebuilt.
-
-        Offline: no device is contacted and no geometry is re-derived.
-        Existing tags are kept and unioned with the name's current
-        `_stem_tags()`, so pattern tags like `"primary"`/`"overlay"`
-        survive while new auto-tagging rules apply retroactively. Every
-        other field an entry carries is printed back as it was, and other
-        per-controller keys pass through unchanged. `(name, Segment)`
-        pairs are accepted.
-
-        Also the migration path for the removed list form: a list-valued
-        `named_segments` is printed as a single layout.
-
-        Args:
-            cfg: The config dict, e.g. hand-maintained or evaluated from a
-                previous `print_*` run.
-            list_layout_name: The layout name for a list-form
-                `named_segments`.
-
-        Returns:
-            The printed text, always in the `{layout_name: [entries]}`
-            form `create()` requires.
-        """
-
-        def rebuilt_lines(entries: list) -> list[str]:
-            rendered = []
-            for entry in entries:
-                name, seg, tags = _normalize_named_entry(entry)
-                extra = {
-                    k: v
-                    for k, v in seg.todict().items()
-                    if k not in Installation._RECORD_POSITIONAL_FIELDS
-                }
-                rendered.append(
-                    Installation._format_segment_record(
-                        name, seg.id, seg.start, seg.stop, bm=seg.bm, tags=tags,
-                        rev=seg.rev, mi=seg.mi, extra=extra,
-                    )
-                )
-            return rendered
-
-        lines = ["CFG = {"]
-        for ctrl_name, ctrl_cfg in cfg.items():
-            lines.append(f'    "{ctrl_name}": {{')
-            for key, value in ctrl_cfg.items():
-                if key != "named_segments":
-                    if isinstance(value, str):
-                        lines.append(f'        "{key}": "{value}",')
-                    else:
-                        lines.append(f'        "{key}": {value!r},')
-                    continue
-                layouts = value if isinstance(value, dict) else {list_layout_name: value}
-                lines.append('        "named_segments": {')
-                for layout_name, entries in layouts.items():
-                    seg_lines = rebuilt_lines(entries)
-                    if seg_lines:
-                        seg_body = ",\n                ".join(seg_lines)
-                        lines.append(f'            "{layout_name}": [')
-                        lines.append(f"                {seg_body},")
-                        lines.append("            ],")
-                    else:
-                        lines.append(f'            "{layout_name}": [],')
-                lines.append("        },")
-            lines.append("    },")
-        lines.append("}")
-        text = "\n".join(lines)
-        print(text)
-        return text
 
     async def _generate_basic_layout_records(
         self,
@@ -1030,8 +756,8 @@ class Installation:
 
         Returns:
             `{pattern: [(name, seg_id, start, stop, bm, tags), ...]}` in
-            id order. A print-only shape for `_format_segment_record()`,
-            not the `(name, Segment)` shape `set_layout()` uses.
+            id order; `generate_layouts()` turns each record into a
+            `LayoutEntry` with `_record_entry()`.
         """
         device = self._ctrl[ctr_name]
         if device.buses is None:
@@ -1118,116 +844,190 @@ class Installation:
             "boundary_overlay": boundary_overlay_layout,
         }
 
-    def _format_basic_layouts_config(
-        self, records_by_layout: dict[str, list[tuple[str, int, int, int, Optional[int]]]]
-    ) -> dict[str, list[str]]:
-        """Format `_generate_basic_layout_records()` output as config lines.
+    _LAYOUT_PATTERNS = (
+        "string",
+        "boundary",
+        "string_overlay",
+        "boundary_string_overlay",
+        "boundary_overlay",
+    )
 
-        Args:
-            records_by_layout: `{pattern: [record, ...]}`.
+    @staticmethod
+    def _record_entry(
+        name: str, seg_id: int, start: int, stop: int, bm: int, tags: set[str]
+    ) -> LayoutEntry:
+        """Turn one `_generate_basic_layout_records()` record into an entry.
 
-        Returns:
-            `{pattern: [line, ...]}`.
+        Tagged with the name's `stem_tags()` plus the record's own
+        `"primary"`/`"overlay"` tag.
         """
-        return {
-            layout_name: [self._format_segment_record(*record) for record in records]
-            for layout_name, records in records_by_layout.items()
-        }
+        seg = Segment(id=seg_id, start=start, stop=stop, rev=False, mi=False, bm=bm)
+        return LayoutEntry(name, seg, stem_tags(name) | tags)
 
-    async def print_basic_layouts(
+    async def generate_layouts(
         self,
-        ctr_name: str,
+        ctrl_name: Optional[str] = None,
         *,
         overlay_bm: int,
+        patterns: Optional[list[str]] = None,
+        overwrite: bool = False,
         bus_start_label: str = "bus_start",
         bus_end_label: str = "bus_end",
-    ) -> str:
-        """Print a controller's generated basic layouts as pasteable config.
+    ) -> "Installation":
+        """Generate the basic layouts from recorded boundaries into the config.
 
-        A `named_segments = {...}` dict with up to five patterns (see
-        `_generate_basic_layout_records()`), ready for the config's
-        `"named_segments"` key. Patterns exceeding the controller's
-        `maxseg` are dropped with a warning (a densely fragmented
-        controller often loses `boundary_overlay`); if `maxseg` is
-        unknown, nothing is dropped.
+        Up to five patterns per controller, derived from bus geometry and
+        recorded boundaries (see `_generate_basic_layout_records()`):
+        `"string"`, `"boundary"`, `"string_overlay"`,
+        `"boundary_string_overlay"` and `"boundary_overlay"`. Each entry is
+        tagged with its name's `stem_tags()` plus `"primary"` or
+        `"overlay"`. The layouts are written into `cfg` and registered for
+        `set_layout()`, like `LayoutPlan.materialize()`. In-memory only:
+        call `save_cfg()` to persist. Nothing is pushed to a device.
+
+        A pattern exceeding a controller's `maxseg` is skipped (a densely
+        fragmented controller often loses `"boundary_overlay"`); if
+        `maxseg` is unknown, nothing is skipped.
 
         Args:
-            ctr_name: The controller.
+            ctrl_name: Generate for this controller only. Defaults to every
+                connected controller.
             overlay_bm: Blend mode for overlay segments. Required, since
                 three patterns need one and there's no safe default.
+            patterns: The pattern names to generate. Defaults to all five.
+            overwrite: Replace layouts that already exist under a pattern's
+                name. Without it, an existing name is refused before
+                anything is written.
             bus_start_label: The label treated as each bus's start.
             bus_end_label: The label treated as each bus's end.
 
         Returns:
-            The printed text.
+            This installation, for chaining.
+
+        Raises:
+            KeyError: If `ctrl_name` isn't a connected controller.
+            ValueError: If a pattern name is unknown, a controller has no
+                entry in `cfg`, or a layout already exists and `overwrite`
+                is false.
+
+        Warns:
+            RuntimeWarning: Once per skipped oversized pattern, and for
+                boundary labels that can't be turned into regions.
+
+        Example:
+            ```python
+            await inst.generate_layouts(overlay_bm=10)
+            inst.save_cfg()
+            await inst.set_layout("boundary").sync()
+            ```
         """
-        records_by_layout = await self._generate_basic_layout_records(
-            ctr_name, overlay_bm, bus_start_label, bus_end_label
-        )
-        records_by_layout = self._drop_oversized_layouts(
-            self._ctrl[ctr_name], records_by_layout
-        )
-        lines_by_layout = self._format_basic_layouts_config(records_by_layout)
-        body_parts = []
-        for layout_name, lines in lines_by_layout.items():
-            if lines:
-                seg_body = ",\n        ".join(lines)
-                body_parts.append(f'    "{layout_name}": [\n        {seg_body},\n    ],')
-            else:
-                body_parts.append(f'    "{layout_name}": [],')
-        text = (
-            "named_segments = {}" if not body_parts
-            else "named_segments = {\n" + "\n".join(body_parts) + "\n}"
-        )
-        print(text)
-        return text
+        if ctrl_name is not None and ctrl_name not in self._ctrl:
+            raise KeyError(
+                f"{ctrl_name!r} is not a connected controller in this "
+                f"Installation (have: {list(self._ctrl)})."
+            )
+        targets = [ctrl_name] if ctrl_name is not None else list(self._ctrl)
+        wanted = list(patterns) if patterns is not None else list(self._LAYOUT_PATTERNS)
+        unknown = [p for p in wanted if p not in self._LAYOUT_PATTERNS]
+        if unknown:
+            raise ValueError(
+                f"unknown layout pattern(s) {unknown} (have: {list(self._LAYOUT_PATTERNS)})"
+            )
+        no_cfg = [n for n in targets if n not in self.cfg.controllers]
+        if no_cfg:
+            raise ValueError(f"{no_cfg} have no entry in this installation's config")
+        if not overwrite:
+            clashes = {
+                n: sorted(set(wanted) & set(self.cfg.controllers[n].layouts)) for n in targets
+            }
+            clashes = {n: c for n, c in clashes.items() if c}
+            if clashes:
+                raise ValueError(
+                    f"layouts already exist in the config: {clashes} -- pass "
+                    "overwrite=True to replace them"
+                )
 
-    async def print_installation_basic_layouts(
-        self,
-        *,
-        overlay_bm: int,
-        bus_start_label: str = "bus_start",
-        bus_end_label: str = "bus_end",
-    ) -> str:
-        """Print a full `CFG` dict of every controller's basic layouts.
+        # Generate everything before writing anything, so a failure leaves cfg untouched.
+        generated: dict[str, dict[str, list[LayoutEntry]]] = {}
+        for n in targets:
+            records = await self._generate_basic_layout_records(
+                n, overlay_bm, bus_start_label, bus_end_label
+            )
+            records = self._drop_oversized_layouts(
+                self._ctrl[n], {p: records[p] for p in wanted}
+            )
+            generated[n] = {
+                p: [self._record_entry(*r) for r in recs] for p, recs in records.items()
+            }
+        for n, layouts in generated.items():
+            self._put_layouts(n, layouts)
+        return self
 
-        Same as `print_basic_layouts()` for each controller, with the
-        `maxseg` filter applied per controller. Nothing is applied when
-        the result is used with `create()`; call `set_layout(name)`.
+    def _put_layouts(self, ctrl_name: str, layouts: dict[str, list[LayoutEntry]]) -> None:
+        """Write layouts into a controller's config and register them.
+
+        Shared by `generate_layouts()` and `LayoutPlan.materialize()`. Each
+        layout replaces any of the same name in `cfg`, and is registered on
+        `layouts` (for `set_layout()`) only if it fits the controller's
+        `maxseg`, as in `create()`. In-memory only.
 
         Args:
-            overlay_bm: Blend mode for overlay segments.
-            bus_start_label: The label treated as each bus's start.
-            bus_end_label: The label treated as each bus's end.
+            ctrl_name: The controller.
+            layouts: `{layout_name: [entries]}`.
+
+        Raises:
+            ValueError: If the controller has no entry in `cfg`.
+
+        Warns:
+            RuntimeWarning: Once per layout too big to register.
+        """
+        cc = self.cfg.controllers.get(ctrl_name)
+        if cc is None:
+            raise ValueError(f"{ctrl_name!r} has no entry in this installation's config")
+        cc.layouts.update({name: list(entries) for name, entries in layouts.items()})
+        device = self._ctrl.get(ctrl_name)
+        if device is None:
+            return
+        registered = self.layouts.setdefault(ctrl_name, {})
+        for name in layouts:
+            registered.pop(name, None)
+        registered.update(
+            self._drop_oversized_layouts(
+                device, {name: [e.as_tuple() for e in entries] for name, entries in layouts.items()}
+            )
+        )
+
+    def rebuild_stem_tags(self) -> int:
+        """Add each config entry's `stem_tags()` to its tags, in place.
+
+        Runs `InstallationConfig.rebuild_stem_tags()` on `cfg`, then
+        re-registers layouts and refreshes the live segments' declared
+        tags, so the new tags apply this session. Tags are only ever
+        added. In-memory only: call `save_cfg()` to persist.
 
         Returns:
-            The printed text.
+            The number of config entries that gained a tag.
+
+        Example:
+            ```python
+            inst.rebuild_stem_tags()
+            inst.save_cfg()
+            ```
         """
-        lines = ["CFG = {"]
-        for name in self._ctrl:
-            device = self._ctrl[name]
-            records_by_layout = await self._generate_basic_layout_records(
-                name, overlay_bm, bus_start_label, bus_end_label
-            )
-            records_by_layout = self._drop_oversized_layouts(device, records_by_layout)
-            lines_by_layout = self._format_basic_layouts_config(records_by_layout)
-            lines.append(f'    "{name}": {{')
-            lines.append(f'        "ip": "{device.ip}",')
-            lines.append('        "named_segments": {')
-            for layout_name, seg_lines in lines_by_layout.items():
-                if seg_lines:
-                    seg_body = ",\n                ".join(seg_lines)
-                    lines.append(f'            "{layout_name}": [')
-                    lines.append(f"                {seg_body},")
-                    lines.append("            ],")
-                else:
-                    lines.append(f'            "{layout_name}": [],')
-            lines.append("        },")
-            lines.append("    },")
-        lines.append("}")
-        text = "\n".join(lines)
-        print(text)
-        return text
+        changed = self.cfg.rebuild_stem_tags()
+        for ctrl_name, device in self._ctrl.items():
+            cc = self.cfg.controllers.get(ctrl_name)
+            if cc is None:
+                continue
+            registered = self.layouts.get(ctrl_name, {})
+            for name in registered:
+                if name in cc.layouts:
+                    registered[name] = [e.as_tuple() for e in cc.layouts[name]]
+            for e in cc.layouts.get(device.active_layout, []):
+                if e.tags and e.name in device.named_seg_index:
+                    device.named_tags[e.name] = device.named_tags.get(e.name, set()) | e.tags
+        self._rebuild_seg_idx()
+        return changed
 
     def _maxseg_for(self, device: Device) -> int:
         """Resolve a controller's segment-count cap.
@@ -1262,10 +1062,11 @@ class Installation:
     ) -> dict[str, list]:
         """Drop layouts with more entries than the controller's `maxseg`.
 
-        The single filter used by the layout printers and by `create()`.
-        Only `len()` of each layout is used, so any entry shape works. If
-        `maxseg` is unknown, nothing is dropped: printing often happens
-        before a `"maxseg"` override exists, and `create()` re-checks.
+        The single filter used by `generate_layouts()`, `_put_layouts()` and
+        `create()`. Only `len()` of each layout is used, so any entry shape
+        works. If `maxseg` is unknown, nothing is dropped: generating often
+        happens before a `"maxseg"` override exists, and `set_layout()`
+        re-checks.
 
         Args:
             device: The controller.

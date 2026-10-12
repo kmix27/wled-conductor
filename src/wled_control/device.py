@@ -75,8 +75,7 @@ def _json_response_complete(resp) -> bool:
 def _normalize_named_entry(entry: tuple) -> tuple[str, Segment, set[str]]:
     """Normalize a layout entry to the `(name, Segment, tags)` form.
 
-    Lets `stage_layout()` and `Installation.print_cfg_with_rebuilt_tags()`
-    accept both shapes identically.
+    Lets `stage_layout()` accept both shapes identically.
 
     Args:
         entry: A `(name, Segment)` pair or a `(name, Segment, tags)`

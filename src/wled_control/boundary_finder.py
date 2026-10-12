@@ -3,8 +3,8 @@
 `Installation.ruler_sweep()`, `bisect_boundary()` and `boundary_slider()`
 help find where a boundary lives on a physical string;
 `Installation.mark_boundary()` records it here, so it survives restarts.
-The setup wizard (`print_segment_config()`, `print_basic_layouts()`)
-builds layouts from these records.
+`Installation.generate_layouts()` and `LayoutPlan` build layouts from
+these records.
 
 Boundaries are keyed by hardware identity (which controller,
 `DeviceIdentity`) and physical bus (which GPIO output, `BusIdentity`),

@@ -5,6 +5,7 @@ import pytest
 from wled import WLEDConnectionError
 
 from wled_control.boundary_finder import BoundaryIndexStore
+from wled_control.config import InstallationConfig, stem_tags
 from wled_control.installation import Installation
 from wled_control.models import Segment
 from wled_control.segment_diff import Verdict
@@ -70,7 +71,7 @@ async def test_create_rejects_list_form_named_segments_before_connecting(fake_wl
             "named_segments": [("a", Segment(id=0, start=0, stop=10))],
         },
     }
-    with pytest.raises(TypeError, match=r"'old' named_segments is a list.*print_cfg_with_rebuilt_tags"):
+    with pytest.raises(TypeError, match=r"'old' named_segments is a list"):
         await Installation.create(cfg)
     assert contacted == []
 
@@ -546,7 +547,15 @@ async def test_mark_bus_bounds_fetches_buses_lazily(fake_wled, tmp_path):
     }
 
 
-async def test_generate_segment_config_reconstructs_real_world_boundary_pattern(
+def _layout_rows(install, ctrl_name, layout_name):
+    """A config layout as comparable rows: (name, id, start, stop, bm, tags)."""
+    return [
+        (e.name, e.segment.id, e.segment.start, e.segment.stop, e.segment.bm, e.tags)
+        for e in install.cfg.controllers[ctrl_name].layouts[layout_name]
+    ]
+
+
+async def test_generate_layouts_boundary_reconstructs_real_world_boundary_pattern(
     fake_wled, tmp_path
 ):
     # Mirrors the actual pattern recorded on the tree install: trunk_start
@@ -567,21 +576,16 @@ async def test_generate_segment_config_reconstructs_real_world_boundary_pattern(
     await install.mark_boundary("t0", "mid_branch_end", 79)
     await install.mark_boundary("t0", "upper_branch_start", 80)
 
-    lines = await install._generate_segment_config("t0")
+    await install.generate_layouts("t0", overlay_bm=1, patterns=["boundary"])
 
-    assert lines == [
-        '("t0_s0_trunk", Segment(id=0, start=0, stop=40, rev=False, mi=False, bm=0), '
-        "{'even', 's0', 't0', 'trunk'})",
-        '("t0_s0_mid_branch", Segment(id=1, start=40, stop=80, rev=False, mi=False, bm=0), '
-        "{'branch', 'even', 'mid', 's0', 't0'})",
-        '("t0_s0_upper_branch", Segment(id=2, start=80, stop=130, rev=False, mi=False, bm=0), '
-        "{'branch', 'even', 's0', 't0', 'upper'})",
+    assert _layout_rows(install, "t0", "boundary") == [
+        ("t0_s0_trunk", 0, 0, 40, 0, {"even", "primary", "s0", "t0", "trunk"}),
+        ("t0_s0_mid_branch", 1, 40, 80, 0, {"branch", "even", "mid", "primary", "s0", "t0"}),
+        ("t0_s0_upper_branch", 2, 80, 130, 0, {"branch", "even", "primary", "s0", "t0", "upper"}),
     ]
 
 
-async def test_generate_segment_config_scaffolds_placeholder_for_unmarked_bus(
-    fake_wled, tmp_path
-):
+async def test_generate_layouts_scaffolds_placeholder_for_unmarked_bus(fake_wled, tmp_path):
     ip = "10.0.0.95"
     fake_wled._blobs[ip] = make_json_blob(
         ip, n_seg=1, seg_len=50, buses=[{"pin": [7], "start": 0, "len": 50}]
@@ -591,17 +595,14 @@ async def test_generate_segment_config_scaffolds_placeholder_for_unmarked_bus(
     )
     await install.mark_bus_bounds("t0")  # no interior landmarks marked
 
-    lines = await install._generate_segment_config("t0")
+    await install.generate_layouts("t0", overlay_bm=1, patterns=["boundary"])
 
-    assert lines == [
-        '("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False, bm=0), '
-        "{'even', 's0', 't0', 'unnamed'})",
+    assert _layout_rows(install, "t0", "boundary") == [
+        ("t0_s0_unnamed", 0, 0, 50, 0, {"even", "primary", "s0", "t0", "unnamed"}),
     ]
 
 
-async def test_generate_segment_config_orders_strings_by_global_start_not_pin(
-    fake_wled, tmp_path
-):
+async def test_generate_layouts_orders_strings_by_global_start_not_pin(fake_wled, tmp_path):
     # Higher pin number, lower global start -- string index must follow
     # ascending global start (the order actually configured in WLED), not
     # pin number or list order.
@@ -620,19 +621,15 @@ async def test_generate_segment_config_orders_strings_by_global_start_not_pin(
     )
     await install.mark_bus_bounds("t0")
 
-    lines = await install._generate_segment_config("t0")
+    await install.generate_layouts("t0", overlay_bm=1, patterns=["boundary"])
 
-    assert lines == [
-        '("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False, bm=0), '
-        "{'even', 's0', 't0', 'unnamed'})",
-        '("t0_s1_unnamed", Segment(id=1, start=50, stop=100, rev=False, mi=False, bm=0), '
-        "{'odd', 's1', 't0', 'unnamed'})",
+    assert _layout_rows(install, "t0", "boundary") == [
+        ("t0_s0_unnamed", 0, 0, 50, 0, {"even", "primary", "s0", "t0", "unnamed"}),
+        ("t0_s1_unnamed", 1, 50, 100, 0, {"odd", "primary", "s1", "t0", "unnamed"}),
     ]
 
 
-async def test_generate_segment_config_skips_non_conforming_label_with_warning(
-    fake_wled, tmp_path
-):
+async def test_generate_layouts_skips_non_conforming_label_with_warning(fake_wled, tmp_path):
     ip = "10.0.0.97"
     fake_wled._blobs[ip] = make_json_blob(
         ip, n_seg=1, seg_len=50, buses=[{"pin": [8], "start": 0, "len": 50}]
@@ -644,16 +641,12 @@ async def test_generate_segment_config_skips_non_conforming_label_with_warning(
     await install.mark_boundary("t0", "knot_hole", 25)  # doesn't fit <stem>_start/_end
 
     with pytest.warns(RuntimeWarning, match="knot_hole"):
-        lines = await install._generate_segment_config("t0")
+        await install.generate_layouts("t0", overlay_bm=1, patterns=["boundary"])
 
-    assert not any("knot_hole" in line for line in lines)
-    assert lines == [
-        '("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False, bm=0), '
-        "{'even', 's0', 't0', 'unnamed'})",
-    ]
+    assert [r[0] for r in _layout_rows(install, "t0", "boundary")] == ["t0_s0_unnamed"]
 
 
-async def test_generate_segment_config_names_ambiguous_region_from_both_stems(fake_wled, tmp_path):
+async def test_generate_layouts_names_ambiguous_region_from_both_stems(fake_wled, tmp_path):
     # Two unrelated real landmarks with a gap between them and no shared
     # stem -- neither side is the bus sentinel, so this can't be resolved
     # to one clean region name. Should still produce something usable
@@ -670,100 +663,79 @@ async def test_generate_segment_config_names_ambiguous_region_from_both_stems(fa
     await install.mark_boundary("t0", "bar_start", 25)
 
     with pytest.warns(RuntimeWarning, match="ambiguous"):
-        lines = await install._generate_segment_config("t0")
+        await install.generate_layouts("t0", overlay_bm=1, patterns=["boundary"])
 
-    assert any("t0_s0_foo_to_bar" in line for line in lines)
+    assert "t0_s0_foo_to_bar" in [r[0] for r in _layout_rows(install, "t0", "boundary")]
 
 
-async def test_generate_installation_config_returns_dict_of_lines_per_controller(
-    fake_wled, tmp_path
-):
+async def test_generate_layouts_covers_every_controller_by_default(fake_wled, tmp_path):
     install = await create_installation(FAKE_INSTALL, boundary_store_path=tmp_path / "b.json")
     await install.mark_bus_bounds("c0")
     await install.mark_bus_bounds("c1")
 
-    per_ctrl = await install._generate_installation_config()
+    result = await install.generate_layouts(overlay_bm=1)
 
-    assert set(per_ctrl.keys()) == {"c0", "c1"}
-    assert per_ctrl["c0"] == [
-        '("c0_s0_unnamed", Segment(id=0, start=0, stop=260, rev=False, mi=False, bm=0), '
-        "{'c0', 'even', 's0', 'unnamed'})",
+    assert result is install
+    for ctrl in ("c0", "c1"):
+        layouts = install.cfg.controllers[ctrl].layouts
+        assert list(layouts) == [
+            "main", "string", "boundary", "string_overlay",
+            "boundary_string_overlay", "boundary_overlay",
+        ]
+    assert _layout_rows(install, "c1", "boundary") == [
+        ("c1_s0_unnamed", 0, 0, 260, 0, {"c1", "even", "primary", "s0", "unnamed"}),
     ]
-    assert per_ctrl["c1"] == [
-        '("c1_s0_unnamed", Segment(id=0, start=0, stop=260, rev=False, mi=False, bm=0), '
-        "{'c1', 'even', 's0', 'unnamed'})",
-    ]
 
 
-async def test_print_segment_config_prints_and_returns_the_same_text(
-    fake_wled, tmp_path, capsys
-):
-    ip = "10.0.0.99"
-    fake_wled._blobs[ip] = make_json_blob(
-        ip, n_seg=1, seg_len=50, buses=[{"pin": [4], "start": 0, "len": 50}]
-    )
-    install = await Installation.create(
-        {"t0": {"ip": ip}}, boundary_store_path=tmp_path / "boundaries.json"
-    )
-    await install.mark_bus_bounds("t0")
+async def test_generate_layouts_registers_layouts_for_set_layout(fake_wled, tmp_path):
+    install = await _tree_install(fake_wled, tmp_path)
 
-    result = await install.print_segment_config("t0")
+    await install.generate_layouts("t0", overlay_bm=3, patterns=["boundary"])
+    await install.set_layout("boundary").sync()
 
-    expected = (
-        "named_segments = {\n"
-        '    "boundary": [\n'
-        '        ("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False, bm=0), '
-        "{'even', 's0', 't0', 'unnamed'}),\n"
-        "    ],\n"
-        "}"
-    )
-    assert result == expected
-    assert capsys.readouterr().out.strip() == expected
+    assert install._ctrl["t0"].active_layout == "boundary"
+    assert set(install.seg_idx) == {"t0_s0_trunk", "t0_s0_mid_branch", "t0_s0_upper_branch"}
+    assert install.tags_for("t0_s0_trunk") == {"even", "primary", "s0", "t0", "trunk"}
 
 
-async def test_print_installation_config_prints_and_returns_full_cfg_dict(
-    fake_wled, tmp_path, capsys
-):
+async def test_generate_layouts_refuses_existing_layout_without_overwrite(fake_wled, tmp_path):
+    install = await _tree_install(fake_wled, tmp_path)
+    await install.generate_layouts("t0", overlay_bm=3, patterns=["string"])
+    before = install.cfg.controllers["t0"].layouts["string"]
+
+    with pytest.raises(ValueError, match="overwrite=True"):
+        await install.generate_layouts("t0", overlay_bm=3, patterns=["string", "boundary"])
+
+    # Refused before anything was written: "boundary" wasn't added either.
+    assert list(install.cfg.controllers["t0"].layouts) == ["string"]
+    assert install.cfg.controllers["t0"].layouts["string"] is before
+
+    await install.generate_layouts("t0", overlay_bm=3, patterns=["string", "boundary"], overwrite=True)
+    assert list(install.cfg.controllers["t0"].layouts) == ["string", "boundary"]
+
+
+async def test_generate_layouts_rejects_unknown_pattern_and_controller(fake_wled, tmp_path):
+    install = await _tree_install(fake_wled, tmp_path)
+
+    with pytest.raises(ValueError, match="unknown layout pattern"):
+        await install.generate_layouts("t0", overlay_bm=3, patterns=["nope"])
+    with pytest.raises(KeyError, match="nope"):
+        await install.generate_layouts("nope", overlay_bm=3)
+
+
+async def test_generate_layouts_saved_config_round_trips_through_load(fake_wled, tmp_path):
     install = await Installation.create(FAKE_INSTALL, boundary_store_path=tmp_path / "b.json")
     await install.mark_bus_bounds("c0")
     await install.mark_bus_bounds("c1")
+    await install.generate_layouts(overlay_bm=2, patterns=["boundary"])
+    path = install.save_cfg("generated", directory=tmp_path)
 
-    result = await install.print_installation_config()
+    rebuilt = await Installation.load(path=path, boundary_store_path=tmp_path / "b.json")
 
-    assert result.startswith("CFG = {\n")
-    assert '"c0": {' in result
-    assert f'"ip": "{FAKE_INSTALL["c0"]["ip"]}"' in result
-    assert '"c1": {' in result
-    assert f'"ip": "{FAKE_INSTALL["c1"]["ip"]}"' in result
-    assert "c0_s0_unnamed" in result
-    assert "c1_s0_unnamed" in result
-    # dict form only (list-form named_segments was removed), and the
-    # split_segs()-only uniform_len_segs flag is no longer emitted.
-    assert result.count('"named_segments": {') == 2
-    assert result.count('"boundary": [') == 2
-    assert '"named_segments": [' not in result
-    assert "uniform_len_segs" not in result
-    assert capsys.readouterr().out.strip() == result
-
-
-async def test_print_installation_config_output_round_trips_through_create(
-    fake_wled, tmp_path
-):
-    """The printed CFG is valid input to create() as-is: evaluated, it
-    registers one "boundary" layout per controller."""
-    install = await Installation.create(FAKE_INSTALL, boundary_store_path=tmp_path / "b.json")
-    await install.mark_bus_bounds("c0")
-    await install.mark_bus_bounds("c1")
-
-    text = await install.print_installation_config()
-    scope = {"Segment": Segment}
-    exec(text, scope)
-    rebuilt = await Installation.create(scope["CFG"], boundary_store_path=tmp_path / "b.json")
-
-    assert set(rebuilt.layouts) == {"c0", "c1"}
-    assert list(rebuilt.layouts["c0"]) == ["boundary"]
+    assert list(rebuilt.layouts["c0"]) == ["main", "boundary"]
     [(name, seg, tags)] = rebuilt.layouts["c0"]["boundary"]
-    assert name == "c0_s0_unnamed" and (seg.start, seg.stop) == (0, 260)
+    assert name == "c0_s0_unnamed" and (seg.start, seg.stop, seg.bm) == (0, 260, 0)
+    assert tags == {"c0", "even", "primary", "s0", "unnamed"}
 
 
 async def test_ruler_sweep_illuminates_then_restores_original_state(fake_wled, monkeypatch):
@@ -984,7 +956,7 @@ async def test_bisect_boundary_blacks_out_previous_midpoint_before_lighting_next
     _assert_black_between_each_light(calls)
 
 
-# --- _generate_basic_layout_records()/print_basic_layouts()/set_layout() ---
+# --- _generate_basic_layout_records()/generate_layouts()/set_layout() ---
 #
 # Shared fixture: one controller, one 130px bus, boundary-marked the same
 # way as the real tree install -- regions t0_s0_trunk (0,40),
@@ -1063,35 +1035,15 @@ async def test_generate_basic_layout_records_unmarked_bus_string_and_boundary_bo
     assert layouts["boundary"] == [("t0_s0_unnamed", 0, 0, 50, 0, {"primary"})]
 
 
-async def test_print_basic_layouts_prints_and_returns_named_segments_dict(
-    fake_wled, tmp_path, capsys
-):
-    ip = "10.0.3.61"
-    fake_wled._blobs[ip] = make_json_blob(
-        ip, n_seg=1, seg_len=50, buses=[{"pin": [4], "start": 0, "len": 50}]
-    )
-    install = await Installation.create({"t0": {"ip": ip}}, boundary_store_path=tmp_path / "b.json")
-    await install.mark_bus_bounds("t0")
+async def test_generate_layouts_overlay_entries_carry_overlay_bm_and_tags(fake_wled, tmp_path):
+    install = await _tree_install(fake_wled, tmp_path)
 
-    result = await install.print_basic_layouts("t0", overlay_bm=2)
+    await install.generate_layouts("t0", overlay_bm=2, patterns=["string_overlay"])
 
-    assert result.startswith("named_segments = {")
-    for key in ("string", "boundary", "string_overlay", "boundary_string_overlay", "boundary_overlay"):
-        assert f'"{key}":' in result
-    assert "bm=2" in result
-    assert capsys.readouterr().out.strip() == result
-
-
-async def test_print_installation_basic_layouts_covers_every_controller(fake_wled, tmp_path):
-    install = await create_installation(FAKE_INSTALL, boundary_store_path=tmp_path / "b.json")
-    await install.mark_bus_bounds("c0")
-    await install.mark_bus_bounds("c1")
-
-    result = await install.print_installation_basic_layouts(overlay_bm=1)
-
-    assert '"c0": {' in result
-    assert '"c1": {' in result
-    assert result.count('"named_segments": {') == 2
+    assert _layout_rows(install, "t0", "string_overlay") == [
+        ("t0_s0_string", 0, 0, 130, 0, {"even", "primary", "s0", "string", "t0"}),
+        ("t0_s0_overlay", 1, 0, 130, 2, {"even", "overlay", "s0", "t0"}),
+    ]
 
 
 async def test_create_with_dict_named_segments_registers_layouts_without_applying(fake_wled):
@@ -1477,9 +1429,8 @@ async def test_boundary_overlay_seg_kwd_collision_is_expected(fake_wled, tmp_pat
 # --- maxseg-aware layout filtering + set_layout(ctrl_name) ------------------
 #
 # 2026-08-21 (round 3): a generated/registered layout that can't physically
-# fit a controller's maxseg is useless -- print_basic_layouts()/
-# print_installation_basic_layouts() now drop an oversized pattern before
-# printing (warned, not silent), and create() applies the same filter to a
+# fit a controller's maxseg is useless -- generate_layouts() drops an
+# oversized pattern before writing it (warned, not silent), and create() applies the same filter to a
 # CFG's registered layouts, so an oversized layout never becomes selectable
 # via set_layout() in the first place. set_layout() also grew an optional
 # ctrl_name (default None preserves the original "every controller that has
@@ -1517,7 +1468,7 @@ async def _two_tree_install(fake_wled, tmp_path, maxseg0: int | None = 32, maxse
     return install
 
 
-async def test_print_basic_layouts_drops_oversized_pattern_with_warning(fake_wled, tmp_path):
+async def test_generate_layouts_drops_oversized_pattern_with_warning(fake_wled, tmp_path):
     # The single-bus tree fixture's boundary_overlay pattern is 6 segments
     # (see test_generate_basic_layout_records_single_bus_all_five_patterns);
     # maxseg=5 is exactly one below that, so only boundary_overlay should be
@@ -1525,41 +1476,35 @@ async def test_print_basic_layouts_drops_oversized_pattern_with_warning(fake_wle
     install = await _tree_install(fake_wled, tmp_path, maxseg=5)
 
     with pytest.warns(RuntimeWarning, match="boundary_overlay"):
-        result = await install.print_basic_layouts("t0", overlay_bm=3)
+        await install.generate_layouts("t0", overlay_bm=3)
 
-    assert '"boundary_overlay":' not in result
-    for key in ("string", "boundary", "string_overlay", "boundary_string_overlay"):
-        assert f'"{key}":' in result
+    expected = ["string", "boundary", "string_overlay", "boundary_string_overlay"]
+    assert list(install.cfg.controllers["t0"].layouts) == expected
+    assert list(install.layouts["t0"]) == expected
 
 
-async def test_print_basic_layouts_keeps_everything_when_maxseg_unknown(fake_wled, tmp_path):
+async def test_generate_layouts_keeps_everything_when_maxseg_unknown(fake_wled, tmp_path):
     # No maxseg override configured and the fake firmware doesn't expose
     # info.leds.maxseg -- there's nothing to validate against, so nothing
     # should be dropped (matches _drop_oversized_layouts()'s documented
     # "skip filtering, keep everything" behavior when maxseg is unknowable).
     install = await _tree_install(fake_wled, tmp_path, maxseg=None)
 
-    result = await install.print_basic_layouts("t0", overlay_bm=3)
+    await install.generate_layouts("t0", overlay_bm=3)
 
-    for key in ("string", "boundary", "string_overlay", "boundary_string_overlay", "boundary_overlay"):
-        assert f'"{key}":' in result
+    assert list(install.cfg.controllers["t0"].layouts) == list(Installation._LAYOUT_PATTERNS)
 
 
-async def test_print_installation_basic_layouts_drops_oversized_pattern_per_controller(
-    fake_wled, tmp_path
-):
+async def test_generate_layouts_drops_oversized_pattern_per_controller(fake_wled, tmp_path):
     # t0's maxseg (5) is too small for boundary_overlay (6 segments); t1's
-    # (32) isn't -- the filter is applied independently per controller, so
-    # the same pattern should be dropped from one block and kept in the
-    # other within the same printed CFG.
+    # (32) isn't -- the filter is applied independently per controller.
     install = await _two_tree_install(fake_wled, tmp_path, maxseg0=5, maxseg1=32)
 
     with pytest.warns(RuntimeWarning, match="boundary_overlay"):
-        result = await install.print_installation_basic_layouts(overlay_bm=3)
+        await install.generate_layouts(overlay_bm=3)
 
-    t0_block, _, t1_block = result.partition('"t1": {')
-    assert '"boundary_overlay":' not in t0_block
-    assert '"boundary_overlay":' in t1_block
+    assert "boundary_overlay" not in install.cfg.controllers["t0"].layouts
+    assert "boundary_overlay" in install.cfg.controllers["t1"].layouts
 
 
 async def test_create_drops_oversized_layout_from_cfg_with_warning(fake_wled):
@@ -1982,41 +1927,27 @@ async def test_basic_layout_boundary_overlay_auto_tags_overlay_segments(
     assert tags_by_name["t0_s0_upper_branch_overlay"] == {"overlay"}
 
 
-async def test_format_segment_record_renders_tags_as_third_tuple_element(fake_wled):
-    # A bare name with no explicit tags still gets its own stem auto-tag
-    # (roadmap item 5, expanded) -- there's no longer a true "no tags" case.
-    line_no_explicit_tags = Installation._format_segment_record("n", 0, 0, 10)
-    line_with_tags = Installation._format_segment_record("n", 0, 0, 10, bm=2, tags={"overlay"})
-
-    assert line_no_explicit_tags == (
-        '("n", Segment(id=0, start=0, stop=10, rev=False, mi=False, bm=0), {\'n\'})'
-    )
-    assert line_with_tags == (
-        '("n", Segment(id=0, start=0, stop=10, rev=False, mi=False, bm=2), {\'n\', \'overlay\'})'
-    )
-
-
-# --- _stem_tags() / print_cfg_with_rebuilt_tags() -- expanded auto-tagging -
+# --- stem_tags() / rebuild_stem_tags() -- expanded auto-tagging ------------
 
 def test_stem_tags_splits_name_and_derives_parity():
     # The user's own motivating example: "t0_s2_upper_branch" -> every
     # underscore-separated stem as a tag, plus "even" derived from "s2"'s
     # (and "t0"'s) trailing digit being even.
-    assert Installation._stem_tags("t0_s2_upper_branch") == {
+    assert stem_tags("t0_s2_upper_branch") == {
         "t0", "s2", "upper", "branch", "even",
     }
 
 
 def test_stem_tags_odd_index_stem():
-    assert "odd" in Installation._stem_tags("s1_trunk")
-    assert "even" not in Installation._stem_tags("s1_trunk")
+    assert "odd" in stem_tags("s1_trunk")
+    assert "even" not in stem_tags("s1_trunk")
 
 
 def test_stem_tags_controller_stem_does_not_contribute_parity():
     # "h1"/"t1" look index-shaped but are controller/house names, not a
     # string index -- they must not inject a parity tag onto every single
     # segment on that controller.
-    tags = Installation._stem_tags("h1_trunk")
+    tags = stem_tags("h1_trunk")
     assert "h1" in tags
     assert "odd" not in tags
     assert "even" not in tags
@@ -2025,153 +1956,63 @@ def test_stem_tags_controller_stem_does_not_contribute_parity():
 def test_stem_tags_controller_digit_does_not_override_string_index_parity():
     # "t1" (odd-looking) and "s2" (even) used to "disagree" and leave both
     # parity tags present; only "s2" determines parity now.
-    tags = Installation._stem_tags("t1_s2_trunk")
+    tags = stem_tags("t1_s2_trunk")
     assert "even" in tags
     assert "odd" not in tags
 
 
 def test_stem_tags_ignores_non_index_shaped_stems():
     # A plain word stem contributes itself but no parity tag.
-    assert Installation._stem_tags("upper") == {"upper"}
+    assert stem_tags("upper") == {"upper"}
 
 
-def test_format_segment_record_merges_stem_tags_with_explicit_tags():
-    line = Installation._format_segment_record(
-        "t0_s0_trunk", 0, 0, 40, bm=0, tags={"primary"}
-    )
-    assert line == (
-        '("t0_s0_trunk", Segment(id=0, start=0, stop=40, rev=False, mi=False, bm=0), '
-        "{'even', 'primary', 's0', 't0', 'trunk'})"
-    )
-
-
-def test_print_cfg_with_rebuilt_tags_adds_stem_tags_keeping_explicit_ones():
-    cfg = {
+def _untagged_cfg():
+    return {
         "t0": {
-            "ip": "192.0.2.151",
-            "named_segments": {
-                "boundary": [
-                    (
-                        "t0_s2_upper_branch",
-                        Segment(id=8, start=340, stop=390, rev=False, mi=False, bm=0),
-                        {"primary", "branch"},
-                    ),
-                ],
-            },
+            "ip": "10.0.5.10",
             "maxseg": 32,
-        },
-    }
-
-    result = Installation.print_cfg_with_rebuilt_tags(cfg)
-
-    assert result == (
-        "CFG = {\n"
-        '    "t0": {\n'
-        '        "ip": "192.0.2.151",\n'
-        '        "named_segments": {\n'
-        '            "boundary": [\n'
-        '                ("t0_s2_upper_branch", Segment(id=8, start=340, stop=390, '
-        "rev=False, mi=False, bm=0), {'branch', 'even', 'primary', 's2', 't0', "
-        "'upper'}),\n"
-        "            ],\n"
-        "        },\n"
-        '        "maxseg": 32,\n'
-        "    },\n"
-        "}"
-    )
-
-
-def test_print_cfg_with_rebuilt_tags_converts_list_form_to_one_layout():
-    """The migration path for a pre-removal list-form CFG: its entries come
-    back out as a single named layout, other keys passed through."""
-    cfg = {
-        "t0": {
-            "ip": "1.2.3.4",
-            "named_segments": [
-                ("t0_s0_trunk", Segment(id=0, start=0, stop=40, rev=False, mi=False)),
-                ("t0_s1_trunk", Segment(id=1, start=40, stop=80, rev=False, mi=False)),
-            ],
-            "uniform_len_segs": True,
-        },
-    }
-
-    result = Installation.print_cfg_with_rebuilt_tags(cfg, list_layout_name="strings")
-
-    assert '"named_segments": {' in result
-    assert '"strings": [' in result
-    assert '"named_segments": [' not in result
-    scope = {"Segment": Segment}
-    exec(result, scope)
-    converted = scope["CFG"]["t0"]["named_segments"]
-    assert list(converted) == ["strings"]
-    assert [e[0] for e in converted["strings"]] == ["t0_s0_trunk", "t0_s1_trunk"]
-    assert scope["CFG"]["t0"]["uniform_len_segs"] is True  # passed through
-
-
-def test_print_cfg_with_rebuilt_tags_preserves_every_entry_field():
-    """Re-rendering tags must not change geometry or structure: rev/mi
-    values and fields the generators never emit (grp/of/...) survive."""
-    cfg = {
-        "t0": {
-            "ip": "1.2.3.4",
-            "named_segments": {
-                "odd": [
-                    (
-                        "t0_s0_trunk",
-                        Segment(id=0, start=0, stop=40, rev=True, mi=True, grp=2, spc=1, of=5, bm=3),
-                    ),
-                ],
-            },
-        },
-    }
-
-    result = Installation.print_cfg_with_rebuilt_tags(cfg)
-
-    scope = {"Segment": Segment}
-    exec(result, scope)
-    [(_name, seg, _tags)] = scope["CFG"]["t0"]["named_segments"]["odd"]
-    assert (seg.rev, seg.mi, seg.grp, seg.spc, seg.of, seg.bm) == (True, True, 2, 1, 5, 3)
-
-
-def test_print_cfg_with_rebuilt_tags_accepts_bare_two_tuples():
-    cfg = {
-        "t0": {
-            "ip": "1.2.3.4",
-            "named_segments": {
-                "main": [
-                    ("t0_s0_trunk", Segment(id=0, start=0, stop=40, rev=False, mi=False)),
-                ],
-            },
-        },
-    }
-
-    result = Installation.print_cfg_with_rebuilt_tags(cfg)
-
-    assert "{'even', 's0', 't0', 'trunk'}" in result
-
-
-def test_print_cfg_with_rebuilt_tags_handles_multi_layout_dict_shape():
-    cfg = {
-        "t0": {
-            "ip": "1.2.3.4",
             "named_segments": {
                 "boundary": [
-                    ("t0_s0_trunk", Segment(id=0, start=0, stop=40, rev=False, mi=False, bm=0), {"primary"}),
+                    ("t0_s2_upper_branch", Segment(id=0, start=0, stop=50, bm=0), {"primary", "canopy"}),
+                    ("t0_s3_trunk", Segment(id=1, start=50, stop=100, rev=True, grp=2, of=5)),
                 ],
-                "string": [
-                    ("t0_s0_string", Segment(id=0, start=0, stop=130, rev=False, mi=False, bm=0), {"primary"}),
-                ],
+                "string": [("t0_s0_string", Segment(id=0, start=0, stop=100))],
             },
         },
     }
 
-    result = Installation.print_cfg_with_rebuilt_tags(cfg)
 
-    assert '"named_segments": {' in result
-    assert '"boundary": [' in result
-    assert '"string": [' in result
-    assert "{'even', 'primary', 's0', 't0', 'trunk'}" in result
-    assert "{'even', 'primary', 's0', 'string', 't0'}" in result
+def test_config_rebuild_stem_tags_adds_stem_tags_keeping_explicit_ones():
+    cfg = InstallationConfig.from_dict(_untagged_cfg())
+
+    assert cfg.rebuild_stem_tags() == 3
+    entries = cfg.controllers["t0"].layouts
+    assert entries["boundary"][0].tags == {"branch", "canopy", "even", "primary", "s2", "t0", "upper"}
+    assert entries["boundary"][1].tags == {"odd", "s3", "t0", "trunk"}
+    assert entries["string"][0].tags == {"even", "s0", "string", "t0"}
+    assert cfg.rebuild_stem_tags() == 0  # idempotent
+
+
+def test_config_rebuild_stem_tags_preserves_every_entry_field():
+    cfg = InstallationConfig.from_dict(_untagged_cfg())
+    cfg.rebuild_stem_tags()
+    seg = cfg.controllers["t0"].layouts["boundary"][1].segment
+    assert (seg.start, seg.stop, seg.rev, seg.grp, seg.of) == (50, 100, True, 2, 5)
+
+
+async def test_rebuild_stem_tags_applies_to_live_segments_this_session(fake_wled):
+    install = await Installation.create(_untagged_cfg())
+    await install.set_layout("boundary").sync()
+    assert install.tags_for("t0_s3_trunk") == set()
+
+    assert install.rebuild_stem_tags() == 3
+
+    assert install.tags_for("t0_s3_trunk") == {"odd", "s3", "t0", "trunk"}
+    assert install.names_with_tag("odd") == {"t0_s3_trunk"}
+    # The registered layout carries the tags too, so re-applying keeps them.
+    await install.set_layout("string").sync()
+    await install.set_layout("boundary").sync()
+    assert install.tags_for("t0_s3_trunk") == {"odd", "s3", "t0", "trunk"}
 
 
 async def test_set_layout_resets_structural_fields_a_previous_look_left_behind(fake_wled, tmp_path):

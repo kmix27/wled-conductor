@@ -81,11 +81,12 @@ Roughly in dependency order (earlier items unblock or simplify later ones).
    have several (`trunk_end`, `mid_branch_start`/`end`,
    `upper_branch_start`) recorded on real hardware.
 4. **Setup wizard — v1 done.** Reconstructs named segment configs from
-   recorded boundaries; review-and-paste only, never touches a live
-   device. Verified against real `t0` data (24 segments, 8×3). Output is
-   a one-layout `{"boundary": [...]}` dict whose entries carry the
-   stem/parity auto-tags; see `docs/architecture.md`.
-   **Deferred:** doesn't preserve existing config when regenerating.
+   recorded boundaries; `generate_layouts()` writes them straight into
+   the config (`save_cfg()` persists), never touching a live device until
+   `set_layout()`. Verified against real `t0` data (24 segments, 8×3).
+   Entries carry the stem/parity auto-tags; see `docs/architecture.md`.
+   **Deferred:** regenerating replaces a layout wholesale
+   (`overwrite=True`); per-entry edits aren't merged.
    **Known expressiveness gap (feeds item 14):** the 5 fixed patterns can
    fragment a bus into regions or leave it whole, but can't compose an
    arbitrary subset of regions into one unified named segment — the
@@ -94,10 +95,10 @@ Roughly in dependency order (earlier items unblock or simplify later ones).
 5. **Formal segment tagging — done, expanded 2026-09-10, persistable
    2026-09-11.** Additive layer on top of `seg_kwd` addressing, not a
    replacement. Every name stem plus `"even"`/`"odd"` parity is
-   auto-tagged at print time (`Installation._stem_tags()`), and
-   `Installation.print_cfg_with_rebuilt_tags()` retroactively rebuilds
-   tags on an already-written CFG (and converts an old list-form CFG to
-   dict form). Item 14 batch B adds `tag()`/`untag()`'s `persist=True`
+   auto-tagged when an entry is authored (`config.stem_tags()`, used by
+   `generate_layouts()` and `LayoutPlan`), and `rebuild_stem_tags()`
+   (on `InstallationConfig` or `Installation`) retroactively adds them to
+   an existing config. Item 14 batch B adds `tag()`/`untag()`'s `persist=True`
    and `add_tag_where()` (bulk tagging with `seg()`'s selectors), which
    write to the config file entry in the controller's active layout;
    `untag(persist=True)` ends the "declared tag re-merges on the next
@@ -264,10 +265,13 @@ Roughly in dependency order (earlier items unblock or simplify later ones).
       hand-coded `branch` layout already merges `mid_branch`+`upper_branch`
       into one segment. `LayoutEntry`/`Segment` needed no shape change —
       only the authoring layer was missing. See `docs/architecture.md`.
-    - **Not yet built, section A:** the wizard/generator side
-      (`_generate_basic_layout_records()`, `_generate_segment_records()`)
-      still only produces exhaustive, one-region-per-segment output;
-      `LayoutPlan` is additive, not a replacement.
+    - **Section A, generator side:** `generate_layouts()` now writes into
+      the owned config like `LayoutPlan.materialize()` (both go through
+      `Installation._put_layouts()`, which also registers the layout), and
+      the standalone `print_*` config printers are gone — `print_cfg()`
+      is the only printer. The generator still only produces exhaustive,
+      one-region-per-segment output; `LayoutPlan` is additive, not a
+      replacement.
     - **Real-hardware check of the builder — done 2026-10-11** (see Open
       Items: `layout_drift()`/`changes_since()`, 22/22 checks against
       `t0`/`t1`). The user still needs to copy the drafted `lamp.json`
@@ -303,8 +307,9 @@ house config redo are both tabled** — see Open Items for why.
   the user to decide: `columns` ends at 84 while `single`/`split` end at
   83 (possible off-by-one), and `split`'s `n=` values differ from its CFG
   names, so `set_layout("split")` warns each time. The scratch notebook's
-  `TREE`/`TREE_UNNAMED` cells are still list-form and raise;
-  `print_cfg_with_rebuilt_tags(cfg, list_layout_name=...)` converts them.
+  `TREE`/`TREE_UNNAMED` cells are still list-form and raise; wrap each as
+  `{"<layout_name>": [...]}` (the list-form converter was removed with the
+  other `print_*` printers).
 - **House config (`h0`/`h1`/`h2`) — tabled, waiting on the user's own
   hardware work on the house side.** Isn't in `scratch.ipynb`; would come
   from the `wled_2.ipynb`-era `HOUSE` dict, with `"enabled": false`, but
@@ -355,10 +360,6 @@ house config redo are both tabled** — see Open Items for why.
   14 section C's "do defaults fire on a layout switch" question.
 - `State` model: `error` can appear in state responses and isn't modeled
   (would trip the unknown-field warning).
-- The three standalone printers (`print_installation_config()`,
-  `print_basic_layouts()`, `print_cfg_with_rebuilt_tags()`) still build
-  their own strings; `Installation.print_cfg()` prints the owned model.
-  Folding them together is later item 14 work.
 - Confirm/fix the 5 custom palette ids from the 0.16 upgrade — original
   task still open; `PaletteIndexStore`-backed tooling now more capable.
 - Decide whether `Installation` should ever span tree + house once

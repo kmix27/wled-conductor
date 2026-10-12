@@ -135,6 +135,41 @@ def list_names(directory: Optional[Path] = None) -> list[str]:
     return sorted(p.stem for p in d.glob("*.json")) if d.is_dir() else []
 
 
+# The string-index stem, e.g. "s2": literal "s" followed by a digit run.
+# Controller/house stems ("t0", "h1", ...) look the same shape but must
+# not contribute parity -- see stem_tags().
+_STEM_INDEX_RE = re.compile(r"^s(\d+)$")
+
+
+def stem_tags(name: str) -> set[str]:
+    """Derive auto-tags from a segment name's underscore-separated stems.
+
+    Every stem becomes a tag (`"t0_s2_upper_branch"` gives `{"t0", "s2",
+    "upper", "branch"}`), and the `"s<N>"` string-index stem also adds
+    `"even"` or `"odd"` from its digits. Other `<letters><digits>` stems
+    (controller names like `"t0"`/`"h1"`) become plain tags only: a
+    controller's own trailing digit says nothing about a segment's string
+    index. Every layout entry the package authors carries these tags
+    (`Installation.generate_layouts()`, `LayoutPlan`), and
+    `InstallationConfig.rebuild_stem_tags()` re-applies them.
+
+    Args:
+        name: The segment name.
+
+    Returns:
+        The derived tags.
+    """
+    tags: set[str] = set()
+    for stem in name.split("_"):
+        if not stem:
+            continue
+        tags.add(stem)
+        m = _STEM_INDEX_RE.match(stem)
+        if m:
+            tags.add("even" if int(m.group(1)) % 2 == 0 else "odd")
+    return tags
+
+
 # --- the model -----------------------------------------------------------------
 
 
@@ -277,9 +312,7 @@ class ControllerConfig:
                 f"{type(named).__name__}; it must be a "
                 "{layout_name: [entries]} dict (list form was removed). "
                 f"Wrap it, e.g. \"named_segments\": {{\"strings\": [...]}}, "
-                "and apply it with set_layout(\"strings\").sync() -- or run "
-                "Installation.print_cfg_with_rebuilt_tags(cfg) to print a "
-                "converted CFG."
+                "and apply it with set_layout(\"strings\").sync()."
             )
         if "ip" not in conf:
             raise ConfigError(f"controller {ctrl_name!r}: missing \"ip\"")
@@ -414,6 +447,35 @@ class InstallationConfig:
             `"enabled": False` only for disabled controllers.
         """
         return {n: c.to_dict() for n, c in self.controllers.items()}
+
+    def rebuild_stem_tags(self) -> int:
+        """Add each entry's `stem_tags()` to its declared tags, in place.
+
+        Every layout on every controller, including disabled ones. Tags
+        are only ever added, so explicit tags (`"primary"`, `"overlay"`,
+        anything from `tag(..., persist=True)`) survive, and geometry is
+        untouched. Use it after the auto-tagging rules change; persist
+        with `save()`. No I/O.
+
+        Returns:
+            The number of entries that gained a tag.
+
+        Example:
+            ```python
+            cfg = InstallationConfig.load("tree")
+            cfg.rebuild_stem_tags()
+            cfg.save()
+            ```
+        """
+        changed = 0
+        for cc in self.controllers.values():
+            for entries in cc.layouts.values():
+                for e in entries:
+                    missing = stem_tags(e.name) - e.tags
+                    if missing:
+                        e.tags |= missing
+                        changed += 1
+        return changed
 
     # -- JSON --
 

@@ -84,9 +84,7 @@ await install.save(90)  # save current state as WLED preset 90
 `Installation.create(...)` takes `{"controller_name": {"ip": ...,
 "named_segments": {layout_name: [entries]}}}`. The older flat-list
 `named_segments` form (applied at create time) was removed; a list now
-raises `TypeError`. `Installation.print_cfg_with_rebuilt_tags(cfg,
-list_layout_name="strings")` prints an old list-form config back out in the
-dict form.
+raises `TypeError`; wrap it as `{"<layout_name>": [...]}`.
 
 Config data (IPs, named segments, which controllers exist) is user- and
 installation-specific, so it lives outside the package, in

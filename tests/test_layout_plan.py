@@ -26,12 +26,12 @@ async def test_segment_resolves_literal_ints_with_no_boundary_data(fake_wled, tm
     install = await _install_two_bus(fake_wled, tmp_path)
     plan = await install.layout_plan("t0")
 
-    plan.segment("planter_front_bottom", start=50, end=175, tags={"planter"})
+    plan.segment("planter_front_bottom", start=50, end=175, tags={"bed"})
 
     entry = plan._entries[0]
     assert entry.name == "planter_front_bottom"
     assert (entry.segment.start, entry.segment.stop) == (50, 175)
-    assert entry.tags == {"planter"}
+    assert entry.tags == {"bed", "planter", "front", "bottom"}  # explicit + stem tags
     assert entry.segment.id == 0
     assert entry.segment.rev is False and entry.segment.mi is False and entry.segment.bm == 0
 
@@ -134,6 +134,34 @@ async def test_materialize_writes_into_controller_config(fake_wled, tmp_path):
     entries = install.cfg.controllers["t0"].layouts["custom"]
     assert [e.name for e in entries] == ["trunk", "branch"]
     assert [e.as_tuple()[1].start for e in entries] == [0, 40]
+
+
+async def test_materialize_registers_layout_for_set_layout(fake_wled, tmp_path):
+    install = await _install_two_bus(fake_wled, tmp_path)
+    plan = await install.layout_plan("t0")
+    plan.segment("t0_s0_trunk", start=0, end=40)
+    plan.segment("t0_s1_trunk", start=130, end=170)
+
+    await plan.materialize("custom").set_layout("custom").sync()
+
+    assert install._ctrl["t0"].active_layout == "custom"
+    assert set(install.seg_idx) == {"t0_s0_trunk", "t0_s1_trunk"}
+    assert install.names_with_tag("odd") == {"t0_s1_trunk"}
+
+
+async def test_materialize_keeps_oversized_layout_in_cfg_but_unregistered(fake_wled, tmp_path):
+    install = await _install_two_bus(fake_wled, tmp_path)
+    install._ctrl["t0"].maxseg_override = 1
+    install._ctrl["t0"].info["leds"].pop("maxseg", None)
+    plan = await install.layout_plan("t0")
+    plan.segment("a", start=0, end=10)
+    plan.segment("b", start=10, end=20)
+
+    with pytest.warns(RuntimeWarning, match="maxseg"):
+        plan.materialize("too_big")
+
+    assert "too_big" in install.cfg.controllers["t0"].layouts
+    assert "too_big" not in install.layouts.get("t0", {})
 
 
 async def test_materialize_raises_for_unknown_controller(fake_wled, tmp_path):
