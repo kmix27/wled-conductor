@@ -435,10 +435,14 @@ permanent.
 **Auto-tagging, expanded (2026-09-10).** `Installation._stem_tags(name)`
 derives tags straight from a segment name: every underscore-separated
 stem becomes its own tag (`"t0_s2_upper_branch"` -> `{"t0", "s2", "upper",
-"branch"}`), and any stem shaped like `<letters><digits>` (e.g. `"t0"`,
-`"s2"`, `"h1"`) also contributes a parity tag (`"even"`/`"odd"`) from its
-trailing digit run — both parity tags are kept if a name's stems
-disagree. Folded into `_format_segment_record()`, which now unions
+"branch"}`), and specifically the `"s<N>"` string-index stem also
+contributes a parity tag (`"even"`/`"odd"`) from its trailing digit run.
+Other `<letters><digits>`-shaped stems — controller/house names like
+`"t0"`/`"h1"` — become plain tags only; they never contribute parity,
+since `s<N>` is the only stem whose digit run actually means "this
+segment's string index" and letting the controller name's own trailing
+digit leak into parity would mark every segment on that controller with
+the same spurious tag. Folded into `_format_segment_record()`, which now unions
 `_stem_tags(name)` with whatever explicit context tags a caller passes
 (`"primary"`/`"overlay"`) on every rendered line. `Installation.print_cfg_
 with_rebuilt_tags(cfg)` — static, no live device/network I/O — takes an

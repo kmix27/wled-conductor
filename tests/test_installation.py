@@ -626,7 +626,7 @@ async def test_generate_segment_config_orders_strings_by_global_start_not_pin(
         '("t0_s0_unnamed", Segment(id=0, start=0, stop=50, rev=False, mi=False, bm=0), '
         "{'even', 's0', 't0', 'unnamed'})",
         '("t0_s1_unnamed", Segment(id=1, start=50, stop=100, rev=False, mi=False, bm=0), '
-        "{'even', 'odd', 's1', 't0', 'unnamed'})",
+        "{'odd', 's1', 't0', 'unnamed'})",
     ]
 
 
@@ -691,7 +691,7 @@ async def test_generate_installation_config_returns_dict_of_lines_per_controller
     ]
     assert per_ctrl["c1"] == [
         '("c1_s0_unnamed", Segment(id=0, start=0, stop=260, rev=False, mi=False, bm=0), '
-        "{'c1', 'even', 'odd', 's0', 'unnamed'})",
+        "{'c1', 'even', 's0', 'unnamed'})",
     ]
 
 
@@ -2008,16 +2008,26 @@ def test_stem_tags_splits_name_and_derives_parity():
 
 
 def test_stem_tags_odd_index_stem():
-    assert "odd" in Installation._stem_tags("h1_trunk")
-    assert "even" not in Installation._stem_tags("h1_trunk")
+    assert "odd" in Installation._stem_tags("s1_trunk")
+    assert "even" not in Installation._stem_tags("s1_trunk")
 
 
-def test_stem_tags_mixed_parity_includes_both():
-    # "t1" (odd) and "s2" (even) disagree -- both parity tags are kept so
-    # a more specific seg_tags query (tag_mode="all") can still disambiguate.
+def test_stem_tags_controller_stem_does_not_contribute_parity():
+    # "h1"/"t1" look index-shaped but are controller/house names, not a
+    # string index -- they must not inject a parity tag onto every single
+    # segment on that controller.
+    tags = Installation._stem_tags("h1_trunk")
+    assert "h1" in tags
+    assert "odd" not in tags
+    assert "even" not in tags
+
+
+def test_stem_tags_controller_digit_does_not_override_string_index_parity():
+    # "t1" (odd-looking) and "s2" (even) used to "disagree" and leave both
+    # parity tags present; only "s2" determines parity now.
     tags = Installation._stem_tags("t1_s2_trunk")
     assert "even" in tags
-    assert "odd" in tags
+    assert "odd" not in tags
 
 
 def test_stem_tags_ignores_non_index_shaped_stems():

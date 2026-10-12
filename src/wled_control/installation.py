@@ -706,18 +706,23 @@ class Installation:
                 seg_id += 1
         return records
 
-    # A stem like "t0", "s2" or "h1": letters followed by a digit run.
-    _STEM_INDEX_RE = re.compile(r"^[a-zA-Z]+(\d+)$")
+    # The string-index stem, e.g. "s2": literal "s" followed by a digit run.
+    # Controller/house stems ("t0", "h1", ...) look the same shape but must
+    # not contribute parity -- see _stem_tags().
+    _STEM_INDEX_RE = re.compile(r"^s(\d+)$")
 
     @staticmethod
     def _stem_tags(name: str) -> set[str]:
         """Derive auto-tags from a segment name's underscore-separated stems.
 
         Every stem becomes a tag (`"t0_s2_upper_branch"` gives `{"t0",
-        "s2", "upper", "branch"}`), and each `<letters><digits>` stem adds
-        `"even"` or `"odd"` from its digits. If stems disagree on parity,
-        both parity tags are present; combine with a stem tag to
-        disambiguate. A pure function of the name.
+        "s2", "upper", "branch"}`), and the `"s<N>"` string-index stem also
+        adds `"even"` or `"odd"` from its digits. Other `<letters><digits>`
+        stems (controller/house names like `"t0"`/`"h1"`) become plain
+        tags only -- they don't contribute parity, since a controller's own
+        trailing digit has nothing to do with any given segment's string
+        index and would otherwise mark every segment on that controller
+        with the same spurious parity. A pure function of the name.
 
         Args:
             name: The segment name.
