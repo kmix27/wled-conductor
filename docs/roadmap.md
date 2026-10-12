@@ -248,23 +248,28 @@ Roughly in dependency order (earlier items unblock or simplify later ones).
       (`_generate_basic_layout_records()`, `_generate_segment_records()`)
       still only produces exhaustive, one-region-per-segment output;
       `LayoutPlan` is additive, not a replacement.
-    - **Next:** the user copies the drafted `tree.json`/`lamp.json` into
-      `~/.wled_control/installations/`; real-hardware check (walkthrough
-      cell, then `Installation.load("tree")`); the house configs (`h0`/
-      `h1`/`h2`) need a full redo with `LayoutPlan` once real boundary
-      data is recorded on that hardware, not a straight port of the old
-      hand-typed dict; then sections C/D/E, per the brief's own
-      sequencing (not yet started — the "C: defaults/short names" gloss
-      previously here conflated section A's leftover serializer-folding
-      work with C; corrected).
+    - **Real-hardware check of the builder — done 2026-10-11** (see Open
+      Items: `layout_drift()`/`changes_since()`, 22/22 checks against
+      `t0`/`t1`). The user still needs to copy the drafted `lamp.json`
+      into `~/.wled_control/installations/` (blocked on the off-by-one
+      decision, see Open Items) and decide on `tree.json`'s heavier use.
+      The house configs' full `LayoutPlan` redo is tabled — waiting on the
+      user's own hardware work on that side — so it's not a live next
+      step. With both the pre-16 check and the house redo tabled (see
+      Open Items), the active next thread is item 8's cross-device
+      custom-palette identity (design already settled, see that item's
+      bullet above) rather than sections C/D/E here, which remain
+      not-started per the brief's own sequencing.
 
 **Suggested order:** 1→2→3→4(v1)→5 done → 6 → 7 (once the dwell-strategy
-question is answered) → 8 (palette caching done; presets unblocked;
-custom-palette content-hash identity still open, likely folds into item
-14) → 9 done → 10 → 11 done (pending the empirical timing check in Open
-Items) → 12 (Idea 1 only, if shipped standalone) → 13 (`where_tags`,
-done) → 14 (Phase 0, diff, section B, section A's builder done; next the
-wizard/generator side of A, then C/D/E).
+question is answered) → **8 is the active thread: palette caching done,
+presets done; cross-device custom-palette identity is next up** (design
+settled, not yet built) → 9 done → 10 → 11 done (pending the empirical
+timing check in Open Items) → 12 (Idea 1 only, if shipped standalone) →
+13 (`where_tags`, done) → 14 (Phase 0, diff, section B, section A's
+builder done; the wizard/generator side of A and sections C/D/E are
+tabled behind item 8, not next). **Pre-16 firmware verification and the
+house config redo are both tabled** — see Open Items for why.
 
 ## Open items / natural next steps
 
@@ -273,11 +278,16 @@ wizard/generator side of A, then C/D/E).
   **`lamp.json` not yet copied over** — still just drafted. Lamp CFG, for
   the user to decide: `columns` ends at 84 while `single`/`split` end at
   83 (possible off-by-one), and `split`'s `n=` values differ from its CFG
-  names, so `set_layout("split")` warns each time. The house config
-  (`h0`/`h1`/`h2`) isn't in `scratch.ipynb`; it would come from the
-  `wled_2.ipynb`-era `HOUSE` dict, with `"enabled": false`. The scratch
-  notebook's `TREE`/`TREE_UNNAMED` cells are still list-form and raise;
+  names, so `set_layout("split")` warns each time. The scratch notebook's
+  `TREE`/`TREE_UNNAMED` cells are still list-form and raise;
   `print_cfg_with_rebuilt_tags(cfg, list_layout_name=...)` converts them.
+- **House config (`h0`/`h1`/`h2`) — tabled, waiting on the user's own
+  hardware work on the house side.** Isn't in `scratch.ipynb`; would come
+  from the `wled_2.ipynb`-era `HOUSE` dict, with `"enabled": false`, but
+  per item 14's "Next" note below it needs a full `LayoutPlan` redo
+  against real boundary data once that hardware is finished, not a
+  straight port of the old hand-typed dict. Not a live next step until
+  the user says the hardware side is done.
 - **Real-hardware check of `layout_drift()`/`changes_since()` and the
   device-facts store — done 2026-10-11, 22/22 checks passed** (`t0`/`t1`,
   via `notebooks/item14_drift_walkthrough_cell.py`): layout apply/drift,
@@ -285,9 +295,12 @@ wizard/generator side of A, then C/D/E).
   with WLED's name-clear-on-resize behavior), re-apply recovery,
   device-state persistence across a fresh session, explicit non-live-
   layout comparison, staged-but-unsynced reporting, and cross-device LOOK
-  diff all confirmed. **Still open:** no `bm ... [info]` rows appeared, so
-  this only exercised the 16.x path — a pre-16 controller check (`bm`/
-  `seglc` gating) is still outstanding.
+  diff all confirmed. **Pre-16 check tabled, likely moot:** no `bm ...
+  [info]` rows appeared, so this only exercised the 16.x path. The user
+  plans to upgrade every controller to 16+ rather than keep supporting
+  pre-16 firmware, so a dedicated pre-16 verification pass is on hold —
+  only worth doing if a controller stays on old firmware longer than
+  expected.
 - Rendered API docs never previewed (MkDocs/mkdocstrings). Worth one
   `mkdocs build --strict` (needs `warn_unknown_params: false`; see
   `docs/docstring-style.md`).
