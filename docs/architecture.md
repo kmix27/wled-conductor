@@ -284,13 +284,37 @@ identity (`DeviceIdentity`) — added because `SyncedPresetStore` (below)
 needed something durable to key on instead of the mutable `ctrl_name`
 config label; `DeviceStateStore` keys on it too.
 
-**Cross-device custom-palette unification — designed, not built (item
-8).** `Palette.distance()`/`nearest()` above answer a different question
+**Custom-palette propagation — `write_custom_palette()`/
+`custom_palette_base`/`custom_palette_max` (item 8, deterministic half,
+built 2026-10-12).** The device-level primitives behind
+`Installation.push_palette()`/`propagate_palette()` (below): writes a
+specific custom-palette id via `POST /upload` to `/palette<N>.json`,
+where `N = custom_palette_base - id` (200 on firmware 16.0.0+, 255
+before — reuses `_is_v16_plus()`). `_post_upload()` is the raw-`aiohttp`
+network seam (same rationale as `_fetch_palx_page()`: no file-upload
+support in `python-wled`). Every write runs through
+`palette_sync._ensure_terminal_stop()` first — confirmed against firmware
+source (`fastled_slim.h`'s `loadDynamicGradientPalette()`): the parser
+counts stops with `do {...} while (index != 255)` against a buffer
+pre-filled white, so a palette missing an explicit 255 stop silently
+fades its tail to white on the real device. `custom_palette_max` (10 on
+ESP8266, 129 elsewhere, via `info.arch` — `const.h`'s hardcoded
+per-platform `WLED_MAX_CUSTOM_PALETTES`) is what lets `push_palette()`
+fail one undersized device without blocking the rest of the fleet.
+
+**Cross-device custom-palette unification — the deterministic push is
+built (above plus `push_palette()`/`propagate_palette()` below); the
+fuzzy-match half stays designed, not built (item 8).** `Palette.
+distance()`/`nearest()` above answer a different question
 (segment-to-segment blend compatibility, 2 colors per pair) than
 unification needs (whole-gradient shape identity, 255-point interpolated
 comparison) — see `docs/project_archive_ref/palette-unification-
 design-2026-09-13.md` (gitignored, local-only) for the full design and
-open gaps before this is built.
+open gaps (CIELAB distance metric, threshold calibration, union-find
+clustering, interactive review) before *that* half is built. It's a
+different problem than propagation: detecting that two independently
+hand-created palettes happen to be near-duplicates, vs. deliberately
+copying one known palette everywhere.
 
 ### `installation.py` — `Installation`
 
@@ -468,6 +492,48 @@ given id (e.g. after adding a device); `ctrl_names` targets a backfill.
 device) was judged real but "veering into Installation unification
 territory" — the narrower `ctrl_names` backfill is the accepted
 substitute.
+
+**`push_palette()`/`propagate_palette()` — custom palettes, deterministic
+half (item 8, built 2026-10-12).** `push_palette()` is the shared
+primitive: writes identical gradient stops to every target at one shared
+id, mirroring `sync_save()`'s role for presets but simpler, since each
+device's write is a single atomic upload to a currently-*unoccupied* id
+— there's no existing reference to repoint on failure, unlike the
+deferred fuzzy-unify tool's id-swap case. Id placement, when not given
+explicitly, is `min(custom_base - info["cpalcount"])` across targets —
+the most-loaded target sets the ceiling, which guarantees the id is free
+everywhere; a target this leaves a gap on (its own next-free id is
+higher) still proceeds, with a `RuntimeWarning` naming the gap WLED will
+backfill with gray placeholders. A target that's genuinely out of
+custom-palette slots (`custom_palette_max`) fails *for that device only*,
+with a blunt per-device reason naming the hardware as the cause — mirrors
+`_drop_oversized_layouts()`'s existing shape for a device that can't fit
+a layout. Every successful write is recorded in a `SyncedPaletteStore`
+(`palette_sync.py`, byte-for-byte mirrors `SyncedPresetStore`). All
+targets must share one `custom_palette_base` (pre-16 vs. 16+ firmware
+can't share one meaningful numeric id); mixed-era installations raise
+before writing anything. `propagate_palette()` is the ask-#1 front end —
+a palette hand-created through WLED's own `/cpal.htm` UI isn't visible to
+this session until refreshed, so it calls `update_palettes()` on the
+source controller first, then pushes that exact content to the rest of
+the installation *at the source's own id* by default (the point of
+"propagate" is the same slot everywhere, not an unrelated auto-picked
+one).
+
+**`PaletteBuilder` (`palette_builder.py`) — custom palettes, authoring
+half (item 8, built 2026-10-12).** The ask-#2 front end: this package's
+own notebook mirror of `/cpal.htm`, built on `boundary_slider.py`'s
+`BoundarySlider` shape (lazy `ipywidgets` import, `_ipython_display_`).
+One `(IntSlider, Combobox)` row per gradient stop — the color picker
+lists `named_colors.Colors` member names only, no raw RGB entry, per
+explicit preference. `build_custom_palette_stops()` (`palette_sync.py`)
+turns the rows into WLED's stop shape; `build_preview_strip()`
+(`palette_builder.py`, no `matplotlib` dependency, kept separate so it's
+testable without one) renders a linear-interpolation preview of *that
+input* — deliberately not a replica of WLED's post-upload 16-anchor
+`ColorFromPalette()` curve, since there's nothing to compare against yet
+before the first upload. The "Push to installation" button calls
+`push_palette()`, same as `propagate_palette()`'s ask-#1 path.
 
 ### Third-party client quirk worth remembering
 

@@ -74,6 +74,7 @@ from wled import WLEDConnectionError, WLEDInvalidResponseError
 from wled_control._async import gather_await
 from wled_control.boundary_finder import BoundaryIndexStore, BusIdentity, DeviceIdentity
 from wled_control.preset_sync import SyncedPresetStore
+from wled_control.palette_sync import SyncedPaletteStore
 from wled_control.device_state import DeviceStateStore
 from wled_control.config import InstallationConfig, LayoutEntry
 from wled_control.colors import Color
@@ -116,6 +117,9 @@ class Installation:
                 store. Defaults to `~/.wled_control/boundary_indices.json`.
             synced_preset_store_path (optional): Path for the synced preset
                 store. Defaults to `~/.wled_control/synced_presets.json`.
+            synced_palette_store_path (optional): Path for the synced
+                custom-palette store. Defaults to
+                `~/.wled_control/synced_palettes.json`.
             device_state (optional): The shared `DeviceStateStore`.
                 Defaults to one at `~/.wled_control/device_state.json`.
             cfg (optional): The `InstallationConfig` this was built from.
@@ -159,6 +163,7 @@ class Installation:
             self.ctrl_by_identity_key[v.device_identity.key] = k
         self._rebuild_seg_idx()
         self._synced_presets = SyncedPresetStore(kwargs.get("synced_preset_store_path"))
+        self._synced_palettes = SyncedPaletteStore(kwargs.get("synced_palette_store_path"))
         self.device_state: DeviceStateStore = kwargs.get("device_state") or DeviceStateStore()
         """Which layout each controller was last pushed (shared with devices).
 
@@ -231,6 +236,7 @@ class Installation:
         retry_delay: float = 2.0,
         boundary_store_path: Optional[Path] = None,
         synced_preset_store_path: Optional[Path] = None,
+        synced_palette_store_path: Optional[Path] = None,
         device_state_path: Optional[Path] = None,
     ) -> "Installation":
         """Connect to every enabled controller in a config.
@@ -266,6 +272,9 @@ class Installation:
                 Records are keyed by hardware identity, not by path.
             synced_preset_store_path: Where `sync_save()` bookkeeping is
                 stored. Defaults to `~/.wled_control/synced_presets.json`.
+            synced_palette_store_path: Where `push_palette()` bookkeeping
+                is stored. Defaults to
+                `~/.wled_control/synced_palettes.json`.
             device_state_path: Where applied layouts are stored. Defaults
                 to `~/.wled_control/device_state.json`.
 
@@ -316,6 +325,7 @@ class Installation:
             ctrl=ctrl,
             boundary_store_path=boundary_store_path,
             synced_preset_store_path=synced_preset_store_path,
+            synced_palette_store_path=synced_palette_store_path,
             device_state=device_state,
             cfg=cfg,
         )
@@ -356,6 +366,8 @@ class Installation:
                 Defaults to `~/.wled_control/boundary_indices.json`.
             synced_preset_store_path (optional): Passed to `create()`.
                 Defaults to `~/.wled_control/synced_presets.json`.
+            synced_palette_store_path (optional): Passed to `create()`.
+                Defaults to `~/.wled_control/synced_palettes.json`.
             device_state_path (optional): Passed to `create()`. Defaults
                 to `~/.wled_control/device_state.json`.
 
@@ -2007,6 +2019,215 @@ class Installation:
         """
         ids = [id_or_range] if isinstance(id_or_range, int) else list(range(*id_or_range))
         self._synced_presets.clear(ids)
+
+    async def push_palette(
+        self,
+        stops: list[list],
+        name: str,
+        *,
+        targets: Optional[list[str]] = None,
+        sync_id: Optional[int] = None,
+    ) -> dict:
+        """Write identical custom-palette gradient data to every target.
+
+        The shared primitive behind `propagate_palette()` and
+        `palette_builder()`'s push button: every surviving target ends up
+        with byte-identical gradient stops at the same numeric id, mirroring
+        `sync_save()`'s role for presets. Unlike presets, each device's
+        write is a single atomic file upload to a currently-unoccupied id
+        -- there's no existing reference to repoint, so a failure on one
+        device never leaves it in a half-migrated state.
+
+        Args:
+            stops: Gradient stops, `[[pos, r, g, b], ...]` -- from
+                `palette_sync.build_custom_palette_stops()`, or read off an
+                existing device's `Palette._raw`.
+            name: A human label for the synced-palette store (WLED itself
+                doesn't name custom palettes).
+            targets: Controllers to write to. Defaults to all.
+            sync_id: The custom-palette id to use on every target. Defaults
+                to the lowest id simultaneously free everywhere (the
+                most-loaded target's own next free slot) -- the id a plain
+                `/cpal.htm` upload would get next on that controller.
+
+        Returns:
+            `{"sync_id": int, "succeeded": [ctrl_name, ...], "failed":
+            {ctrl_name: reason}}`.
+
+        Raises:
+            KeyError: If `targets` includes an unknown controller.
+            ValueError: If `targets` is empty, targets span different
+                custom-palette id layouts (pre-16 vs 16+ firmware), or an
+                explicit `sync_id` collides with a built-in/state-defined id
+                on some target.
+        """
+        targets = targets if targets is not None else list(self._ctrl)
+        unknown = [n for n in targets if n not in self._ctrl]
+        if unknown:
+            raise KeyError(
+                f"Not a controller in this Installation: {unknown} (have: {list(self._ctrl)})."
+            )
+        if not targets:
+            raise ValueError("targets was given but empty -- nothing to push to.")
+
+        by_base: dict[int, list[str]] = {}
+        for n in targets:
+            by_base.setdefault(self._ctrl[n].custom_palette_base, []).append(n)
+        if len(by_base) > 1:
+            raise ValueError(
+                f"push_palette(): targets span different custom-palette id layouts "
+                f"{by_base} -- a shared sync_id can't mean the same thing on both "
+                f"(pre-16 counts down from 255, 16+ from 200). Upgrade every "
+                f"controller to the same WLED era first."
+            )
+        custom_base = next(iter(by_base))
+
+        next_free = {n: custom_base - (self._ctrl[n].info.get("cpalcount") or 0) for n in targets}
+        if sync_id is None:
+            sync_id = min(next_free.values())
+        else:
+            max_static = max(self._ctrl[n]._static_count for n in targets)
+            if sync_id <= max_static:
+                raise ValueError(
+                    f"sync_id {sync_id} collides with a built-in/state-defined palette "
+                    f"id (every target's static block runs up to {max_static})."
+                )
+
+        failed: dict[str, str] = {}
+        write_targets = []
+        for n in targets:
+            device = self._ctrl[n]
+            needed = custom_base - sync_id + 1
+            if needed > device.custom_palette_max:
+                failed[n] = (
+                    f"{n} ({device.info.get('arch', '?')}) is full at "
+                    f"{device.custom_palette_max}/{device.custom_palette_max} custom "
+                    f"palettes -- that's this chip's own ceiling, not a bug here. "
+                    f"Free up a slot, or replace this controller."
+                )
+                continue
+            if next_free[n] > sync_id:
+                warnings.warn(
+                    f"push_palette(): placing id {sync_id} on {n} leaves a "
+                    f"{next_free[n] - sync_id}-slot gap below its existing custom "
+                    f"palettes -- WLED will backfill it with gray placeholders, "
+                    f"consuming {next_free[n] - sync_id} extra of its custom-palette slots.",
+                    RuntimeWarning,
+                )
+            write_targets.append(n)
+
+        succeeded: list[str] = []
+        for n in write_targets:
+            device = self._ctrl[n]
+            try:
+                await device.write_custom_palette(sync_id, stops)
+                await device.update_palettes()
+                succeeded.append(n)
+            except Exception as e:
+                failed[n] = f"{type(e).__name__}: {e}"
+
+        if succeeded:
+            identity_keys = [self.identity_by_ctrl[n].key for n in succeeded]
+            self._synced_palettes.mark_synced(sync_id, name, identity_keys)
+
+        print(
+            f"Pushed {name!r} to custom palette id {sync_id} on {len(succeeded)} "
+            f"controller(s): {succeeded}" + (f"; failed: {failed}" if failed else "")
+        )
+        return {"sync_id": sync_id, "succeeded": succeeded, "failed": failed}
+
+    async def propagate_palette(
+        self,
+        source_ctrl: str,
+        source_id: int,
+        *,
+        targets: Optional[list[str]] = None,
+        sync_id: Optional[int] = None,
+        name: Optional[str] = None,
+    ) -> dict:
+        """Propagate a custom palette created on one controller to the rest.
+
+        For a palette created by hand in WLED's own `/cpal.htm` UI --
+        refreshes `source_ctrl`'s palette cache first (this session has no
+        other way to know about a palette created outside it), then pushes
+        its exact gradient data via `push_palette()`, landing at
+        `source_id` on every target by default -- the whole point of
+        "propagate" is that other devices get this exact slot too, not
+        some unrelated auto-picked one.
+
+        Args:
+            source_ctrl: The controller the palette already exists on.
+            source_id: Its custom-palette id there.
+            targets: Controllers to propagate to. Defaults to every other
+                connected controller.
+            sync_id: The shared id to use everywhere. Defaults to
+                `source_id` itself; pass a different id only if
+                `source_id` is already taken for something else on a
+                target.
+            name: A label for the synced-palette store. Defaults to the
+                source palette's own name (e.g. `custom_2` if it was never
+                named -- WLED's custom palettes are unnamed by default).
+
+        Returns:
+            `push_palette()`'s result.
+
+        Raises:
+            KeyError: If `source_ctrl` or a target is unknown.
+            ValueError: If `source_id` isn't a custom palette on
+                `source_ctrl`.
+        """
+        if source_ctrl not in self._ctrl:
+            raise KeyError(f"Not a controller in this Installation: {source_ctrl!r}.")
+        source = self._ctrl[source_ctrl]
+        await source.update_palettes()
+        palette = source.palettes._pal.get(source_id)
+        if palette is None or palette.ptype != "custom":
+            raise ValueError(
+                f"{source_ctrl}: id {source_id} isn't a custom palette "
+                f"(got {None if palette is None else palette.ptype!r})."
+            )
+        targets = targets if targets is not None else [n for n in self._ctrl if n != source_ctrl]
+        return await self.push_palette(
+            palette._raw,
+            name or palette.name,
+            targets=targets,
+            sync_id=sync_id if sync_id is not None else source_id,
+        )
+
+    def palette_builder(
+        self,
+        stops: Optional[list[tuple[int, Colors]]] = None,
+        *,
+        name: str = "",
+        targets: Optional[list[str]] = None,
+        sync_id: Optional[int] = None,
+    ):
+        """Create a live notebook palette editor, this package's `/cpal.htm`.
+
+        A slider per gradient stop paired with a named-color picker (no
+        raw RGB entry), with a live preview and a "Push to installation"
+        button that writes the result via `push_palette()`. Requires
+        `ipywidgets` and `matplotlib` (`pip install wled_control[widgets]`).
+
+        Args:
+            stops: Initial `(position, Colors member)` pairs. Defaults to
+                a two-stop black-to-white gradient.
+            name: Initial name for the synced-palette store.
+            targets: Controllers to push to. Defaults to all.
+            sync_id: The custom-palette id to push to. Defaults to
+                `push_palette()`'s auto-picked id.
+
+        Returns:
+            A `PaletteBuilder`; display it in a notebook cell.
+
+        Example:
+            ```python
+            display(inst.palette_builder())
+            ```
+        """
+        from .palette_builder import PaletteBuilder
+
+        return PaletteBuilder(self, stops, name=name, targets=targets, sync_id=sync_id)
 
     @gather_await
     async def revert(self, steps: int = 1):

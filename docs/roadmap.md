@@ -120,41 +120,61 @@ Roughly in dependency order (earlier items unblock or simplify later ones).
    see item 14 for the full framing. Each dimension's own status:
      - **Palettes.** Local-caching layer (`PaletteIndexStore`) built and
        refined from real-use feedback — see `docs/architecture.md` for the
-       current contract. **Still open:** cross-device *identity* for
-       near-duplicate custom palettes — not content-hash matching (float/
-       rounding noise across independently-edited customs means "same"
-       is fuzzy), but an interactive unification tool: CIELAB distance
-       over each palette's 16 quantized anchor colors (the same 16 colors
-       `/json/palx` already reports — see below), RMS-aggregate,
-       threshold. User confirms which candidates really match (grouped
-       via union-find for >2 controllers), then those palettes are made
-       byte-identical at a shared id across devices — including
-       automatically repointing everything the id-swap touches
-       (segments/layouts/presets) — same pattern as `sync_save()` for
-       presets. Design settled 2026-09-13, not yet built:
-       `docs/project_archive_ref/palette-unification-design-2026-09-13.md`
-       (gitignored, local-only — ask for it by name if it's ever missing).
-       **Both former blocking research items are now confirmed against
-       firmware source** (2026-09-13, against a local firmware checkout,
-       same commit as `wled-json-api-firmware-ref.md`): custom-palette id
-       targeting on write is real and simple (`/paletteN.json`'s filename
-       IS the id, via a standard `POST /upload` multipart write, live
-       reload, no reboot — full citations in the design brief), and the
-       interpolation-fidelity question turned out to be moot for
-       comparison purposes (WLED itself only ever reports a custom
-       palette's already-quantized 16 anchor colors over `/json/palx` —
-       there's no richer "original" gradient this package could compare
-       against even if it wanted to). That research pass also surfaced
-       new must-handle findings not in the original design: a required
-       index-255 terminator stop on every palette write (its absence
-       silently fades the tail to white), an ESP8266 10-slot custom-
-       palette cap vs. ESP32's 129, a 20-slot gap cutoff on `sync_id`
-       placement, and gray placeholder-gap palettes that could
-       false-positive as unification candidates. The segment diff reports
-       cross-device custom palettes as `UNRESOLVED` and has a
-       `DiffContext.palette_identity` hook waiting for this. Built-in ids
-       0–70 are confirmed identical across the fleet's firmware (item 14
-       Phase 0). Baseline-compat prereqs (ESP8266 support, version-aware
+       current contract. **Deterministic propagation done, 2026-10-12:**
+       `Installation.push_palette()` (the shared primitive, mirrors
+       `sync_save()`), `propagate_palette()` (push a palette hand-created
+       through WLED's own `/cpal.htm` UI to the rest of the installation,
+       at its own id by default), and `palette_builder()`/`PaletteBuilder`
+       (a notebook `/cpal.htm` mirror — named-color stops, slider
+       positions, live preview, pushes the same way) — see
+       `docs/architecture.md`. Scoped deliberately to the case where the
+       source palette is already known and the copy is deliberate; no
+       fuzzy matching involved.
+       **Still open: cross-device *identity* for near-duplicate custom
+       palettes that were independently hand-created** on different
+       devices — a different problem (detecting an accidental duplicate)
+       from propagation (deliberately copying a known one). Not
+       content-hash matching (float/rounding noise across independently-
+       edited customs means "same" is fuzzy), but an interactive
+       unification tool: CIELAB distance over each palette's 16 quantized
+       anchor colors (the same 16 colors `/json/palx` already reports —
+       see below), RMS-aggregate, threshold. User confirms which
+       candidates really match (grouped via union-find for >2
+       controllers), then those palettes are made byte-identical at a
+       shared id across devices — including automatically repointing
+       everything the id-swap touches (segments/layouts/presets), unlike
+       `push_palette()`'s simpler case (always writes to a currently-
+       unoccupied id, nothing to repoint). Design settled 2026-09-13, not
+       yet built: `docs/project_archive_ref/palette-unification-
+       design-2026-09-13.md` (gitignored, local-only — ask for it by name
+       if it's ever missing). **Both former blocking research items are
+       now confirmed against firmware source** (2026-09-13, against a
+       local firmware checkout, same commit as
+       `wled-json-api-firmware-ref.md`): custom-palette id targeting on
+       write is real and simple (`/paletteN.json`'s filename encodes the
+       id, via a standard `POST /upload` multipart write, live reload, no
+       reboot — now built, see above), and the interpolation-fidelity
+       question turned out to be moot for comparison purposes (WLED
+       itself only ever reports a custom palette's already-quantized 16
+       anchor colors over `/json/palx` — there's no richer "original"
+       gradient this package could compare against even if it wanted
+       to). That research pass also surfaced new must-handle findings not
+       in the original design: a required index-255 terminator stop on
+       every palette write (its absence silently fades the tail to
+       white — handled by `push_palette()`/`write_custom_palette()`
+       already), an ESP8266 10-slot custom-palette cap vs. ESP32's 129
+       (handled: `push_palette()` fails just that device, see
+       `docs/architecture.md`), a 20-slot gap cutoff on placement
+       (`push_palette()` sidesteps it by always placing compactly, never
+       far from a target's existing block), and gray placeholder-gap
+       palettes that could false-positive as unification candidates
+       (**still open** — only matters for the fuzzy-match scan, not for
+       propagation, since propagation never searches for near-duplicates).
+       The segment diff reports cross-device custom palettes as
+       `UNRESOLVED` and has a `DiffContext.palette_identity` hook waiting
+       for the fuzzy-match tool. Built-in ids 0–70 are confirmed identical
+       across the fleet's firmware (item 14 Phase 0). Baseline-compat
+       prereqs (ESP8266 support, version-aware
        classification) resolved and reconfirmed 5/5 on real hardware.
      - **Presets.** First implementation done: `sync_save()`/
        `sync_coverage()`/`clear_synced_store()` (see `docs/architecture.md`),
@@ -256,15 +276,19 @@ Roughly in dependency order (earlier items unblock or simplify later ones).
       The house configs' full `LayoutPlan` redo is tabled — waiting on the
       user's own hardware work on that side — so it's not a live next
       step. With both the pre-16 check and the house redo tabled (see
-      Open Items), the active next thread is item 8's cross-device
-      custom-palette identity (design already settled, see that item's
-      bullet above) rather than sections C/D/E here, which remain
-      not-started per the brief's own sequencing.
+      Open Items), the active next thread was item 8's cross-device
+      custom-palette identity; the deterministic propagation half of that
+      (`push_palette()`/`propagate_palette()`/`PaletteBuilder`) is now
+      done (2026-10-12, see that item's bullet above and
+      `docs/architecture.md`) rather than sections C/D/E here, which
+      remain not-started per the brief's own sequencing.
 
 **Suggested order:** 1→2→3→4(v1)→5 done → 6 → 7 (once the dwell-strategy
-question is answered) → **8 is the active thread: palette caching done,
-presets done; cross-device custom-palette identity is next up** (design
-settled, not yet built) → 9 done → 10 → 11 done (pending the empirical
+question is answered) → **8: palette caching done, presets done,
+deterministic custom-palette propagation done (2026-10-12); the
+fuzzy-match cross-device identity tool is what's left**, and needs a
+real-hardware noise-floor measurement before a threshold even exists
+(design settled, not yet built) → 9 done → 10 → 11 done (pending the empirical
 timing check in Open Items) → 12 (Idea 1 only, if shipped standalone) →
 13 (`where_tags`, done) → 14 (Phase 0, diff, section B, section A's
 builder done; the wizard/generator side of A and sections C/D/E are
@@ -304,10 +328,18 @@ house config redo are both tabled** — see Open Items for why.
 - Rendered API docs never previewed (MkDocs/mkdocstrings). Worth one
   `mkdocs build --strict` (needs `warn_unknown_params: false`; see
   `docs/docstring-style.md`).
-- Cross-device custom-palette unification (item 8) — still unbuilt; design
-  captured in `docs/project_archive_ref/palette-unification-design-2026-
-  09-13.md`; the segment diff's `palette_identity` hook is where it plugs
-  in once built.
+- Cross-device custom-palette *fuzzy-match* unification (item 8) — still
+  unbuilt (the deterministic propagation half is done, see item 8's
+  bullet); design captured in `docs/project_archive_ref/palette-
+  unification-design-2026-09-13.md`; the segment diff's `palette_identity`
+  hook is where it plugs in once built. Needs a `wled_fleet_probe.py`
+  noise-floor measurement before a distance threshold can even be chosen.
+- Real-hardware verification of `push_palette()`/`propagate_palette()`/
+  `PaletteBuilder` (item 8, built 2026-10-12 but only against the mocked
+  test suite so far) — confirm the multipart upload actually lands on a
+  real controller, the id math matches its real `/json/palx`, and the
+  terminal-stop fix actually prevents the white-fade bug, via
+  `wled_fleet_probe.py` against `t0`/`t1`.
 - `handlePresets()` timing race (item 11) — unconfirmed empirically; no
   dedicated test coverage yet; playlist *ongoing* drift not addressed.
 - Sporadic `WLEDInvalidResponseError` — same root cause as the ESP8266

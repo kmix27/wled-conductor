@@ -14,6 +14,7 @@ ever names WLED's built-ins.
 from __future__ import annotations
 
 import dataclasses
+import json
 import warnings
 from typing import Optional
 
@@ -30,6 +31,7 @@ from wled_control.models import (
     Palette,
     DevicePalettes,
     _classify_mutable_palette_ids,
+    _is_v16_plus,
     _parse_wled_version,
 )
 from wled_control.segment_diff import (
@@ -46,6 +48,8 @@ from wled_control.device_state import AppliedLayout, DeviceStateStore
 from wled_control.parse_effect_metadata import parse_effects
 from wled_control._async import _fetch_sequential
 from wled_control.const import APIRoutes as API
+from wled_control.const import PaletteConstants as PC
+from wled_control.palette_sync import _ensure_terminal_stop
 
 
 def _json_response_complete(resp) -> bool:
@@ -430,6 +434,103 @@ class Device:
                 "GET", url, headers={"Accept": "application/json, text/plain, */*"}
             ) as response:
                 return await response.json(content_type=None)
+
+    @property
+    def custom_palette_base(self) -> int:
+        """The id this device's custom palettes count down from.
+
+        200 on firmware 16.0.0+ (or an unknown version), 255 before --
+        same rule `DevicePalettes`/`_classify_mutable_palette_ids()` use,
+        exposed here so `write_custom_palette()`/`Installation.
+        push_palette()` don't have to re-derive it.
+        """
+        is_v16_plus = _is_v16_plus(_parse_wled_version((self.info or {}).get("ver")))
+        return PC.WLED_CUSTOM_PALETTE_ID_BASE if is_v16_plus else PC.WLED_CUSTOM_PALETTE_ID_BASE_LEGACY
+
+    @property
+    def custom_palette_max(self) -> int:
+        """This device's hard custom-palette slot cap.
+
+        10 on ESP8266 (`const.h`'s `WLED_MAX_CUSTOM_PALETTES`, hardcoded
+        regardless of flash/heap), `PaletteConstants.
+        CUSTOM_PALETTE_MAX_DEFAULT` (129) everywhere else -- including an
+        unrecognized `info.arch`, since every other known platform has
+        more room, not less.
+        """
+        arch = str((self.info or {}).get("arch") or "").lower()
+        if arch.startswith("esp8266"):
+            return PC.CUSTOM_PALETTE_MAX_ESP8266
+        return PC.CUSTOM_PALETTE_MAX_DEFAULT
+
+    async def _post_upload(self, filename: str, body: bytes) -> None:
+        """Upload a file to the controller's filesystem via `POST /upload`.
+
+        Uses raw `aiohttp`, bypassing the `wled` client -- same rationale
+        as `_fetch_palx_page()` (there's no file-upload support in
+        `python-wled`), and the single network seam tests monkeypatch for
+        this path. The multipart field name doesn't matter: firmware
+        registers `/upload` via ESPAsyncWebServer's `onFileUpload`
+        callback, which fires per uploaded file regardless of it
+        (`wled_server.cpp`).
+
+        Args:
+            filename: The path to write, e.g. `"palette5.json"` (a
+                leading `/` is added by firmware if missing).
+            body: The file's raw bytes.
+
+        Raises:
+            RuntimeError: If the controller responds with a non-2xx
+                status (e.g. the settings PIN is locked).
+        """
+        url = URL.build(scheme="http", host=self.ip, port=80, path=API.UPLOAD)
+        data = aiohttp.FormData()
+        data.add_field("file", body, filename=filename, content_type="application/json")
+        async with aiohttp.ClientSession() as session:
+            async with session.request("POST", url, data=data) as response:
+                if response.status // 100 != 2:
+                    text = await response.text()
+                    raise RuntimeError(
+                        f"{self.ip}: upload of {filename!r} failed with "
+                        f"HTTP {response.status}: {text}"
+                    )
+
+    async def write_custom_palette(self, id: int, raw_stops: list[list]) -> None:
+        """Write a custom palette's gradient data to a specific id.
+
+        Converts `id` to this device's `/paletteN.json` file index
+        (`custom_palette_base - id`) and runs `raw_stops` through
+        `_ensure_terminal_stop()` before upload, so a palette propagated
+        here is never missing the terminal 255 stop WLED's parser
+        requires (see `palette_sync.py`). No reboot needed -- firmware
+        reloads custom palettes live on upload -- but this device's own
+        `self.palette_data`/`self.palettes`/`self.info["cpalcount"]` are
+        stale until refreshed; callers (`Installation.push_palette()`)
+        follow up with `update_palettes()`.
+
+        Args:
+            id: The custom palette id to write (e.g. 198).
+            raw_stops: Gradient stops, `[[pos, r, g, b], ...]` (the same
+                shape `Palette._raw`/`/json/palx` use).
+
+        Raises:
+            ValueError: If `id` is past this device's valid custom range
+                (below 72, or above `custom_palette_base`).
+            RuntimeError: If the upload fails (see `_post_upload()`).
+        """
+        n = self.custom_palette_base - id
+        if n < 0:
+            raise ValueError(
+                f"{self.ip}: custom palette id {id} is above this device's "
+                f"base ({self.custom_palette_base}) -- not a valid custom-palette id."
+            )
+        terminated = _ensure_terminal_stop(raw_stops)
+        flat: list[int] = [v for stop in terminated for v in stop]
+        body = json.dumps({"palette": flat}).encode("utf-8")
+        await self._post_upload(f"palette{n}.json", body)
+        # Keep the local snapshot in step without a round-trip: the write just
+        # established this device's custom block runs id..custom_palette_base.
+        if self.info is not None:
+            self.info["cpalcount"] = self.custom_palette_base - id + 1
 
     async def setup_palette_index(self, store: Optional[PaletteIndexStore] = None) -> "DevicePalettes":
         """Build palettes with a full `/json/palx` walk and cache the result.

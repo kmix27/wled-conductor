@@ -196,6 +196,16 @@ class PaletteConstants:
     """Cap on usermod palettes (255 - 200 = 55), matching python-wled's
     own cap regardless of what `info.umpalcount` reports."""
 
+    CUSTOM_PALETTE_MAX_ESP8266 = 10
+    """Hard custom-palette slot cap on ESP8266 (`const.h`:
+    `WLED_MAX_CUSTOM_PALETTES` is hardcoded to 10 on that platform,
+    regardless of flash/heap). Detected via `info.arch`; see
+    `Installation.push_palette()`."""
+
+    CUSTOM_PALETTE_MAX_DEFAULT = 129
+    """Custom-palette slot cap on every other platform (`const.h`:
+    `WLED_CUSTOM_PALETTE_ID_BASE(200) - FIXED_PALETTE_COUNT(72) + 1`)."""
+
 
 class APIRoutes:
     """WLED HTTP JSON API paths -- both used and merely documented.
@@ -316,4 +326,19 @@ class APIRoutes:
 
     Not used -- `self.effects` already comes from `JSON`'s `effects`
     key on every connect/refresh.
+    """
+
+    UPLOAD = "/upload"
+    """Raw filesystem file upload -- not part of the `/json/*` dispatcher.
+
+    `POST`, multipart, PIN-gated the same as `CFG`. Confirmed against
+    firmware source (`wled_server.cpp: handleUpload()`, registered via
+    ESPAsyncWebServer's `onFileUpload` callback at `/upload`, so the
+    multipart field name is irrelevant -- it fires per uploaded file
+    regardless): the upload's filename becomes the exact path written
+    (a leading `/` is added if missing), and if that filename contains
+    both `"palette"` and `".json"`, WLED reloads custom palettes live, no
+    reboot. Used by `Device._post_upload()`/`write_custom_palette()` to
+    write a specific `/paletteN.json` (roadmap item 8, palette
+    propagation -- see `docs/architecture.md`).
     """

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 
 import pytest
 
@@ -176,6 +177,31 @@ async def _fake_fetch_palx_page(self, page: int) -> dict:
     network, split out for exactly this reason.
     """
     return _build_palx_page(FakeWLEDClient._blobs[self.ip], page)
+
+
+async def _fake_post_upload(self, filename: str, body: bytes) -> None:
+    """Monkeypatched over Device._post_upload by the fake_wled fixture.
+
+    write_custom_palette()/push_palette() talk to /upload via raw aiohttp
+    instead of the wled client (same reason as _fetch_palx_page: there's
+    no file-upload support in python-wled), so it needs its own patch
+    point too. Mimics just enough of firmware's handleUpload() +
+    loadCustomPalettes() round trip for tests: parses the palette id back
+    out of the uploaded filename, unflattens the {"palette": [...]} body
+    into /json/palx's [[pos,r,g,b],...] shape, and seeds it into the
+    blob's _palx_entries so a follow-up update_palettes() sees it -- plus
+    bumping info.cpalcount, mirroring the real device's rescan on upload.
+    Every call is also recorded verbatim in blob["_uploaded_palettes"] for
+    tests that want to assert on the exact wire body.
+    """
+    blob = FakeWLEDClient._blobs[self.ip]
+    blob.setdefault("_uploaded_palettes", []).append({"filename": filename, "body": body})
+    n = int(filename.removeprefix("palette").removesuffix(".json"))
+    palette_id = self.custom_palette_base - n
+    flat = json.loads(body)["palette"]
+    raw = [list(flat[i : i + 4]) for i in range(0, len(flat), 4)]
+    blob.setdefault("_palx_entries", {})[palette_id] = raw
+    blob["info"]["cpalcount"] = max(blob["info"].get("cpalcount") or 0, n + 1)
 
 
 class FakeWLEDClient:
@@ -355,6 +381,9 @@ def fake_wled(monkeypatch, tmp_path):
     # fetch_custom_palette_data() doesn't go through WLED/FakeWLEDClient at
     # all (see _fake_fetch_palx_page's docstring) -- patch its own seam too.
     monkeypatch.setattr("wled_control.device.Device._fetch_palx_page", _fake_fetch_palx_page)
+    # write_custom_palette()/push_palette() upload via raw aiohttp too -- see
+    # _fake_post_upload's docstring for why it needs its own patch point.
+    monkeypatch.setattr("wled_control.device.Device._post_upload", _fake_post_upload)
     # Device.create() now unconditionally calls index_mutable_palettes()
     # (2026-08-25, the PaletteIndexStore rework), which defaults to a
     # PaletteIndexStore at palette_index.DEFAULT_STORE_PATH
