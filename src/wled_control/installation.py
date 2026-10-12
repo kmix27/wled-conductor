@@ -62,6 +62,7 @@ Example:
 
 from __future__ import annotations
 import asyncio
+import random
 import re
 import warnings
 from collections import defaultdict
@@ -2606,15 +2607,6 @@ class Installation:
             [c.set_speed(val, seg_id=seg_id) for c in self.ctrl]
         return self
 
-    def reset_offsets(self) -> "Installation":
-        """Queue resetting every segment's offset to 0 on every controller.
-
-        Returns:
-            This installation, for chaining.
-        """
-        [c.reset_offsets() for c in self.ctrl]
-        return self
-
     def _indexed_color(self, color: Color, color_idx: int) -> "Installation":
         [c._set_indexed_color(color, color_idx) for c in self.ctrl]
         return self
@@ -2658,14 +2650,132 @@ class Installation:
         """
         return self._indexed_color(color, 2)
 
-    def randomize_offsets(self) -> "Installation":
-        """Queue a random offset for every segment on every controller.
+    def offsets(
+        self,
+        mode: str = "default",
+        seg_kwd=None,
+        seg_id=None,
+        seg_tags=None,
+        tag_mode="any",
+        where_tags=None,
+        exclude_kwd=None,
+    ) -> "Installation":
+        """Queue a per-segment offset (`of`) pattern across controllers.
+
+        Selectors work as in `seg()`. Within a controller, matched
+        segments are always ordered by segment id, lowest first; across
+        controllers, the `"global_*"` modes order by `self.ctrl` index
+        then segment id. `"stagger"`/`"reverse_stagger"` restart that
+        climb on each controller (e.g. 8 strings per controller); the
+        `"global_*"` variants run it once across every matched segment
+        (e.g. 16 strings end to end). Each segment's offset is computed
+        from its own `stop - start`, so uniform bus lengths aren't
+        required.
+
+        Args:
+            mode: `"default"` (every matched segment to 0), `"random"`
+                (an independent random offset per segment), `"stagger"`
+                (offsets climb from 0 as segment id rises, restarting per
+                controller), `"reverse_stagger"` (like `"stagger"`, but
+                climbing as segment id falls), `"global_stagger"` /
+                `"global_reverse_stagger"` (the same climbs, but running
+                once across every controller instead of restarting).
+            seg_kwd: A name substring, or a list matching any of them.
+            seg_id: A per-controller segment selector (see `Device`), used
+                only when no other selector is given. Defaults to all
+                segments.
+            seg_tags: Tags to match, per `tag_mode`.
+            tag_mode: `"any"` (at least one of `seg_tags`) or `"all"`.
+            where_tags: A boolean tag expression (see `tag_query`).
+            exclude_kwd: Drop names containing this substring.
 
         Returns:
             This installation, for chaining.
+
+        Raises:
+            ValueError: If `mode` isn't recognized, or `tag_mode` is
+                invalid.
+            TagQuerySyntaxError: If `where_tags` doesn't parse.
         """
-        [c.randomize_offsets() for c in self.ctrl]
+        valid_modes = {
+            "default",
+            "random",
+            "stagger",
+            "reverse_stagger",
+            "global_stagger",
+            "global_reverse_stagger",
+        }
+        if mode not in valid_modes:
+            raise ValueError(f"mode must be one of {sorted(valid_modes)}, got {mode!r}")
+
+        if (
+            seg_kwd is not None
+            or seg_tags is not None
+            or where_tags is not None
+            or exclude_kwd is not None
+        ):
+            idx = self._resolve_selector(seg_kwd, seg_tags, tag_mode, where_tags, exclude_kwd)
+        else:
+            idx = {i: c._target_seg(seg_id) for i, c in enumerate(self.ctrl)}
+        idx = {cidx: sorted(ids) for cidx, ids in idx.items() if ids}
+
+        if mode == "default":
+            for cidx, ids in idx.items():
+                self.ctrl[cidx].set_seg_kwargs(ids, of=0)
+        elif mode == "random":
+            for cidx, ids in idx.items():
+                ctrl = self.ctrl[cidx]
+                for sid in ids:
+                    length = self._seg_length(ctrl.state.seg[sid]) or 1
+                    ctrl.set_seg_kwargs(sid, of=random.randint(0, max(length - 1, 0)))
+        elif mode in ("stagger", "reverse_stagger"):
+            for cidx, ids in idx.items():
+                self._apply_stagger([(cidx, sid) for sid in ids], reverse=mode == "reverse_stagger")
+        else:
+            pairs = [(cidx, sid) for cidx in sorted(idx) for sid in idx[cidx]]
+            self._apply_stagger(pairs, reverse=mode == "global_reverse_stagger")
         return self
+
+    def _apply_stagger(self, pairs: list[tuple[int, int]], reverse: bool) -> None:
+        """Set a climbing offset across an ordered run of segments.
+
+        Each segment's offset is `position / len(pairs)` of its own
+        length, so the climb reaches just under a full lap by the last
+        segment. Rounding is resolved with `% length`, matching how
+        firmware already normalizes `of` past `len - 1`, rather than
+        clamping.
+
+        Args:
+            pairs: `(ctrl_index, seg_id)` pairs, in the order the climb
+                runs.
+            reverse: Count position from the end of `pairs` instead of
+                the start.
+        """
+        n = len(pairs)
+        for p, (cidx, sid) in enumerate(pairs):
+            position = (n - 1 - p) if reverse else p
+            ctrl = self.ctrl[cidx]
+            length = self._seg_length(ctrl.state.seg[sid])
+            offset = round(position * length / n) % length if length else 0
+            ctrl.set_seg_kwargs(sid, of=offset)
+
+    @staticmethod
+    def _seg_length(seg: Segment) -> int:
+        """Return a segment's pixel count from live geometry.
+
+        Prefers `stop - start` over `.len`: `set_layout()` always keeps
+        `start`/`stop` current but never sends `len` (see `Segment.len`),
+        so `.len` can be stale on a segment whose geometry just changed.
+
+        Args:
+            seg: The segment.
+
+        Returns:
+            The segment's length, or 0 if its geometry is unknown.
+        """
+        if seg.start is not None and seg.stop is not None:
+            return seg.stop - seg.start
+        return seg.len or 0
 
     def reverse(self, seg_id=None) -> "Installation":
         """Queue reversing segments on every controller.

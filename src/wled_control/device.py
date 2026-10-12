@@ -18,7 +18,6 @@ import warnings
 from typing import Optional
 
 import aiohttp
-import numpy as np
 from wled import WLED, WLEDInvalidResponseError
 from yarl import URL
 
@@ -1184,18 +1183,6 @@ class Device:
         self.state.update({"on": False})
         return self
 
-    def reset_offsets(self, seg_id=None) -> "Device":
-        """Queue resetting segment offsets (`of`) to 0.
-
-        Args:
-            seg_id: Segment selector (see `Device`). Defaults to all
-                segments.
-
-        Returns:
-            This device, for chaining.
-        """
-        return self._seg_kwargs(seg_id, of=0)
-
     def reverse(self, seg_id=None) -> "Device":
         """Queue reversing segments (`rev=True`).
 
@@ -1269,16 +1256,6 @@ class Device:
             This device, for chaining.
         """
         return self._seg_kwargs(seg_id, sx=sx)
-
-    def randomize_offsets(self) -> "Device":
-        """Queue a random offset (`of`) for every segment.
-
-        Returns:
-            This device, for chaining.
-        """
-        for i in range(self.n_seg):
-            self.state.seg_id_update(i, {"of": int(np.random.randint(1, max(self.state.seg[i].len - 1, 2)))})
-        return self
 
     def set_seg_kwargs(self, seg_id=None, **kwargs) -> "Device":
         """Queue arbitrary `Segment` field updates on the selected segments.

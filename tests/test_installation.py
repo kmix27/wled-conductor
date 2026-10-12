@@ -140,6 +140,94 @@ async def test_eff_respects_seg_kwd(fake_wled):
     assert len(c1_touched) == 1 and c1_touched[0]["id"] == 0 and c1_touched[0]["fx"] == 9
 
 
+async def test_offsets_rejects_unknown_mode(fake_wled):
+    install = await create_installation(FAKE_INSTALL)
+    with pytest.raises(ValueError):
+        install.offsets(mode="nonsense")
+
+
+async def test_offsets_default_zeroes_every_matched_segment(fake_wled):
+    install = await create_installation(FAKE_INSTALL)
+    install.seg(of=7)  # non-zero baseline so "default" is observably a change
+
+    install.offsets()  # mode="default"
+
+    for dev in install.ctrl:
+        for seg in dev.state.seg:
+            assert seg.of == 0
+
+
+async def test_offsets_default_respects_seg_kwd(fake_wled):
+    install = await create_installation(FAKE_INSTALL)
+    install.seg(of=7)
+
+    install.offsets(seg_kwd="eave")
+
+    assert install.c0.state.seg[0].of == 7  # post_left: not "eave"-matched
+    assert install.c0.state.seg[1].of == 0  # eave_north: reset
+    assert install.c1.state.seg[0].of == 0  # eave_south: reset
+    assert install.c1.state.seg[1].of == 7  # ridge_top: not "eave"-matched
+
+
+async def test_offsets_random_stays_within_each_segments_length(fake_wled):
+    install = await create_installation(FAKE_INSTALL)
+
+    install.offsets(mode="random")
+
+    for dev in install.ctrl:
+        for seg in dev.state.seg:
+            assert 0 <= seg.of < seg.len
+
+
+async def test_offsets_stagger_restarts_the_climb_on_each_controller(fake_wled):
+    # c0: two 50px segments; c1: an 80px and a 70px segment -- lengths
+    # differ across (and within) controllers, so each offset must come
+    # from that segment's own len, not a shared constant.
+    install = await create_installation(FAKE_INSTALL)
+
+    install.offsets(mode="stagger")
+
+    assert install.c0.state.seg[0].of == 0
+    assert install.c0.state.seg[1].of == 25
+    assert install.c1.state.seg[0].of == 0
+    assert install.c1.state.seg[1].of == 35
+
+
+async def test_offsets_reverse_stagger_flips_the_climb_per_controller(fake_wled):
+    install = await create_installation(FAKE_INSTALL)
+
+    install.offsets(mode="reverse_stagger")
+
+    assert install.c0.state.seg[0].of == 25
+    assert install.c0.state.seg[1].of == 0
+    assert install.c1.state.seg[0].of == 40
+    assert install.c1.state.seg[1].of == 0
+
+
+async def test_offsets_global_stagger_runs_once_across_controllers(fake_wled):
+    # Ordered (c0, id0), (c0, id1), (c1, id0), (c1, id1) -- one climb of 4,
+    # not two climbs of 2 the way plain "stagger" would run it.
+    install = await create_installation(FAKE_INSTALL)
+
+    install.offsets(mode="global_stagger")
+
+    assert install.c0.state.seg[0].of == 0
+    assert install.c0.state.seg[1].of == 12
+    assert install.c1.state.seg[0].of == 40
+    assert install.c1.state.seg[1].of == 52
+
+
+async def test_offsets_global_reverse_stagger_runs_once_across_controllers(fake_wled):
+    install = await create_installation(FAKE_INSTALL)
+
+    install.offsets(mode="global_reverse_stagger")
+
+    assert install.c0.state.seg[0].of == 38
+    assert install.c0.state.seg[1].of == 25
+    assert install.c1.state.seg[0].of == 20
+    assert install.c1.state.seg[1].of == 0
+
+
 async def test_sync_pushes_all_controllers_concurrently(fake_wled):
     install = await create_installation(FAKE_INSTALL)
     install.bri(99)
