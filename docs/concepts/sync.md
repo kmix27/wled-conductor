@@ -15,12 +15,38 @@ never touch the network. They update each controller's local model of
 its state and return the installation, so they chain:
 
 ```python
-inst.seg(where_tags="post", bri=180).seg(where_tags="beam", fx=2).bri(200)
+# Queue three changes locally; nothing is sent yet:
+# - posts: segment brightness 180
+# - beams: effect 2 (Breathe)
+# - every segment: palette 39 (Autumn)
+inst.seg(where_tags="post", bri=180).seg(where_tags="beam", fx=2).pal(39)
 ```
 
-The model remembers which fields you changed, not just their values. A
-later call that sets the same field on the same segment wins, and a call
-that sets a field to the value it already has is dropped from the push.
+The model remembers which fields you set, and `sync()` sends exactly
+those, never the whole state. A field you set is sent even if the
+controller already has that value. When two calls set the same field on
+the same segment, the later one wins:
+
+```python
+# Both calls set the posts' segment brightness; 200 is what's sent.
+inst.seg(where_tags="post", bri=180).seg(where_tags="post", bri=200)
+```
+
+Segment brightness and master brightness are different fields, so they
+don't override each other. Segment brightness scales within the
+controller's master brightness, and both are sent:
+
+```python
+# p0 receives {'seg': [{'id': 0, 'bri': 180}, {'id': 2, 'bri': 180}, ...],
+#              'bri': 200}
+inst.seg(where_tags="post", bri=180).bri(200)
+```
+
+A selector that matches no segments queues nothing, silently. If the
+active layout has no segments tagged `post`, the chain above sends only
+the master `{'bri': 200}`. When a chain pushes less than you expected,
+check that the names or tags it selects exist in the layout that's
+applied.
 
 !!! note "Order matters for layouts"
     `set_layout()` replaces each controller's segments. Changes already
