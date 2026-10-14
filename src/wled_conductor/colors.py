@@ -21,7 +21,7 @@ from typing import Optional
 import numpy as np
 from itertools import pairwise
 import colorsys
-from wled_control.const import ColorConstants as CC
+from wled_conductor.const import ColorConstants as CC
 
 class CTemp(Enum):
     """Warm, cool or neutral bias for `LEDUtils.tinted_white()`."""

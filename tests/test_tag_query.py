@@ -1,6 +1,6 @@
 import pytest
 
-from wled_control.tag_query import TagQuerySyntaxError, parse_tag_query
+from wled_conductor.tag_query import TagQuerySyntaxError, parse_tag_query
 
 
 def m(expr, tags):

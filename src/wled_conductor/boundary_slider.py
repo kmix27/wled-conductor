@@ -2,7 +2,7 @@
 
 The free-form companion to `Installation.ruler_sweep()` and
 `Installation.bisect_boundary()`. Requires `ipywidgets`
-(`pip install wled_control[widgets]`), imported lazily so wled_control
+(`pip install wled_conductor[widgets]`), imported lazily so wled_conductor
 itself doesn't depend on it.
 """
 

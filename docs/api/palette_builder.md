@@ -1,1 +1,1 @@
-::: wled_control.palette_builder
+::: wled_conductor.palette_builder

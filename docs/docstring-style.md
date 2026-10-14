@@ -1,7 +1,7 @@
-# wled_control — Docstring & Code-Documentation Style Guide
+# wled_conductor — Docstring & Code-Documentation Style Guide
 
 > The standing convention for every docstring and code comment in
-> `src/wled_control/`. Established by a 2026-09-11 docstring pass (the
+> `src/wled_conductor/`. Established by a 2026-09-11 docstring pass (the
 > narrative of how it was applied and verified is archived in the "LED
 > installations" Claude project on claude.ai, not in this repo). Current
 > state only, same editing convention as `docs/architecture.md`/
@@ -194,7 +194,7 @@ unpredicted-palette warning in `models.py` (names a journal file) and
 
 The site is configured in `mkdocs.yml` at the repo root (Material theme,
 one `docs/api/<module>.md` page per public module, each a single
-`::: wled_control.<module>` directive). Build it with the `docs` extra:
+`::: wled_conductor.<module>` directive). Build it with the `docs` extra:
 
 ```bash
 pip install -e ".[docs]"

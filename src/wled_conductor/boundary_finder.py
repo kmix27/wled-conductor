@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from wled_control._jsonfile import DATA_DIR
+from wled_conductor._jsonfile import DATA_DIR
 
 DEFAULT_STORE_PATH = DATA_DIR / "boundary_indices.json"
 """Where the boundary index store lives by default."""
@@ -102,7 +102,7 @@ class BusIdentity:
 class BoundaryIndexStore:
     """Found segment-boundary indices, per controller and physical bus.
 
-    Stored at `~/.wled_control/boundary_indices.json`, keyed by
+    Stored at `~/.wled_conductor/boundary_indices.json`, keyed by
     `DeviceIdentity` then `BusIdentity`. Each boundary keeps both its
     bus-local index (offset from the bus's own start) and its global
     index (the space `Segment.start`/`stop` use):

@@ -1,4 +1,4 @@
-"""wled_control: a multi-device control layer on top of the WLED JSON API.
+"""wled_conductor: a multi-device control layer on top of the WLED JSON API.
 
 WLED's UI and API are scoped to one controller, but real installations are
 often driven by several (e.g. a large structure wired across boards to
@@ -9,7 +9,7 @@ segment automatically.
 
 Example:
     ```python
-    from wled_control import Installation, Segment
+    from wled_conductor import Installation, Segment
 
     MY_INSTALL = {
         "c0": {"ip": "192.0.2.10", "named_segments": {"strings": [...]}},

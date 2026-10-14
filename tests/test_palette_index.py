@@ -6,8 +6,8 @@ Device lives in test_device.py instead (it needs the fake_wled fixture).
 
 import pytest
 
-from wled_control.boundary_finder import DeviceIdentity
-from wled_control.palette_index import PaletteIndexStore
+from wled_conductor.boundary_finder import DeviceIdentity
+from wled_conductor.palette_index import PaletteIndexStore
 
 
 IDENT = DeviceIdentity(mac="aabbcc112233", ip="10.0.0.5", name="t0")

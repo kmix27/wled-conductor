@@ -26,8 +26,8 @@ from dataclasses import asdict, dataclass, field
 from dataclasses import fields as dataclass_fields
 from itertools import combinations
 from typing import Any, Optional, Union
-from wled_control.colors import ColorUtils, PaletteColor
-from wled_control.const import PaletteConstants as PC
+from wled_conductor.colors import ColorUtils, PaletteColor
+from wled_conductor.const import PaletteConstants as PC
 
 
 def _parse_wled_version(ver: Optional[str]) -> Optional[tuple[int, int, int]]:
@@ -122,10 +122,10 @@ def _split_known_unknown(cls, data: dict) -> tuple[dict, dict]:
 def _warn_unknown(cls, unknown: dict) -> None:
     """Warn that a JSON object carried fields `cls` doesn't model."""
     warnings.warn(
-        f"wled_control: {cls.__name__} JSON contained fields it doesn't "
+        f"wled_conductor: {cls.__name__} JSON contained fields it doesn't "
         f"model yet: {sorted(unknown)}. They were dropped (available on "
         f"`._unknown`) rather than crashing -- consider extending "
-        f"{cls.__name__} in wled_control/models.py to track them, "
+        f"{cls.__name__} in wled_conductor/models.py to track them, "
         f"especially after a WLED firmware update.",
         stacklevel=3,
     )
@@ -305,7 +305,7 @@ class Segment:
     sel: Optional[bool] = field(default=None)
     """True if the segment is currently selected in the UI.
 
-    wled_control always addresses segments by `id`, so selection doesn't
+    wled_conductor always addresses segments by `id`, so selection doesn't
     affect it. Diff: transient; ignored in every context.
     """
     rev: Optional[bool] = field(default=None)
@@ -847,7 +847,7 @@ class Bus:
     ground truth for "physical string" identity, stable no matter how the
     pixel space is currently sliced into segments.
 
-    Only the fields wled_control uses are modeled. Other `ins[]` fields
+    Only the fields wled_conductor uses are modeled. Other `ins[]` fields
     are dropped silently (unlike `Segment`/`State`), since `cfg.json`
     carries many settings-page fields that don't matter here.
     """
@@ -886,7 +886,7 @@ class Bus:
     drv: Optional[int] = field(default=None)
     """Output driver selection, as configured in WLED."""
     text: Optional[str] = field(default=None)
-    """The bus's `text` value from `cfg.json`; not used by wled_control."""
+    """The bus's `text` value from `cfg.json`; not used by wled_conductor."""
 
     @classmethod
     def from_json(cls, data: dict) -> "Bus":

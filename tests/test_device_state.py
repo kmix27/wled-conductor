@@ -7,18 +7,18 @@ import os
 
 import pytest
 
-from wled_control._jsonfile import SchemaVersionError
-from wled_control.boundary_finder import DeviceIdentity
-from wled_control.device import Device
-from wled_control.device_state import (
+from wled_conductor._jsonfile import SchemaVersionError
+from wled_conductor.boundary_finder import DeviceIdentity
+from wled_conductor.device import Device
+from wled_conductor.device_state import (
     SCHEMA_VERSION,
     AppliedLayout,
     DeviceStateStore,
     fingerprint,
 )
-from wled_control.installation import Installation
-from wled_control.models import Segment
-from wled_control.segment_diff import layout_command_fields
+from wled_conductor.installation import Installation
+from wled_conductor.models import Segment
+from wled_conductor.segment_diff import layout_command_fields
 
 T0 = DeviceIdentity(mac="aabbccddeeff", ip="192.0.2.10", name="t0")
 T1 = DeviceIdentity(mac="112233445566", ip="192.0.2.11", name="t1")
@@ -119,7 +119,7 @@ def test_failed_write_leaves_old_file_and_no_temp_files(tmp_path, monkeypatch):
     def boom(src, dst):
         raise OSError("disk full")
 
-    monkeypatch.setattr("wled_control._jsonfile.os.replace", boom)
+    monkeypatch.setattr("wled_conductor._jsonfile.os.replace", boom)
     with pytest.raises(OSError):
         store.record_applied(T0, AppliedLayout.new("whole", ENTRIES))
     assert path.read_text() == before

@@ -11,7 +11,7 @@ import warnings
 
 import pytest
 
-from wled_control.models import (
+from wled_conductor.models import (
     DevicePalettes,
     Palette,
     StateDefinedPalette,

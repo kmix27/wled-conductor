@@ -22,7 +22,7 @@ code now, not just comments, so it's also queryable per-color).
 
 Example:
     ```python
-    from wled_control.named_colors import Colors as c
+    from wled_conductor.named_colors import Colors as c
 
     c.ReddishPurple.show()  # swatch preview, e.g. in a notebook
     Colors.show_grid()  # every member, as a grid grouped by hue
@@ -43,8 +43,8 @@ import re
 from enum import Enum
 from typing import Optional
 
-from wled_control.colors import Color
-from wled_control.xkcd_colors import XKCD_COLORS
+from wled_conductor.colors import Color
+from wled_conductor.xkcd_colors import XKCD_COLORS
 
 
 def _xkcd_identifier(name: str) -> str:

@@ -1,4 +1,4 @@
-site_name: wled_control
+site_name: wled_conductor
 site_description: >-
   Multi-device control layer for addressable-LED installations built on
   WLED, spanning multiple physical controllers as one logical Installation.

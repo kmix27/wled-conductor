@@ -7,8 +7,8 @@ per gradient stop (position) paired with a named-color picker (no raw RGB
 entry), live gradient preview, and a button that pushes the result across
 the `Installation` via `Installation.push_palette()`. Requires
 `ipywidgets` for the controls and `matplotlib` for the live preview
-(`pip install wled_control[widgets]` gets both), both imported lazily so
-wled_control itself doesn't depend on either.
+(`pip install wled_conductor[widgets]` gets both), both imported lazily so
+wled_conductor itself doesn't depend on either.
 """
 
 from __future__ import annotations

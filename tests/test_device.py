@@ -1,10 +1,10 @@
 import pytest
 
-from wled_control.colors import Color
-from wled_control.named_colors import Colors
-from wled_control.device import Device, _json_response_complete
-from wled_control.models import DevicePalettes, Segment
-from wled_control.segment_diff import Verdict
+from wled_conductor.colors import Color
+from wled_conductor.named_colors import Colors
+from wled_conductor.device import Device, _json_response_complete
+from wled_conductor.models import DevicePalettes, Segment
+from wled_conductor.segment_diff import Verdict
 
 from conftest import make_json_blob
 
@@ -781,7 +781,7 @@ async def test_diff_context_reads_version_palettes_and_seglc_from_one_response(f
     assert d.diff_context().seg_lc == {}  # cached info's seglc isn't trusted
 
 
-async def test_changes_since_reports_edits_made_outside_wled_control(fake_wled):
+async def test_changes_since_reports_edits_made_outside_wled_conductor(fake_wled):
     d = await make_device(fake_wled, ip="10.0.2.4")
     seg0 = fake_wled._blobs["10.0.2.4"]["state"]["seg"][0]
     seg0["fx"] = 2          # Breathe: uses sx/ix, slots 0-1, palette
@@ -801,7 +801,7 @@ async def test_changes_since_reports_edits_made_outside_wled_control(fake_wled):
 
 async def test_changes_since_gates_parameters_by_the_running_effect(fake_wled):
     d = await make_device(fake_wled, ip="10.0.2.5")
-    d.state.seg[0].fx = 1  # Blink (sx/ix only) is what wled_control last saw
+    d.state.seg[0].fx = 1  # Blink (sx/ix only) is what wled_conductor last saw
     fake_wled._blobs["10.0.2.5"]["state"]["seg"][0].update({"fx": 1, "sx": 5, "c1": 99})
     changes = await d.changes_since()
     seg = changes.segments[0]

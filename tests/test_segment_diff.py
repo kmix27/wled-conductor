@@ -3,9 +3,9 @@ built from the Phase 0 field audit. Pure-function tests -- no devices."""
 
 import pytest
 
-from wled_control.models import Segment, State
-from wled_control.parse_effect_metadata import parse_effect_metadata, parse_effects
-from wled_control.segment_diff import (
+from wled_conductor.models import Segment, State
+from wled_conductor.parse_effect_metadata import parse_effect_metadata, parse_effects
+from wled_conductor.segment_diff import (
     STRUCTURAL_DEFAULTS,
     Category,
     DiffContext,
@@ -369,7 +369,7 @@ def test_dormant_beats_not_reported_and_unresolvable():
 
 
 def test_info_rows_are_shown_but_do_not_make_segments_unequal():
-    from wled_control.segment_diff import DiffKind, Verdict, diff_segments
+    from wled_conductor.segment_diff import DiffKind, Verdict, diff_segments
 
     a = Segment(id=0, start=0, stop=10, on=True)
     b = Segment(id=0, start=0, stop=10, on=False)  # transient: INFO in LIVE
@@ -380,7 +380,7 @@ def test_info_rows_are_shown_but_do_not_make_segments_unequal():
 
 
 def test_info_only_state_differences_are_equal():
-    from wled_control.segment_diff import DiffKind, diff_states
+    from wled_conductor.segment_diff import DiffKind, diff_states
 
     a = State(on=True, nl={"on": False}, seg=[Segment(id=0, start=0, stop=10)])
     b = State(on=True, nl={"on": True}, seg=[Segment(id=0, start=0, stop=10)])
@@ -390,7 +390,7 @@ def test_info_only_state_differences_are_equal():
 
 
 def test_layout_entries_changes_pairs_by_id():
-    from wled_control.segment_diff import Verdict, layout_command_fields, layout_entries_changes
+    from wled_conductor.segment_diff import Verdict, layout_command_fields, layout_entries_changes
 
     applied = [
         {"id": 0, **layout_command_fields("a", Segment(id=0, start=0, stop=10))},

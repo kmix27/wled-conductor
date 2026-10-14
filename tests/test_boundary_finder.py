@@ -2,7 +2,7 @@ import warnings
 
 import pytest
 
-from wled_control.boundary_finder import BoundaryIndexStore, BusIdentity, DeviceIdentity
+from wled_conductor.boundary_finder import BoundaryIndexStore, BusIdentity, DeviceIdentity
 
 
 BUS_A = BusIdentity(pin=(16,))

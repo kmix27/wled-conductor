@@ -1,4 +1,4 @@
-"""Shared plumbing for versioned JSON files under `~/.wled_control/`.
+"""Shared plumbing for versioned JSON files under `~/.wled_conductor/`.
 
 Atomic writes and the `"schema"` field check, used by `device_state` and
 the installation config files. The older stores (`BoundaryIndexStore`,
@@ -14,12 +14,12 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-DATA_DIR = Path.home() / ".wled_control"
+DATA_DIR = Path.home() / ".wled_conductor"
 """The directory every config file and local store lives under."""
 
 
 class SchemaVersionError(ValueError):
-    """A file was written by a newer wled_control.
+    """A file was written by a newer wled_conductor.
 
     Its `"schema"` is higher than this version understands. Refused for
     both reading (fields could be misread) and writing (whatever the newer
@@ -50,9 +50,9 @@ def check_schema(data: Any, path: Path, supported: int) -> int:
         raise ValueError(f"{path}: \"schema\" must be a positive integer, got {version!r}")
     if version > supported:
         raise SchemaVersionError(
-            f"{path} has schema {version}, but this wled_control understands up to "
+            f"{path} has schema {version}, but this wled_conductor understands up to "
             f"schema {supported} -- it was written by a newer version. Upgrade "
-            "wled_control; the file is left untouched."
+            "wled_conductor; the file is left untouched."
         )
     return version
 

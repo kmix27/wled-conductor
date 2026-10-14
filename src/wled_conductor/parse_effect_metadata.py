@@ -24,7 +24,7 @@ from __future__ import annotations
 
 # Section 1 ("<params>"): up to 5 sliders, then up to 3 checkboxes, in this
 # fixed order -- these are exactly Segment's fx/sx/ix/c1/c2/c3/o1/o2/o3
-# fields in wled_control's models.py.
+# fields in wled_conductor's models.py.
 _PARAM_FIELDS = ["sx", "ix", "c1", "c2", "c3", "o1", "o2", "o3"]
 _PARAM_DEFAULT_LABELS = [
     "Effect speed",

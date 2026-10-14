@@ -22,9 +22,9 @@ import aiohttp
 from wled import WLED, WLEDInvalidResponseError
 from yarl import URL
 
-from wled_control.boundary_finder import DeviceIdentity
-from wled_control.colors import Color, ColorUtils
-from wled_control.models import (
+from wled_conductor.boundary_finder import DeviceIdentity
+from wled_conductor.colors import Color, ColorUtils
+from wled_conductor.models import (
     Bus,
     Segment,
     State,
@@ -34,7 +34,7 @@ from wled_control.models import (
     _is_v16_plus,
     _parse_wled_version,
 )
-from wled_control.segment_diff import (
+from wled_conductor.segment_diff import (
     STRUCTURAL_2D,
     STRUCTURAL_DEFAULTS,
     DiffContext,
@@ -43,13 +43,13 @@ from wled_control.segment_diff import (
     diff_states,
     layout_command_fields,
 )
-from wled_control.palette_index import PaletteIndexStore
-from wled_control.device_state import AppliedLayout, DeviceStateStore
-from wled_control.parse_effect_metadata import parse_effects
-from wled_control._async import _fetch_sequential
-from wled_control.const import APIRoutes as API
-from wled_control.const import PaletteConstants as PC
-from wled_control.palette_sync import _ensure_terminal_stop
+from wled_conductor.palette_index import PaletteIndexStore
+from wled_conductor.device_state import AppliedLayout, DeviceStateStore
+from wled_conductor.parse_effect_metadata import parse_effects
+from wled_conductor._async import _fetch_sequential
+from wled_conductor.const import APIRoutes as API
+from wled_conductor.const import PaletteConstants as PC
+from wled_conductor.palette_sync import _ensure_terminal_stop
 
 
 def _json_response_complete(resp) -> bool:
@@ -251,10 +251,10 @@ class Device:
             ip: The controller's IP address or hostname.
             device_state_store (optional): A `DeviceStateStore` for applied
                 layouts. Defaults to one at
-                `~/.wled_control/device_state.json`.
+                `~/.wled_conductor/device_state.json`.
             palette_index_store (optional): A `PaletteIndexStore` for
                 palette caching. Defaults to one at
-                `~/.wled_control/palette_index.json`.
+                `~/.wled_conductor/palette_index.json`.
 
         Returns:
             The connected device.
@@ -546,7 +546,7 @@ class Device:
 
         Args:
             store: The palette index store. Defaults to one at
-                `~/.wled_control/palette_index.json`.
+                `~/.wled_conductor/palette_index.json`.
 
         Returns:
             The rebuilt palettes (also set on `self.palettes`).
@@ -605,7 +605,7 @@ class Device:
 
         Args:
             store: The palette index store. Defaults to one at
-                `~/.wled_control/palette_index.json`.
+                `~/.wled_conductor/palette_index.json`.
 
         Returns:
             The rebuilt palettes (also set on `self.palettes`).
@@ -654,7 +654,7 @@ class Device:
 
         Args:
             store: The palette index store. Defaults to one at
-                `~/.wled_control/palette_index.json`.
+                `~/.wled_conductor/palette_index.json`.
             top_n: How many nearest neighbors to keep per palette.
 
         Raises:
@@ -789,7 +789,7 @@ class Device:
         Read-only: a `LIVE` diff (`segment_diff.diff_states()`) of a fresh
         `fetch_live()` against the reference. With no `snapshot`, the
         reference is the local model, so the answer is "what changed
-        outside wled_control", e.g. edits in the WLED app. Effect
+        outside wled_conductor", e.g. edits in the WLED app. Effect
         parameters, color slots and the palette are only reported when the
         running effect uses them, and colors/palette/`cct` only where the
         segment's light capabilities make them visible.

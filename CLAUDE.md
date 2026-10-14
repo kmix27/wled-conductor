@@ -1,8 +1,8 @@
-# CLAUDE.md — wled_control
+# CLAUDE.md — wled_conductor
 
 ## What this is
 
-`wled_control` unifies multiple WLED controllers (ESP32/ESP8266) into one
+`wled_conductor` unifies multiple WLED controllers (ESP32/ESP8266) into one
 `Installation` addressable by name, tag, and boolean tag query. WLED's own
 UI/API is scoped to a single controller, but every real installation here
 spans more than one (a sycamore tree on two Dig-Octa Brainboard-32-8L
@@ -12,7 +12,7 @@ inactive). Full design: `docs/architecture.md`. Status/backlog:
 
 ## Environment — read before running anything
 
-- Repo: `~/projects/wled/wled_control` (git, `main` branch, local commits
+- Repo: `~/projects/wled/wled_conductor` (git, `main` branch, local commits
   only, no remote configured). Commit author uses a GitHub noreply email
   set via **local** (not global) `git config` — don't change it.
 - venv: `~/projects/wled/.venv` — **outside** this repo folder. VS Code's
@@ -59,8 +59,8 @@ inactive). Full design: `docs/architecture.md`. Status/backlog:
   reproduce the failure against the pre-fix code (revert-and-confirm-fail)
   rather than treating a clean post-fix run alone as proof.
 - **Config is user data, not package code, and never goes in this repo:**
-  installation configs live in `~/.wled_control/installations/<name>.json`;
-  device-facts state lives in `~/.wled_control/device_state.json`.
+  installation configs live in `~/.wled_conductor/installations/<name>.json`;
+  device-facts state lives in `~/.wled_conductor/device_state.json`.
 - **Open-sourcing is an eventual intent, not yet done.** Real IPs/install
   names were scrubbed once (2026-08-13) but code added since hasn't been
   re-swept; don't assume the tree is clean of user-specific references
@@ -70,10 +70,10 @@ inactive). Full design: `docs/architecture.md`. Status/backlog:
 ## Package layout
 
 ```
-wled_control/
+wled_conductor/
 ├── pyproject.toml
 ├── README.md
-├── src/wled_control/
+├── src/wled_conductor/
 │   ├── __init__.py       # public API surface
 │   ├── colors.py         # Color (incl. hex), CVal, RGB, CTemp, LEDUtils, ColorUtils
 │   ├── named_colors.py    # Colors enum: RED/BLACK/GREEN/WHITE + the xkcd color survey
@@ -81,7 +81,7 @@ wled_control/
 │   ├── const.py          # MIN/MAX_PRESET_ID; ColorConstants, PaletteConstants, APIRoutes
 │   ├── models.py          # Segment, State, Bus; version-aware palette id classification
 │   ├── segment_diff.py    # structured segment/state diff (roadmap item 14)
-│   ├── device_state.py     # DeviceStateStore/AppliedLayout (~/.wled_control/device_state.json)
+│   ├── device_state.py     # DeviceStateStore/AppliedLayout (~/.wled_conductor/device_state.json)
 │   ├── _jsonfile.py        # atomic JSON writes + schema check
 │   ├── config.py          # InstallationConfig/ControllerConfig/LayoutEntry
 │   ├── layout_plan.py      # LayoutPlan — targeted layout authoring (roadmap item 14 section A)

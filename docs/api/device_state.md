@@ -1,1 +1,1 @@
-::: wled_control.device_state
+::: wled_conductor.device_state

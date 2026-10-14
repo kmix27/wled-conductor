@@ -8,7 +8,7 @@ and a JSON file without losing anything authored. The config is
 authoritative for everything authored: device facts (`device_state`)
 never modify it, and device-side names never flow back into it.
 
-The file: one per installation, `~/.wled_control/installations/<name>.json`.
+The file: one per installation, `~/.wled_conductor/installations/<name>.json`.
 Under `"controllers"` it's the `create()` dict, JSON-encoded, with each
 layout entry as one flat object on one line: `name`, the `Segment` fields
 as authored, and `tags` (sorted; omitted when empty).
@@ -63,8 +63,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from wled_control._jsonfile import DATA_DIR, atomic_write_text, check_schema
-from wled_control.models import Segment
+from wled_conductor._jsonfile import DATA_DIR, atomic_write_text, check_schema
+from wled_conductor.models import Segment
 
 DEFAULT_DIR = DATA_DIR / "installations"
 """Where installation config files live by default."""
@@ -126,7 +126,7 @@ def list_names(directory: Optional[Path] = None) -> list[str]:
 
     Args:
         directory: Where to look. Defaults to
-            `~/.wled_control/installations/`.
+            `~/.wled_conductor/installations/`.
 
     Returns:
         The names, sorted.
@@ -564,7 +564,7 @@ class InstallationConfig:
         Args:
             name: The installation name (validated by `check_name()`).
             directory: The config directory. Defaults to
-                `~/.wled_control/installations/`.
+                `~/.wled_conductor/installations/`.
 
         Returns:
             `<directory>/<name>.json`.
@@ -581,7 +581,7 @@ class InstallationConfig:
             name: The installation name.
             path: An explicit file path, instead of `name`.
             directory: The directory to look up `name` in. Defaults to
-                `~/.wled_control/installations/`.
+                `~/.wled_conductor/installations/`.
 
         Returns:
             The config, backed by the file.
@@ -653,7 +653,7 @@ class InstallationConfig:
             name: The installation name. Defaults to the backing file.
             path: An explicit file path, instead of `name`.
             directory: The directory to write `name` into. Defaults to
-                `~/.wled_control/installations/`.
+                `~/.wled_conductor/installations/`.
             overwrite: Skip both refusal checks below (the old content is
                 still archived).
             history: How many archived versions to keep.

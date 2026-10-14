@@ -70,18 +70,18 @@ from typing import Optional
 
 from wled import WLEDConnectionError, WLEDInvalidResponseError
 
-from wled_control._async import gather_await
-from wled_control.boundary_finder import BoundaryIndexStore, BusIdentity, DeviceIdentity
-from wled_control.preset_sync import SyncedPresetStore
-from wled_control.palette_sync import SyncedPaletteStore
-from wled_control.device_state import DeviceStateStore
-from wled_control.config import InstallationConfig, LayoutEntry, stem_tags
-from wled_control.colors import Color
-from wled_control.named_colors import Colors
-from wled_control.device import Device
-from wled_control.layout_plan import LayoutPlan
-from wled_control.models import Segment, State
-from wled_control.segment_diff import (
+from wled_conductor._async import gather_await
+from wled_conductor.boundary_finder import BoundaryIndexStore, BusIdentity, DeviceIdentity
+from wled_conductor.preset_sync import SyncedPresetStore
+from wled_conductor.palette_sync import SyncedPaletteStore
+from wled_conductor.device_state import DeviceStateStore
+from wled_conductor.config import InstallationConfig, LayoutEntry, stem_tags
+from wled_conductor.colors import Color
+from wled_conductor.named_colors import Colors
+from wled_conductor.device import Device
+from wled_conductor.layout_plan import LayoutPlan
+from wled_conductor.models import Segment, State
+from wled_conductor.segment_diff import (
     Category,
     LayoutDriftReport,
     LayoutDriftReports,
@@ -89,7 +89,7 @@ from wled_control.segment_diff import (
     geometry_mismatches,
     layout_entries_changes,
 )
-from wled_control.tag_query import parse_tag_query
+from wled_conductor.tag_query import parse_tag_query
 
 
 class Installation:
@@ -114,14 +114,14 @@ class Installation:
             ctrl (required): `{ctrl_name: Device}` for every connected
                 controller.
             boundary_store_path (optional): Path for the boundary index
-                store. Defaults to `~/.wled_control/boundary_indices.json`.
+                store. Defaults to `~/.wled_conductor/boundary_indices.json`.
             synced_preset_store_path (optional): Path for the synced preset
-                store. Defaults to `~/.wled_control/synced_presets.json`.
+                store. Defaults to `~/.wled_conductor/synced_presets.json`.
             synced_palette_store_path (optional): Path for the synced
                 custom-palette store. Defaults to
-                `~/.wled_control/synced_palettes.json`.
+                `~/.wled_conductor/synced_palettes.json`.
             device_state (optional): The shared `DeviceStateStore`.
-                Defaults to one at `~/.wled_control/device_state.json`.
+                Defaults to one at `~/.wled_conductor/device_state.json`.
             cfg (optional): The `InstallationConfig` this was built from.
                 Defaults to an empty config.
         """
@@ -268,15 +268,15 @@ class Installation:
             retries: Extra connection attempts per unreachable controller.
             retry_delay: Seconds between attempts.
             boundary_store_path: Where boundary indices are stored.
-                Defaults to `~/.wled_control/boundary_indices.json`.
+                Defaults to `~/.wled_conductor/boundary_indices.json`.
                 Records are keyed by hardware identity, not by path.
             synced_preset_store_path: Where `sync_save()` bookkeeping is
-                stored. Defaults to `~/.wled_control/synced_presets.json`.
+                stored. Defaults to `~/.wled_conductor/synced_presets.json`.
             synced_palette_store_path: Where `push_palette()` bookkeeping
                 is stored. Defaults to
-                `~/.wled_control/synced_palettes.json`.
+                `~/.wled_conductor/synced_palettes.json`.
             device_state_path: Where applied layouts are stored. Defaults
-                to `~/.wled_control/device_state.json`.
+                to `~/.wled_conductor/device_state.json`.
 
         Returns:
             The installation.
@@ -356,19 +356,19 @@ class Installation:
 
         Args:
             name: The installation name; reads
-                `~/.wled_control/installations/<name>.json`.
+                `~/.wled_conductor/installations/<name>.json`.
             path: An explicit config file path, instead of `name`.
             directory: The directory to look up `name` in.
             retries (optional): Passed to `create()`. Defaults to 2.
             retry_delay (optional): Passed to `create()`. Defaults to 2.0.
             boundary_store_path (optional): Passed to `create()`.
-                Defaults to `~/.wled_control/boundary_indices.json`.
+                Defaults to `~/.wled_conductor/boundary_indices.json`.
             synced_preset_store_path (optional): Passed to `create()`.
-                Defaults to `~/.wled_control/synced_presets.json`.
+                Defaults to `~/.wled_conductor/synced_presets.json`.
             synced_palette_store_path (optional): Passed to `create()`.
-                Defaults to `~/.wled_control/synced_palettes.json`.
+                Defaults to `~/.wled_conductor/synced_palettes.json`.
             device_state_path (optional): Passed to `create()`. Defaults
-                to `~/.wled_control/device_state.json`.
+                to `~/.wled_conductor/device_state.json`.
 
         Returns:
             The installation, backed by the config file.
@@ -398,7 +398,7 @@ class Installation:
                 backing the installation.
             path: An explicit file path, instead of `name`.
             directory: The directory to write `name` into. Defaults to
-                `~/.wled_control/installations/`.
+                `~/.wled_conductor/installations/`.
             overwrite: Whether to replace a different existing file.
 
         Returns:
@@ -1558,7 +1558,7 @@ class Installation:
         `mark_boundary()`. Unlike the other two, it doesn't restore the
         segment automatically: click "Restore original" (or call
         `.restore()`) when done. Its commands stay off `state_history`.
-        Requires `ipywidgets` (`pip install wled_control[widgets]`).
+        Requires `ipywidgets` (`pip install wled_conductor[widgets]`).
 
         Args:
             ctr_name: The controller.
@@ -2018,7 +2018,7 @@ class Installation:
         A slider per gradient stop paired with a named-color picker (no
         raw RGB entry), with a live preview and a "Push to installation"
         button that writes the result via `push_palette()`. Requires
-        `ipywidgets` and `matplotlib` (`pip install wled_control[widgets]`).
+        `ipywidgets` and `matplotlib` (`pip install wled_conductor[widgets]`).
 
         Args:
             stops: Initial `(position, Colors member)` pairs. Defaults to
@@ -2183,7 +2183,7 @@ class Installation:
     def tag(self, name: str, *tags: str, persist: bool = False) -> "Installation":
         """Add tags to a named segment.
 
-        Tags are wled_control bookkeeping only; nothing is sent to WLED.
+        Tags are wled_conductor bookkeeping only; nothing is sent to WLED.
 
         Args:
             name: A currently live named segment.

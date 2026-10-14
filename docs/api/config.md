@@ -1,1 +1,1 @@
-::: wled_control.config
+::: wled_conductor.config

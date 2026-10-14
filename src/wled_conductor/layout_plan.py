@@ -42,12 +42,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Optional, Union
 
-from wled_control.boundary_finder import BusIdentity
-from wled_control.config import LayoutEntry, stem_tags
-from wled_control.models import Segment
+from wled_conductor.boundary_finder import BusIdentity
+from wled_conductor.config import LayoutEntry, stem_tags
+from wled_conductor.models import Segment
 
 if TYPE_CHECKING:
-    from wled_control.installation import Installation
+    from wled_conductor.installation import Installation
 
 Point = Union[int, str, tuple[int, str]]
 """A span endpoint: a literal global index, a boundary label (needs

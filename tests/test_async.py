@@ -18,7 +18,7 @@ from __future__ import annotations
 import pytest
 from wled import WLEDConnectionError, WLEDError
 
-from wled_control._async import _fetch_sequential
+from wled_conductor._async import _fetch_sequential
 
 
 class _FakeHandler:
@@ -51,7 +51,7 @@ class _FakeHandler:
 @pytest.fixture(autouse=True)
 def fake_handler(monkeypatch):
     _FakeHandler.reset()
-    monkeypatch.setattr("wled_control._async.WLED", _FakeHandler)
+    monkeypatch.setattr("wled_conductor._async.WLED", _FakeHandler)
     yield _FakeHandler
     _FakeHandler.reset()
 

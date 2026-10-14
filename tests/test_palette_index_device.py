@@ -15,10 +15,10 @@ multiple pages.
 
 import pytest
 
-from wled_control.boundary_finder import DeviceIdentity
-from wled_control.device import Device
-from wled_control.models import DevicePalettes, Palette
-from wled_control.palette_index import PaletteIndexStore
+from wled_conductor.boundary_finder import DeviceIdentity
+from wled_conductor.device import Device
+from wled_conductor.models import DevicePalettes, Palette
+from wled_conductor.palette_index import PaletteIndexStore
 
 from conftest import make_json_blob
 

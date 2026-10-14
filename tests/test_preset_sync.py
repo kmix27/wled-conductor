@@ -1,7 +1,7 @@
 import pytest
 
-from wled_control.installation import Installation
-from wled_control.models import Segment
+from wled_conductor.installation import Installation
+from wled_conductor.models import Segment
 from conftest import make_json_blob
 
 

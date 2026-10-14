@@ -304,7 +304,7 @@ class FakeWLEDClient:
         also snapshots more state fields), good enough for a test to
         confirm a saved preset's "n"/"seg" round-trip through a
         subsequent /presets.json GET. Deliberately does NOT reproduce the
-        firmware's 32-byte strlcpy() name truncation -- wled_control now
+        firmware's 32-byte strlcpy() name truncation -- wled_conductor now
         raises before ever sending a name that long, so nothing here
         needs to exercise the truncated-on-device case."""
         pid = data["psave"]
@@ -376,45 +376,45 @@ def fake_wled(monkeypatch, tmp_path):
     # `from wled import WLED` -- a separate name binding from the one in
     # device.py. Both need patching, or _fetch_sequential silently talks
     # to the real network.
-    monkeypatch.setattr("wled_control.device.WLED", FakeWLEDClient)
-    monkeypatch.setattr("wled_control._async.WLED", FakeWLEDClient)
+    monkeypatch.setattr("wled_conductor.device.WLED", FakeWLEDClient)
+    monkeypatch.setattr("wled_conductor._async.WLED", FakeWLEDClient)
     # fetch_custom_palette_data() doesn't go through WLED/FakeWLEDClient at
     # all (see _fake_fetch_palx_page's docstring) -- patch its own seam too.
-    monkeypatch.setattr("wled_control.device.Device._fetch_palx_page", _fake_fetch_palx_page)
+    monkeypatch.setattr("wled_conductor.device.Device._fetch_palx_page", _fake_fetch_palx_page)
     # write_custom_palette()/push_palette() upload via raw aiohttp too -- see
     # _fake_post_upload's docstring for why it needs its own patch point.
-    monkeypatch.setattr("wled_control.device.Device._post_upload", _fake_post_upload)
+    monkeypatch.setattr("wled_conductor.device.Device._post_upload", _fake_post_upload)
     # Device.create() now unconditionally calls index_mutable_palettes()
     # (2026-08-25, the PaletteIndexStore rework), which defaults to a
     # PaletteIndexStore at palette_index.DEFAULT_STORE_PATH
-    # (~/.wled_control/palette_index.json) whenever a test doesn't pass
+    # (~/.wled_conductor/palette_index.json) whenever a test doesn't pass
     # its own `palette_index_store=` kwarg. Redirect that default to a
     # per-test tmp_path instead of the real home directory -- otherwise
     # every test that calls Device.create() (nearly all of them) would
     # read and write the SAME real on-disk file, both polluting the
-    # sandbox/dev machine's actual ~/.wled_control and leaking cached
+    # sandbox/dev machine's actual ~/.wled_conductor and leaking cached
     # palette state between tests that happen to reuse the same fake IP
     # (and therefore the same deterministic fake MAC -- see _fake_mac()
     # above) across separate pytest runs.
     monkeypatch.setattr(
-        "wled_control.palette_index.DEFAULT_STORE_PATH",
-        tmp_path / ".wled_control" / "palette_index.json",
+        "wled_conductor.palette_index.DEFAULT_STORE_PATH",
+        tmp_path / ".wled_conductor" / "palette_index.json",
     )
     # Same for the device-facts store (roadmap item 14 section B): every
-    # successful set_layout() push writes ~/.wled_control/device_state.json
+    # successful set_layout() push writes ~/.wled_conductor/device_state.json
     # and every Device.create() reads it to seed active_layout, so without
     # this redirect tests would write the real file and seed from it. The
     # path is per-test, so separate Installation.create() calls within ONE
     # test share it -- a "fresh session" there sees the earlier push, like
     # a real kernel restart; pass device_state_path= for "nothing recorded".
     monkeypatch.setattr(
-        "wled_control.device_state.DEFAULT_STORE_PATH",
-        tmp_path / ".wled_control" / "device_state.json",
+        "wled_conductor.device_state.DEFAULT_STORE_PATH",
+        tmp_path / ".wled_conductor" / "device_state.json",
     )
     # ...and the installation config files (item 14 section B): load()/
-    # save_cfg()/persist=True default to ~/.wled_control/installations/.
+    # save_cfg()/persist=True default to ~/.wled_conductor/installations/.
     monkeypatch.setattr(
-        "wled_control.config.DEFAULT_DIR", tmp_path / ".wled_control" / "installations"
+        "wled_conductor.config.DEFAULT_DIR", tmp_path / ".wled_conductor" / "installations"
     )
     yield FakeWLEDClient
     FakeWLEDClient.reset()

@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from wled_control.colors import (
+from wled_conductor.colors import (
     CTemp,
     CVal,
     Color,
@@ -17,7 +17,7 @@ from wled_control.colors import (
     LEDUtils,
     PaletteColor,
 )
-from wled_control.named_colors import Colors
+from wled_conductor.named_colors import Colors
 
 
 class TestCVal:
@@ -277,8 +277,8 @@ class TestColors:
         assert Colors.GreenOrYellow.value.hex != Colors.GreenYellow.value.hex
 
     def test_every_xkcd_survey_name_has_a_member(self):
-        from wled_control.named_colors import _xkcd_identifier
-        from wled_control.xkcd_colors import XKCD_COLORS
+        from wled_conductor.named_colors import _xkcd_identifier
+        from wled_conductor.xkcd_colors import XKCD_COLORS
 
         for name, hexval in XKCD_COLORS.items():
             member = Colors[_xkcd_identifier(name)]
@@ -286,14 +286,14 @@ class TestColors:
 
     def test_member_count(self):
         # 4 legacy pure primaries + one per xkcd survey name.
-        from wled_control.xkcd_colors import XKCD_COLORS
+        from wled_conductor.xkcd_colors import XKCD_COLORS
 
         assert len(list(Colors)) == 4 + len(XKCD_COLORS)
 
 
 class TestHueGroup:
     def test_legacy_primaries_land_in_expected_groups(self):
-        from wled_control.named_colors import hue_group
+        from wled_conductor.named_colors import hue_group
 
         assert hue_group(Colors.RED.value) == "Reds"
         assert hue_group(Colors.GREEN.value) == "Greens"
@@ -301,7 +301,7 @@ class TestHueGroup:
         assert hue_group(Colors.WHITE.value) == "Neutrals (grays, black, white)"
 
     def test_low_saturation_color_is_neutral_regardless_of_hue(self):
-        from wled_control.named_colors import hue_group
+        from wled_conductor.named_colors import hue_group
 
         # A pale, nearly-grey blue: hue reads as blue, but saturation is
         # low enough that it should still land in Neutrals.
@@ -310,7 +310,7 @@ class TestHueGroup:
 
 class TestGroupedMembers:
     def test_every_member_is_bucketed_exactly_once(self):
-        from wled_control.named_colors import GROUP_ORDER, grouped_members
+        from wled_conductor.named_colors import GROUP_ORDER, grouped_members
 
         buckets = grouped_members()
         assert set(buckets.keys()) == set(GROUP_ORDER)
@@ -319,7 +319,7 @@ class TestGroupedMembers:
         assert len(set(all_members)) == len(all_members)  # no duplicates
 
     def test_groups_sorted_by_hue_then_lightness(self):
-        from wled_control.named_colors import grouped_members
+        from wled_conductor.named_colors import grouped_members
 
         buckets = grouped_members()
         reds = buckets["Reds"]

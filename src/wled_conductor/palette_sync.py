@@ -12,7 +12,7 @@ checks its own records).
 Keyed by `sync_id` (a cross-device concept, the shared custom-palette
 id), then by `DeviceIdentity.key` (not the config's controller name,
 which can be reassigned to different hardware). Stored at
-`~/.wled_control/synced_palettes.json`:
+`~/.wled_conductor/synced_palettes.json`:
 
 ```json
 {
@@ -37,8 +37,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Union
 
-from wled_control.colors import Color
-from wled_control._jsonfile import DATA_DIR
+from wled_conductor.colors import Color
+from wled_conductor._jsonfile import DATA_DIR
 
 DEFAULT_STORE_PATH = DATA_DIR / "synced_palettes.json"
 """Where the synced palette store lives by default."""
@@ -180,7 +180,7 @@ def build_custom_palette_stops(stops: list[tuple[int, Union[Color, "Colors"]]]) 
             too many stops are given to leave room for the terminal stop
             (`MAX_GRADIENT_STOPS` total, including it).
     """
-    from wled_control.named_colors import Colors  # local import: avoids a cycle, mirrors Colors' own usage elsewhere
+    from wled_conductor.named_colors import Colors  # local import: avoids a cycle, mirrors Colors' own usage elsewhere
 
     if not stops:
         raise ValueError("build_custom_palette_stops() needs at least one (position, color) pair.")

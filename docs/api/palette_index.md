@@ -1,1 +1,1 @@
-::: wled_control.palette_index
+::: wled_conductor.palette_index

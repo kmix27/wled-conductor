@@ -1,6 +1,6 @@
 import pytest
 
-from wled_control.installation import Installation
+from wled_conductor.installation import Installation
 from conftest import _assert_black_between_each_light, _seg_state_sans_i, _spy_on_illuminate
 
 pytest.importorskip("ipywidgets")

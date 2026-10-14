@@ -1,8 +1,8 @@
 import pytest
 
-from wled_control.installation import Installation
-from wled_control.named_colors import Colors
-from wled_control.palette_builder import build_preview_strip
+from wled_conductor.installation import Installation
+from wled_conductor.named_colors import Colors
+from wled_conductor.palette_builder import build_preview_strip
 
 pytest.importorskip("ipywidgets")
 pytest.importorskip("matplotlib")

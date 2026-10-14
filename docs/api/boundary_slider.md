@@ -1,1 +1,1 @@
-::: wled_control.boundary_slider
+::: wled_conductor.boundary_slider

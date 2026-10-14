@@ -7,10 +7,10 @@
 > ask the user for it by name (or by description if the name's unknown)
 > rather than guessing at its contents.
 
-# wled_control — Roadmap, Backlog & Open Items (current state, no session history)
+# wled_conductor — Roadmap, Backlog & Open Items (current state, no session history)
 
 > This doc holds the current-state roadmap/backlog and open items for
-> `wled_control`. See `docs/architecture.md` for the current design/
+> `wled_conductor`. See `docs/architecture.md` for the current design/
 > decisions, and this repo's `CLAUDE.md`/`README.md` for the project
 > overview and local dev environment. Per-item entries here are
 > deliberately short — the full story (bugs found, alternatives tried,
@@ -31,7 +31,7 @@ Scoped to the core framework only, per the user's choice:
   **not** migrated into the package — and won't be: config is
   user/installation data, not package code. Item 14 section B gives it a
   home: one JSON file per installation under
-  `~/.wled_control/installations/` (`Installation.load(name)`), with
+  `~/.wled_conductor/installations/` (`Installation.load(name)`), with
   `"enabled": false` for the inactive `h0`/`h1` house entries and the
   `h2` AIO stand-in. Built and applied 2026-09-11; draft `tree.json`/
   `lamp.json` were generated from the notebook for the user to copy in
@@ -42,7 +42,7 @@ Scoped to the core framework only, per the user's choice:
 
 ## Open-sourcing prep
 
-Intent stated to eventually open-source `wled_control`. First pass
+Intent stated to eventually open-source `wled_conductor`. First pass
 (2026-08-13) scrubbed real IPs (→ RFC 5737 documentation range),
 tree/house/hardware-brand framing, and real segment names from
 docstrings/README/tests/example configs — narrowly scoped to "remove
@@ -55,7 +55,7 @@ touch `tests/` or `README.md`. Still open before an actual release:
 LICENSE, CI, CONTRIBUTING, publishing the MkDocs site (it builds
 locally, see `docs/docstring-style.md`; not hosted anywhere yet, and the
 Development pages still carry internal-only framing), publish-name
-decision (availability unchecked). Keeping installation configs in `~/.wled_control/` (item 14
+decision (availability unchecked). Keeping installation configs in `~/.wled_conductor/` (item 14
 section B) rather than the repo is part of this.
 
 ## Roadmap / backlog: future functionality
@@ -212,7 +212,7 @@ Roughly in dependency order (earlier items unblock or simplify later ones).
     (`"(trunk | branch) & even & !overlay"`, `&`/`|`/`!`/parens,
     precedence matching Python's own `not`/`and`/`or`) alongside today's
     flat `seg_tags`/`tag_mode="any"/"all"` (kept, not deprecated) for
-    anything needing OR/NOT/nested logic. `src/wled_control/tag_query.py`,
+    anything needing OR/NOT/nested logic. `src/wled_conductor/tag_query.py`,
     wired into `Installation._resolve_selector()` and `seg()`/`eff()`/
     `pal()`/`speed()` via `where_tags`/`exclude_kwd` parameters; `seg_kwd`
     also accepts a list. Deliberately independent of item 14 — only reads
@@ -278,7 +278,7 @@ Roughly in dependency order (earlier items unblock or simplify later ones).
     - **Real-hardware check of the builder — done 2026-10-11** (see Open
       Items: `layout_drift()`/`changes_since()`, 22/22 checks against
       `t0`/`t1`). The user still needs to copy the drafted `lamp.json`
-      into `~/.wled_control/installations/` (blocked on the off-by-one
+      into `~/.wled_conductor/installations/` (blocked on the off-by-one
       decision, see Open Items) and decide on `tree.json`'s heavier use.
       The house configs' full `LayoutPlan` redo is tabled — waiting on the
       user's own hardware work on that side — so it's not a live next
@@ -304,7 +304,7 @@ house config redo are both tabled** — see Open Items for why.
 
 ## Open items / natural next steps
 
-- **`tree.json` copied into `~/.wled_control/installations/` and in light
+- **`tree.json` copied into `~/.wled_conductor/installations/` and in light
   use** (referenced from `scratch.ipynb`; not exercised heavily yet).
   **`lamp.json` not yet copied over** — still just drafted. Lamp CFG, for
   the user to decide: `columns` ends at 84 while `single`/`split` end at

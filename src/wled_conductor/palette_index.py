@@ -7,7 +7,7 @@ fetches and computes the small mutable (custom/usermod) part live. See
 `Device.setup_palette_index()` (slow path), `Device.update_palettes()`
 (fast path) and `Device.build_distance_data()`.
 
-Stored at `~/.wled_control/palette_index.json`, keyed by
+Stored at `~/.wled_conductor/palette_index.json`, keyed by
 `DeviceIdentity.key`:
 
 ```json
@@ -43,8 +43,8 @@ import json
 from pathlib import Path
 from typing import Optional
 
-from wled_control.boundary_finder import DeviceIdentity
-from wled_control._jsonfile import DATA_DIR
+from wled_conductor.boundary_finder import DeviceIdentity
+from wled_conductor._jsonfile import DATA_DIR
 
 DEFAULT_STORE_PATH = DATA_DIR / "palette_index.json"
 """Where the palette index store lives by default."""

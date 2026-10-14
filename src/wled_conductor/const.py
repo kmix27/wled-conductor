@@ -212,7 +212,7 @@ class APIRoutes:
 
     All paths are relative to `http://<device-ip>` and, unless noted,
     both accept and return JSON. Every route WLED documents is listed
-    here even when wled_control doesn't call it, so the choice not to
+    here even when wled_conductor doesn't call it, so the choice not to
     is visible and the constant is ready if a future tool needs it. See
     https://kno.wled.ge/interfaces/json-api/ for the full reference.
     """
@@ -265,7 +265,7 @@ class APIRoutes:
     CFG = "/json/cfg"
     """The device's own hardware/network config.
 
-    Not to be confused with `wled_control.InstallationConfig` --
+    Not to be confused with `wled_conductor.InstallationConfig` --
     same name, unrelated object. `GET` shape (relevant part):
     `{"hw": {"led": {"ins": [{"pin": [...], "order": ..., "len": ...,
     "start": ...}, ...]}}, ...}`. Used by `Device.fetch_buses()` to

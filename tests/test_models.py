@@ -2,9 +2,9 @@ import warnings
 
 import pytest
 
-from wled_control.colors import Color
-from wled_control.models import Segment, State
-from wled_control.named_colors import Colors
+from wled_conductor.colors import Color
+from wled_conductor.models import Segment, State
+from wled_conductor.named_colors import Colors
 
 
 def test_segment_construction_normalizes_col_slots():

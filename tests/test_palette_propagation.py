@@ -1,7 +1,7 @@
 import pytest
 
-from wled_control.device import Device
-from wled_control.installation import Installation
+from wled_conductor.device import Device
+from wled_conductor.installation import Installation
 from conftest import make_json_blob
 
 
@@ -15,7 +15,7 @@ async def create_installation(cfg, tmp_path, **kwargs):
     """Installation.create(), always with an isolated synced-palette store.
 
     Without an explicit synced_palette_store_path, Installation.create()
-    defaults to the real ~/.wled_control/synced_palettes.json -- every
+    defaults to the real ~/.wled_conductor/synced_palettes.json -- every
     call here must pass a per-test tmp_path instead (mirrors
     test_preset_sync.py's create_installation() for the same reason).
     """

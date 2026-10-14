@@ -4,9 +4,9 @@
 > archive. Don't `Read`/`Glob` for them locally; ask the user for a
 > specific one if you genuinely need the "why" behind a decision below.
 
-# wled_control — Architecture (current design, no session history)
+# wled_conductor — Architecture (current design, no session history)
 
-> This doc holds the current-state design of `wled_control` — what exists,
+> This doc holds the current-state design of `wled_conductor` — what exists,
 > why it's shaped the way it is, and what's been learned empirically (real
 > hardware quirks, firmware behavior, trade-offs accepted). It's written for
 > a future session picking up work on this package, and doubles as source
@@ -48,7 +48,7 @@ callers) was removed 2026-09-10 in favor of `segment_diff.py` below.
 `Bus` is a frozen, read-only mirror of one `GET /json/cfg` `hw.led.ins[]`
 entry (GPIO pin, global start/len, color order) — the package never writes
 bus config back, so no diff-tracking. Deliberately untouched by tagging:
-tags are `wled_control`-only bookkeeping with no WLED wire-format meaning,
+tags are `wled_conductor`-only bookkeeping with no WLED wire-format meaning,
 so they live on `Device`/`Installation`/the config, never on `Segment`.
 
 **Version-aware palette id classification.** WLED's custom/built-in/usermod
@@ -134,7 +134,7 @@ Which layout each controller was last pushed, and exactly what was sent —
 the first fact that used to die with a Python session (inference from live
 geometry is ambiguous for same-geometry layouts and blind after a reboot
 without a boot preset). `DeviceStateStore`,
-`~/.wled_control/device_state.json`, `"schema": 1`, keyed by
+`~/.wled_conductor/device_state.json`, `"schema": 1`, keyed by
 `DeviceIdentity.key`: per controller an `applied` record (`AppliedLayout`:
 layout name, the pushed entries as `{"id", **layout_command_fields()}`, a
 UTC timestamp, a 16-hex fingerprint) and a log of the last 20 pushes;
@@ -167,7 +167,7 @@ to connect, `"enabled": false` ones, and layouts too big for `maxseg`**,
 which is what lets saving never drop anything authored (`self.layouts`
 stays the registered, fits-`maxseg` view).
 
-- **File:** `~/.wled_control/installations/<name>.json` (`directory=`/
+- **File:** `~/.wled_conductor/installations/<name>.json` (`directory=`/
   `path=` override). `{"schema": 1, "controllers": {...}}` where
   `controllers` is the `create()` dict JSON-encoded; each layout entry is
   one flat object on one line (`{"name", "id", "start", "stop", ...,
@@ -256,7 +256,7 @@ layout); it runs the same truncated-response check as `create()`.
 `diff_context(base)` builds a `DiffContext` from such a response.
 `changes_since(snapshot=None)` is a `LIVE` state diff of a fresh fetch
 against a `snapshot()`/`state_history` entry, or by default against the
-local model — i.e. "what changed outside wled_control" (edits in the WLED
+local model — i.e. "what changed outside wled_conductor" (edits in the WLED
 app); it refuses the default while a layout is staged but not synced.
 
 **Tagging's device-local half:** `_normalize_named_entry()` accepts both
@@ -335,7 +335,7 @@ pushes geometry — `set_layout(name).sync()` does. `create()` takes
 `self.device_state`), accepts an `InstallationConfig`, keeps the parsed
 config as `self.cfg`, and connects only enabled controllers;
 `Installation.load(name)` is `create()` from
-`~/.wled_control/installations/<name>.json`, `save_cfg(name)` file-backs a
+`~/.wled_conductor/installations/<name>.json`, `save_cfg(name)` file-backs a
 dict-built installation, `print_cfg()` prints the owned model.
 
 **Boundary tooling (item 3):** `mark_boundary()`/`get_boundaries()` etc.
@@ -547,7 +547,7 @@ before the first upload. The "Push to installation" button calls
 The `wled` PyPI client itself (not this package) injects `data["v"]=True`
 on every state-changing POST, so WLED always replies with full state.
 Worth checking before assuming a stray field in a logged command is a
-`wled_control` bug — it may be client-library injection. That "full
+`wled_conductor` bug — it may be client-library injection. That "full
 state" reply is specifically stale for `ps` loads (see the `Device.
 update()` fix above); `post_state()` applies whatever the response says,
 and the `status_update()` follow-up is what corrects for this case.

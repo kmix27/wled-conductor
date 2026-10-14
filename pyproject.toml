@@ -3,7 +3,7 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "wled_control"
+name = "wled-conductor"
 version = "0.1.2"
 description = "Multi-device control layer for addressable-LED installations built on WLED, spanning multiple physical controllers as one logical Installation."
 readme = "README.md"

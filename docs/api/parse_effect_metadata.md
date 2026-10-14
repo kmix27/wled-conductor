@@ -1,1 +1,1 @@
-::: wled_control.parse_effect_metadata
+::: wled_conductor.parse_effect_metadata

@@ -1,4 +1,4 @@
-# wled_control
+# wled_conductor
 
 A small control layer on top of the [WLED](https://kno.wled.ge/) JSON API for
 installations driven by *more than one* controller. WLED's own UI (and the
@@ -31,7 +31,7 @@ helper (`LEDUtils.show_tints`) and is an optional extra (`pip install -e
 ## Quickstart
 
 ```python
-from wled_control import Installation, Segment
+from wled_conductor import Installation, Segment
 
 # Two controllers driving segments of one physical installation.
 # named_segments is a {layout_name: [entries]} dict: one or more named
@@ -75,8 +75,8 @@ await install.sync_save("warm_glow")
 | `models.py` | `Segment` and `State` — typed mirrors of WLED's JSON shapes that track *which* fields you've changed locally, so only a diff gets sent on `.update()` instead of the whole state. |
 | `device.py` | `Device` — one physical WLED controller: connects, reads state, and exposes segment-targeted setters (by id, name, "even"/"odd", or `grp_<n>`). |
 | `installation.py` | `Installation` — a named collection of `Device`s whose named segments are merged into one cross-controller namespace (`seg_idx`); chained commands (`seg()`/`eff()`/`pal()`/`set_layout()`/...) are pushed to every controller concurrently by `sync()`. Also `load()`/`save_cfg()` (config files), tagging (`tag()`/`add_tag_where()`/`where_tags`), `layout_drift()`, and preset sync (`sync_save()`). |
-| `config.py` | `InstallationConfig` — the config as an owned model (`Installation.cfg`) and as a file under `~/.wled_control/installations/`: atomic writes, versioned history, refuses to overwrite a hand edit. |
-| `device_state.py` | `DeviceStateStore` — which layout was last pushed to each controller, and exactly what was sent (`~/.wled_control/device_state.json`). |
+| `config.py` | `InstallationConfig` — the config as an owned model (`Installation.cfg`) and as a file under `~/.wled_conductor/installations/`: atomic writes, versioned history, refuses to overwrite a hand edit. |
+| `device_state.py` | `DeviceStateStore` — which layout was last pushed to each controller, and exactly what was sent (`~/.wled_conductor/device_state.json`). |
 | `segment_diff.py` | Field-by-field segment/state comparison with a verdict per field (what a difference *means*), used by `layout_drift()` and `Device.changes_since()`. |
 | `_async.py` | `gather_await`, the decorator `Installation` uses to run per-controller update coroutines concurrently. |
 
@@ -89,11 +89,11 @@ raises `TypeError`; wrap it as `{"<layout_name>": [...]}`.
 
 Config data (IPs, named segments, which controllers exist) is user- and
 installation-specific, so it lives outside the package, in
-`~/.wled_control/installations/<name>.json` — one hand-editable JSON file
+`~/.wled_conductor/installations/<name>.json` — one hand-editable JSON file
 per installation:
 
 ```python
-from wled_control import Installation, InstallationConfig
+from wled_conductor import Installation, InstallationConfig
 
 InstallationConfig.from_dict(MY_INSTALL).save("home")  # one-time import; contacts nothing
 install = await Installation.load("home")               # create() from the file

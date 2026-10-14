@@ -4,12 +4,12 @@ import re
 import pytest
 from wled import WLEDConnectionError
 
-from wled_control.boundary_finder import BoundaryIndexStore
-from wled_control.config import InstallationConfig, stem_tags
-from wled_control.installation import Installation
-from wled_control.models import Segment
-from wled_control.segment_diff import Verdict
-from wled_control.tag_query import TagQuerySyntaxError
+from wled_conductor.boundary_finder import BoundaryIndexStore
+from wled_conductor.config import InstallationConfig, stem_tags
+from wled_conductor.installation import Installation
+from wled_conductor.models import Segment
+from wled_conductor.segment_diff import Verdict
+from wled_conductor.tag_query import TagQuerySyntaxError
 from conftest import (
     _assert_black_between_each_light,
     _seg_state_sans_i,
@@ -311,7 +311,7 @@ async def test_demo_sync_applies_then_backs_out_after_the_wait(fake_wled, monkey
         assert install.c0.state.bri == 222
         assert install.c1.state.bri == 222
 
-    monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("wled_conductor.installation.asyncio.sleep", fake_sleep)
 
     await install.bri(222).demo_sync(15)
 
@@ -330,7 +330,7 @@ async def test_demo_sync_still_reverts_if_the_wait_is_interrupted(fake_wled, mon
     async def fake_sleep(seconds):
         raise asyncio.CancelledError()
 
-    monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("wled_conductor.installation.asyncio.sleep", fake_sleep)
 
     with pytest.raises(asyncio.CancelledError):
         await install.bri(222).demo_sync(15)
@@ -361,7 +361,7 @@ async def test_create_retries_unreachable_controller_then_gives_up(fake_wled, mo
     async def fake_sleep(seconds):
         slept.append(seconds)
 
-    monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("wled_conductor.installation.asyncio.sleep", fake_sleep)
 
     ip = "10.0.0.80"
     fake_wled._blobs[ip] = _permanently_unreachable(ip)
@@ -383,7 +383,7 @@ async def test_create_builds_partial_installation_when_one_controller_unreachabl
     async def fake_sleep(seconds):
         return None
 
-    monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("wled_conductor.installation.asyncio.sleep", fake_sleep)
 
     up_ip = "10.0.0.81"
     down_ip = "10.0.0.82"
@@ -407,7 +407,7 @@ async def test_create_does_not_retry_or_absorb_non_connection_errors(fake_wled, 
     async def fake_sleep(seconds):
         slept.append(seconds)
 
-    monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("wled_conductor.installation.asyncio.sleep", fake_sleep)
 
     ip = "10.0.0.83"
     fake_wled._blobs[ip] = make_json_blob(ip)
@@ -840,7 +840,7 @@ async def test_ruler_sweep_illuminates_then_restores_original_state(fake_wled, m
     async def fake_sleep(seconds):
         slept.append(seconds)
 
-    monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("wled_conductor.installation.asyncio.sleep", fake_sleep)
 
     original = _seg_state_sans_i(install.c0.state.seg[0])
     await install.ruler_sweep("c0", seg_id=0, start=0, stop=50, step=20, dwell=0.5)
@@ -858,7 +858,7 @@ async def test_ruler_sweep_restores_original_state_even_if_interrupted(fake_wled
     async def fake_sleep(seconds):
         raise asyncio.CancelledError()
 
-    monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("wled_conductor.installation.asyncio.sleep", fake_sleep)
 
     original = _seg_state_sans_i(install.c0.state.seg[0])
     with pytest.raises(asyncio.CancelledError):
@@ -874,7 +874,7 @@ async def test_ruler_sweep_restores_a_running_effect_not_just_black(fake_wled, m
     async def fake_sleep(seconds):
         pass
 
-    monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("wled_conductor.installation.asyncio.sleep", fake_sleep)
 
     # Give the segment something distinctive running before the sweep --
     # not the fixture default, and not black -- so "restores original
@@ -897,7 +897,7 @@ async def test_ruler_sweep_does_not_grow_device_state_history(fake_wled, monkeyp
     async def fake_sleep(seconds):
         pass
 
-    monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("wled_conductor.installation.asyncio.sleep", fake_sleep)
 
     history_before = len(device.state_history)
     await install.ruler_sweep("c0", seg_id=0, start=0, stop=50, step=20, dwell=0)
@@ -915,7 +915,7 @@ async def test_ruler_sweep_blacks_out_previous_pixel_before_lighting_next(fake_w
     async def fake_sleep(seconds):
         pass
 
-    monkeypatch.setattr("wled_control.installation.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("wled_conductor.installation.asyncio.sleep", fake_sleep)
     calls = _spy_on_illuminate(install.c0)
 
     await install.ruler_sweep("c0", seg_id=0, start=0, stop=50, step=20, dwell=0)
@@ -1783,7 +1783,7 @@ async def test_sync_multiple_controller_failures_raises_first_and_warns_about_re
 
 # --- roadmap item 5: segment tagging ----------------------------------------
 #
-# Tags are a wled_control-only bookkeeping concept -- never part of a
+# Tags are a wled_conductor-only bookkeeping concept -- never part of a
 # Segment's wire format, never sent to WLED. Declared either via an optional
 # 3rd element on a named_segments entry (CFG-declarative, mirrors how
 # geometry itself is already declared), or added at runtime via

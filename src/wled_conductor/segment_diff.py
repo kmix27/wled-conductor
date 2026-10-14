@@ -26,7 +26,7 @@ invisible, e.g. a dormant effect parameter), `INFO` (shown, but never
 makes two things unequal), `PER_DEVICE` (legitimate per-controller
 tuning, e.g. segment `bri`), `UNRESOLVED` (can't tell whether the values
 mean the same thing, e.g. a custom palette across devices), `DRIFT`
-(probably changed outside wled_control) and `BLOCK` (not the same segment
+(probably changed outside wled_conductor) and `BLOCK` (not the same segment
 at all).
 
 Context may only suppress a difference when it positively says the field
@@ -67,7 +67,7 @@ class Verdict(str, Enum):
     UNRESOLVED = "unresolved"
     """Can't tell whether the two values mean the same thing."""
     DRIFT = "drift"
-    """Probably changed outside wled_control."""
+    """Probably changed outside wled_conductor."""
     BLOCK = "block"
     """Not the same segment at all (e.g. geometry changed)."""
 

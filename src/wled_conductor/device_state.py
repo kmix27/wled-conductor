@@ -13,7 +13,7 @@ It's written by `Device.update()` after a successful layout push and read
 by `Device.create()` to seed `active_layout`/`applied_layout` (source
 `"stored"`).
 
-Stored at `~/.wled_control/device_state.json`, keyed by
+Stored at `~/.wled_conductor/device_state.json`, keyed by
 `DeviceIdentity.key` (MAC, else IP) rather than the config's controller
 name. Every call re-reads the file and every write is an atomic
 read-modify-write, so two devices or notebook kernels never overwrite
@@ -60,9 +60,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-from wled_control._jsonfile import DATA_DIR, atomic_write_json, check_schema, read_json
-from wled_control.boundary_finder import DeviceIdentity
-from wled_control.models import Segment
+from wled_conductor._jsonfile import DATA_DIR, atomic_write_json, check_schema, read_json
+from wled_conductor.boundary_finder import DeviceIdentity
+from wled_conductor.models import Segment
 
 DEFAULT_STORE_PATH = DATA_DIR / "device_state.json"
 """Where the device-facts store lives by default."""

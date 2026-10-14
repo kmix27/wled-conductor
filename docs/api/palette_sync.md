@@ -1,1 +1,1 @@
-::: wled_control.palette_sync
+::: wled_conductor.palette_sync

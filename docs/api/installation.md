@@ -1,1 +1,1 @@
-::: wled_control.installation
+::: wled_conductor.installation

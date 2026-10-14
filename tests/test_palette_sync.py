@@ -1,8 +1,8 @@
 import pytest
 
-from wled_control.colors import Color
-from wled_control.named_colors import Colors
-from wled_control.palette_sync import (
+from wled_conductor.colors import Color
+from wled_conductor.named_colors import Colors
+from wled_conductor.palette_sync import (
     SyncedPaletteStore,
     _ensure_terminal_stop,
     build_custom_palette_stops,

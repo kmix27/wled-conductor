@@ -5,17 +5,17 @@ import json
 
 import pytest
 
-import wled_control.config as config_mod
-from wled_control._jsonfile import SchemaVersionError
-from wled_control.config import (
+import wled_conductor.config as config_mod
+from wled_conductor._jsonfile import SchemaVersionError
+from wled_conductor.config import (
     ConfigChangedOnDisk,
     ConfigError,
     InstallationConfig,
     LayoutEntry,
     list_names,
 )
-from wled_control.installation import Installation
-from wled_control.models import Segment
+from wled_conductor.installation import Installation
+from wled_conductor.models import Segment
 
 CFG = {
     "c0": {
@@ -177,7 +177,7 @@ def test_failed_write_leaves_the_file_and_history_consistent(tmp_path, monkeypat
     def boom(src, dst):
         raise OSError("disk full")
 
-    monkeypatch.setattr("wled_control._jsonfile.os.replace", boom)
+    monkeypatch.setattr("wled_conductor._jsonfile.os.replace", boom)
     cfg.controllers["c0"].ip = "changed"
     with pytest.raises(OSError):
         cfg.save()

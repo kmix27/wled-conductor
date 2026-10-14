@@ -1,1 +1,1 @@
-::: wled_control.preset_sync
+::: wled_conductor.preset_sync

@@ -9,7 +9,7 @@ Keyed by preset id (a cross-device concept), then by
 `DeviceIdentity.key` (not the config's controller name, which can be
 reassigned to different hardware). `Installation.identity_by_ctrl` and
 `ctrl_by_identity_key` translate between the two. Stored at
-`~/.wled_control/synced_presets.json`:
+`~/.wled_conductor/synced_presets.json`:
 
 ```json
 {
@@ -30,7 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from wled_control._jsonfile import DATA_DIR
+from wled_conductor._jsonfile import DATA_DIR
 
 DEFAULT_STORE_PATH = DATA_DIR / "synced_presets.json"
 """Where the synced preset store lives by default."""

@@ -1,1 +1,1 @@
-::: wled_control.device
+::: wled_conductor.device

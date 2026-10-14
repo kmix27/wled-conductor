@@ -1,1 +1,1 @@
-::: wled_control.named_colors
+::: wled_conductor.named_colors
