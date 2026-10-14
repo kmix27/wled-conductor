@@ -365,7 +365,7 @@ def test_dormant_beats_not_reported_and_unresolvable():
     assert d2["sx"].verdict is Verdict.INFO and "not reported" in d2["sx"].reason
 
 
-# --- item 14 section B: INFO rows don't count; applied vs CFG --------------------
+# --- INFO rows don't count; applied vs CFG ---
 
 
 def test_info_rows_are_shown_but_do_not_make_segments_unequal():

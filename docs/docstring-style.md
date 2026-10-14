@@ -1,11 +1,9 @@
 # wled_conductor — Docstring & Code-Documentation Style Guide
 
 > The standing convention for every docstring and code comment in
-> `src/wled_conductor/`. Established by a 2026-09-11 docstring pass (the
-> narrative of how it was applied and verified is archived in the "LED
-> installations" Claude project on claude.ai, not in this repo). Current
-> state only, same editing convention as `docs/architecture.md`/
-> `docs/roadmap.md`: when a rule changes, edit it here in place.
+> `src/wled_conductor/`. Current state only, same editing convention as
+> `docs/architecture.md`/`docs/roadmap.md`: when a rule changes, edit it
+> here in place.
 >
 > **Apply this to every future code change**, not just docs passes: a new
 > or changed function, field or module ships with docstrings in this style
@@ -174,10 +172,7 @@ Firmware facts that *are* the reason for the code stay, phrased as facts
 story of how it was found.
 
 **Runtime strings are code.** Warning/exception message text is not edited
-in a docs pass (tests may match it). Two known leftovers reference project
-docs and should be cleaned in a code change: the `DevicePalettes`
-unpredicted-palette warning in `models.py` (names a journal file) and
-`_diff_pal_cross()`'s reason text in `segment_diff.py` ("roadmap item 8").
+in a docs pass (tests may match it); change it in a code change.
 
 ## Line length and layout
 
@@ -256,8 +251,7 @@ A documentation change must be provably behavior-neutral:
 2. **`compile()` with `-W error`** to catch invalid escape sequences in new
    docstrings.
 3. **Full test suite** against the edited tree (count must match the
-   baseline exactly) — just run `pytest` in the real venv; no offline
-   harness needed outside a cloud sandbox.
+   baseline exactly) — run `pytest` in the real venv.
 4. **Lint:** docstring lines ≤ 79; every `Args:` entry names a real
    parameter (or is a `(optional)`/`(required)` kwargs key); every public
    parameter documented; `Returns:` present for public functions that
