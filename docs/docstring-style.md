@@ -190,32 +190,44 @@ unpredicted-palette warning in `models.py` (names a journal file) and
   indented 4 spaces under the header, continuation lines of an entry
   indented 4 more.
 
-## MkDocs configuration (when the docs site is set up)
+## MkDocs configuration
 
-Not built yet. The docstrings are written for this handler config:
+The site is configured in `mkdocs.yml` at the repo root (Material theme,
+one `docs/api/<module>.md` page per public module, each a single
+`::: wled_control.<module>` directive). Build it with the `docs` extra:
 
-```yaml
-plugins:
-  - mkdocstrings:
-      handlers:
-        python:
-          paths: [src]
-          options:
-            docstring_style: google
-            docstring_options:
-              warn_unknown_params: false  # **kwargs keys are listed under Args
-            merge_init_into_class: true
-            filters: ["!^_"]
-            members_order: source
-            show_signature_annotations: true
-            separate_signature: true
+```bash
+pip install -e ".[docs]"
+mkdocs serve   # live preview at http://127.0.0.1:8000
+mkdocs build   # strict: any Griffe warning fails the build
 ```
 
-`warn_unknown_params: false` is required: Griffe otherwise warns (and
-`mkdocs build --strict` fails) on every kwargs key listed under `Args:`
-because it isn't a named parameter. Griffe also reads `(optional)` /
-`(required)` as the entry's type text, so those keys show "optional" /
-"required" in the type column — intended.
+The docstrings are written for this handler config (excerpt):
+
+```yaml
+options:
+  docstring_style: google
+  docstring_options:
+    warn_unknown_params: false
+    warn_missing_types: false
+  merge_init_into_class: true
+  filters: ["!^_"]
+  members_order: source
+  show_signature_annotations: true
+  separate_signature: true
+```
+
+`warn_unknown_params: false` is required: Griffe otherwise warns (and the
+strict build fails) on every kwargs key listed under `Args:` because it
+isn't a named parameter. `warn_missing_types: false` is required because
+unannotated parameters stay untyped rather than gaining a type in the
+docstring (see "No types in the text" above). Griffe also reads
+`(optional)` / `(required)` as the entry's type text, so those keys show
+"optional" / "required" in the type column — intended.
+
+A new public module needs its own `docs/api/<module>.md` page and a `nav`
+entry in `mkdocs.yml`; a page missing from `nav` doesn't fail the build.
+`xkcd_colors` is deliberately not rendered (a ~950-entry data dict).
 
 ## Verifying a docs-only change
 

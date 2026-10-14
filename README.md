@@ -205,6 +205,16 @@ above (a warning, not a crash) until someone adds it to `models.py`. If you
 hit that warning, the fix is almost always just adding the new field name to
 the relevant dataclass in `models.py` with the right type.
 
+## Docs site
+
+```bash
+pip install -e ".[docs]"
+mkdocs serve   # http://127.0.0.1:8000
+```
+
+API reference is rendered from the docstrings (`mkdocs.yml`; conventions in
+`docs/docstring-style.md`).
+
 ## Running the tests
 
 ```bash

@@ -52,9 +52,10 @@ re-swept. The 2026-09-11 docstring pass brought every `src/` docstring to
 Google style for MkDocs + mkdocstrings and removed journal/roadmap/date
 references from them, but it wasn't an install-name sweep and didn't
 touch `tests/` or `README.md`. Still open before an actual release:
-LICENSE, CI, CONTRIBUTING, an MkDocs site (handler config in
-`docs/docstring-style.md`), publish-name decision (availability
-unchecked). Keeping installation configs in `~/.wled_control/` (item 14
+LICENSE, CI, CONTRIBUTING, publishing the MkDocs site (it builds
+locally, see `docs/docstring-style.md`; not hosted anywhere yet, and the
+Development pages still carry internal-only framing), publish-name
+decision (availability unchecked). Keeping installation configs in `~/.wled_control/` (item 14
 section B) rather than the repo is part of this.
 
 ## Roadmap / backlog: future functionality
@@ -332,9 +333,6 @@ house config redo are both tabled** — see Open Items for why.
   pre-16 firmware, so a dedicated pre-16 verification pass is on hold —
   only worth doing if a controller stays on old firmware longer than
   expected.
-- Rendered API docs never previewed (MkDocs/mkdocstrings). Worth one
-  `mkdocs build --strict` (needs `warn_unknown_params: false`; see
-  `docs/docstring-style.md`).
 - Cross-device custom-palette *fuzzy-match* unification (item 8) — still
   unbuilt (the deterministic propagation half is done, see item 8's
   bullet); design captured in `docs/project_archive_ref/palette-
@@ -374,7 +372,7 @@ house config redo are both tabled** — see Open Items for why.
 - Consider exposing more of `Bus`'s fields for other uses.
 - Research WLED's UDP sync-groups mechanism (item 10 prereq).
 - Before publishing: see Open-sourcing prep above (LICENSE, CI, README,
-  MkDocs site, grep-sweep re-run).
+  hosting the MkDocs site, grep-sweep re-run).
 - Open questions the `where_tags` DSL (item 13) left deliberately
   unresolved: quoting (no mechanism in v1; tag names are all plain
   identifiers today, cheapest future fix is restricting tag-name

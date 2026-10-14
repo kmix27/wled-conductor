@@ -1,0 +1,98 @@
+site_name: wled_control
+site_description: >-
+  Multi-device control layer for addressable-LED installations built on
+  WLED, spanning multiple physical controllers as one logical Installation.
+docs_dir: docs
+strict: true
+
+# Local-only reference material; gitignored, never part of the site.
+exclude_docs: |
+  project_archive_ref/
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true
+  - pymdownx.superfences
+  - tables
+  - toc:
+      permalink: true
+
+plugins:
+  - search
+  - autorefs
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [src]
+          options:
+            docstring_style: google
+            docstring_options:
+              warn_unknown_params: false  # **kwargs keys are listed under Args
+              warn_missing_types: false   # unannotated params stay untyped (no types in docstrings)
+            merge_init_into_class: true
+            filters: ["!^_"]
+            members_order: source
+            show_signature_annotations: true
+            separate_signature: true
+            show_root_heading: true
+            show_root_full_path: false
+            show_source: true
+            heading_level: 1
+
+nav:
+  - Home: index.md
+  - API reference:
+      - Core:
+          - Installation: api/installation.md
+          - Device: api/device.md
+          - Models: api/models.md
+          - Colors: api/colors.md
+          - Named colors: api/named_colors.md
+          - Constants: api/const.md
+      - Config & stores:
+          - Config: api/config.md
+          - Layout plan: api/layout_plan.md
+          - Device state: api/device_state.md
+          - Boundary index: api/boundary_finder.md
+          - Palette index: api/palette_index.md
+          - Palette sync: api/palette_sync.md
+          - Preset sync: api/preset_sync.md
+      - Diffing & queries:
+          - Segment diff: api/segment_diff.md
+          - Tag query: api/tag_query.md
+      - Notebook widgets:
+          - Boundary slider: api/boundary_slider.md
+          - Palette builder: api/palette_builder.md
+      - Utilities:
+          - Async helpers: api/async.md
+          - Effect metadata: api/parse_effect_metadata.md
+  - Development:
+      - Architecture: architecture.md
+      - Roadmap: roadmap.md
+      - Docstring style: docstring-style.md
