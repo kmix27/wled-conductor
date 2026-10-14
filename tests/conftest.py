@@ -7,6 +7,11 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
+
+# Render plots headlessly. A GUI backend (macOS's default) opens a real
+# window, and plt.show() blocks the run until someone closes it.
+os.environ["MPLBACKEND"] = "Agg"
 
 import pytest
 
