@@ -1,5 +1,5 @@
-"""segment_diff: the structured segment/state diff (roadmap item 14),
-built from the Phase 0 field audit. Pure-function tests -- no devices."""
+"""segment_diff: the structured, field-by-field segment/state diff.
+Pure-function tests -- no devices."""
 
 import pytest
 

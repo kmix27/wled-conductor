@@ -1,8 +1,5 @@
-"""Coverage for colors.py -- previously zero, which is how the 2026-08-24
-CVal/ColorComponent refactor silently broke rgb_to_lab() (undefined `CC`)
-and LEDUtils.tinted_white() (no test ever called either). See the
-2026-08-25 code-review journal fragment for the full bug list this covers.
-"""
+"""Coverage for colors.py: Color/CVal/ColorComponent, color-space
+conversion (rgb_to_lab()), LEDUtils and the Colors enum."""
 
 import sys
 
@@ -137,10 +134,8 @@ class TestPaletteColor:
 
 class TestColorUtils:
     def test_rgb_to_lab_accepts_raw_ints(self):
-        """Regression: rgb_to_lab() referenced an undefined name `CC`
-        (should've been `ColorComponent`) -- broke immediately for any
-        caller passing raw ints/floats, exactly as the signature (`r:
-        int|CVal`) documents as legal."""
+        """rgb_to_lab() accepts raw ints/floats, as its signature (`r:
+        int|CVal`) documents."""
         l, a, b = ColorUtils.rgb_to_lab(255, 0, 0)
         assert l == pytest.approx(53.24, abs=0.01)
 
@@ -149,12 +144,8 @@ class TestColorUtils:
         assert ColorUtils.rgb_to_lab(*cvals) == ColorUtils.rgb_to_lab(255, 0, 0)
 
     def test_rgb_to_lab_rgbw_uses_actual_white_value(self):
-        """Regression: the rgbw branch built the white channel's CVal from
-        `b` (blue) instead of `w` -- a copy-paste slip that silently used
-        blue's value for white whenever a raw (non-CVal) `w` was passed.
-        Two calls that differ only in `w` must produce different LAB
-        output; before the fix, changing `w` while holding `b` fixed did
-        nothing at all."""
+        """The rgbw branch builds the white channel from `w`, not `b`: two
+        calls that differ only in `w` produce different LAB output."""
         lab_w0 = ColorUtils.rgb_to_lab(10, 20, 30, 0)
         lab_w200 = ColorUtils.rgb_to_lab(10, 20, 30, 200)
         assert lab_w0 != lab_w200
@@ -225,10 +216,8 @@ class TestColorUtils:
 
 
 class TestLEDUtilsTintedWhite:
-    """tinted_white() had zero coverage and was fully broken by the
-    CVal/ColorComponent refactor (CVal no longer supports `+`, and
-    `bias.lc` was renamed to `.rgb_lc`) -- these are regression tests for
-    both, not just smoke tests, since neither bug was ever exercised."""
+    """tinted_white() builds a valid Color for every CTemp, and clamps
+    the flicker width to the channel's remaining headroom."""
 
     @pytest.mark.parametrize("temp", [CTemp.WARM, CTemp.COOL, CTemp.NEUTRAL])
     def test_returns_a_valid_color(self, temp):
@@ -240,8 +229,8 @@ class TestLEDUtilsTintedWhite:
             assert 0 <= v <= 255
 
     def test_width_wider_than_headroom_is_clamped(self):
-        """Regression path for the `if width_v + lum_v > 255: width_v =
-        255 - lum_v` clamp -- exercise it directly rather than relying on
+        """The `if width_v + lum_v > 255: width_v = 255 - lum_v` clamp --
+        exercise it directly rather than relying on
         random draws to occasionally hit it."""
         lum = CVal(240, ColorComponent.R)
         width = CVal(100, ColorComponent.R)  # 240 + 100 > 255
@@ -293,7 +282,7 @@ class TestColors:
 
 
 class TestHueGroup:
-    def test_legacy_primaries_land_in_expected_groups(self):
+    def test_pure_primaries_land_in_expected_groups(self):
         from wled_conductor.named_colors import hue_group
 
         assert hue_group(Colors.RED.value) == "Reds"

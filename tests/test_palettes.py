@@ -1,10 +1,7 @@
-"""Coverage for models.py's Palette/StateDefinedPalette/DevicePalettes --
-previously zero. See the 2026-08-25 code-review journal fragment for the
-full bug list this covers: DevicePalettes crashing on a device with no
-custom palettes, a bare `except:` silently colliding every usermod
-palette onto one shared attribute name, `_parsed_data` reparsing on every
-access, and build_distance_data() computing (and storing) the full
-pairwise matrix instead of each palette's nearest neighbors.
+"""Coverage for models.py's Palette/StateDefinedPalette/DevicePalettes:
+devices with no custom palettes, distinct attribute names per usermod
+palette, parse caching, version-aware custom/usermod id classification,
+and build_distance_data()'s nearest-neighbor (not full pairwise) output.
 """
 
 import warnings
@@ -80,10 +77,9 @@ def test_palette_name_custom_fallback_is_id_derived():
 
 
 def test_palette_name_usermod_fallback_is_id_derived():
-    """Regression: usermod ids (>=201) used to fall through to the same
-    unconditional `''` name as a missing custom name, with no fallback --
-    every usermod palette ended up named '' and collided in
-    DevicePalettes. Now parallels the custom_<n> convention."""
+    """Usermod ids (>=201) with no name get an id-derived `usermod_<n>`
+    name, paralleling the `custom_<n>` convention, so they never collide
+    in DevicePalettes."""
     p = Palette(201, "", CUSTOM_A)
     assert p.name == "usermod_201"
     p2 = Palette(255, "", CUSTOM_A)
@@ -96,9 +92,7 @@ def test_palette_name_usermod_fallback_is_id_derived():
 
 
 def test_palette_mutable_default_not_shared_across_instances():
-    """Regression: `data: dict[int, list] = {}` was a mutable default
-    argument -- harmless only by accident (nothing ever mutated it in
-    place). Confirm two no-data Palettes don't share state."""
+    """Two no-data Palettes don't share their default data containers."""
     a = Palette(72)
     b = Palette(73)
     assert a._raw is not b._raw
@@ -107,10 +101,8 @@ def test_palette_mutable_default_not_shared_across_instances():
 
 
 def test_palette_colors_parsed_once():
-    """Regression: cstart/cend used to re-derive from a `_parsed_data`
-    property that rebuilt a fresh list of PaletteColor objects on every
-    access. Same object back every time now confirms it's parsed once,
-    not on every property access."""
+    """cstart/cend come from colors parsed once, not rebuilt on every
+    property access: the same object comes back every time."""
     p = Palette(200, "", CUSTOM_A)
     assert p.cstart is p.cstart
     assert p.cend is p.cend
@@ -148,7 +140,7 @@ def test_distance_is_symmetric_across_orientations():
     just paired with orientation labels read the other way -- see
     distance()'s docstring. The *values* being interchangeable is exactly
     why the *labels* aren't: build_distance_data() calls both directions
-    on purpose (see the regression test below)."""
+    on purpose (see the orientation-label test below)."""
     a = Palette(200, "a", CUSTOM_A)
     b = Palette(199, "b", CUSTOM_B)
     d_ab = {v["d"] for v in a.distance(b).values()}
@@ -173,9 +165,8 @@ def test_distance_zero_between_identical_gradients():
 
 
 def test_device_palettes_empty_data_does_not_crash():
-    """Regression: DevicePalettes({}, {}) used to raise AttributeError on
-    `delattr(self, '_tmp_pal')` -- a real case (a controller with zero
-    custom/usermod palettes uploaded)."""
+    """DevicePalettes({}, {}) works: a controller with zero custom/usermod
+    palettes uploaded is a normal case."""
     dp = DevicePalettes([], {})
     assert dp._pal == {}
     assert dp.state_defined == {}
@@ -192,20 +183,16 @@ def test_device_palettes_splits_state_defined_from_gradient():
 
 
 def test_device_palettes_name_lookup_out_of_range_id_does_not_crash():
-    """Regression: a bare `except:` swallowed the IndexError from an
-    out-of-range id lookup -- correct end behavior, but was silently
-    catching everything, not just the expected IndexError."""
+    """A name lookup for an id past the end of the names list falls back
+    to the id-derived name instead of raising."""
     dp = DevicePalettes(["Default"], {200: CUSTOM_A, 201: CUSTOM_B})
     assert dp._pal[200].name == "custom_0"
     assert dp._pal[201].name == "usermod_201"
 
 
 def test_device_palettes_multiple_usermod_palettes_dont_collide():
-    """Regression: every usermod palette used to resolve to the same ''
-    name (see the usermod-fallback test above) and clobber each other via
-    setattr -- only the last one survived attribute lookup even though
-    all were still in `_pal`. Confirm both are independently reachable
-    now."""
+    """Every usermod palette gets its own attribute (`usermod_<n>`), so all
+    are independently reachable, not just the last one set."""
     dp = DevicePalettes([], {201: CUSTOM_A, 202: CUSTOM_B})
     assert dp.usermod_201.id == 201
     assert dp.usermod_202.id == 202
@@ -245,10 +232,10 @@ def _make_device_palettes(n: int) -> DevicePalettes:
 def test_build_distance_data_calls_distance_once_per_direction():
     """build_distance_data() deliberately calls Palette.distance() in
     both directions for every unordered pair (n*(n-1) total, not
-    n*(n-1)/2) -- see its docstring and the orientation-label regression
-    test below for why the dedup'd version was wrong. This just confirms
-    it's not calling more than that (e.g. re-deriving a direction's
-    result more than once)."""
+    n*(n-1)/2) -- see its docstring and the orientation-label test below
+    for why one direction per pair isn't enough. This confirms it calls
+    no more than that (e.g. re-deriving a direction's result more than
+    once)."""
     dp = _make_device_palettes(6)
     calls = {"n": 0}
     original = Palette.distance
@@ -268,11 +255,9 @@ def test_build_distance_data_calls_distance_once_per_direction():
 
 
 def test_build_distance_data_labels_each_neighbor_from_its_own_perspective():
-    """Regression: build_distance_data() used to compute each unordered
-    pair's best orientation once (from the lower-id palette's
-    perspective) and copy that same {name, merge_point} dict into *both*
-    palettes' neighbor lists. The `d` value is correct either way, but
-    the orientation label -- and the rev flag(s) it implies -- is only
+    """Each palette's neighbor entries are labeled from that palette's own
+    perspective. The `d` value is the same either way, but the
+    orientation label -- and the rev flag(s) it implies -- is only
     meaningful from the perspective of whichever palette is listed
     first. A neighbor entry filed under palette P's own list must be
     phrased as P (or P reversed) merging into the neighbor, not the
@@ -388,9 +373,8 @@ def test_cached_bb_reuses_exact_cached_entries_for_bb_pairs():
         assert got == want
 
 
-def test_cached_bb_none_is_fully_backward_compatible():
-    """Omitting cached_bb (the default) computes every pair fresh, exactly
-    as build_distance_data() behaved before this parameter existed --
+def test_cached_bb_none_computes_every_pair_fresh():
+    """Omitting cached_bb (the default) computes every pair fresh --
     covered concretely here since test_build_distance_data_calls_
     distance_once_per_direction already pins the exact call count with no
     cached_bb passed at all."""
@@ -411,15 +395,11 @@ def test_distance_data_predefined_before_build():
 
 
 # ---------------------------------------------------------------------------
-# 2026-08-25: version-aware custom/usermod palette id classification.
+# Version-aware custom/usermod palette id classification.
 #
-# Corrects a previously-stated "confirmed fact" (only ever checked against
-# a single v16.0.1 device) that custom palettes always count down from
-# id 200 -- pre-16.0.0 firmware counts down from 255 instead, and has no
-# separate usermod id range at all. Confirmed via firmware/python-wled
-# source and empirically validated against 5 real controllers (5/5 exact
-# id matches) -- see
-# wled-journal-2026-08-25-baseline-compat-fixes-designed.md.
+# 16.0.0+ firmware counts custom palettes down from id 200, with usermod
+# palettes at 201+. Pre-16.0.0 firmware counts down from 255 instead, and
+# has no separate usermod id range at all.
 # ---------------------------------------------------------------------------
 
 
@@ -461,7 +441,7 @@ def test_classify_mutable_palette_ids_v16_plus_has_separate_usermod_range():
 
 
 def test_classify_mutable_palette_ids_pre_v16_counts_down_from_255():
-    # The actual regression this closes: pre-16 customs are NOT at 200-down.
+    # Pre-16 customs are NOT at 200-down.
     ids = _classify_mutable_palette_ids(cpalcount=3, umpalcount=5, version=(14, 0, 0))
     assert ids == {255: "custom", 254: "custom", 253: "custom"}
 
@@ -494,9 +474,9 @@ def test_palette_accepts_explicit_ptype_and_custom_base():
     assert p.name == "custom_0"
 
 
-def test_device_palettes_v16_device_matches_old_default_behavior():
-    """A v16+ device (or a device with no version info at all) must keep
-    behaving exactly like before this change -- customs at 200-down."""
+def test_device_palettes_v16_device_counts_customs_down_from_200():
+    """A v16+ device (or a device with no version info at all) puts
+    customs at 200-down."""
     info = {"ver": "16.0.1", "cpalcount": 2, "umpalcount": 1}
     dp = DevicePalettes([], {200: CUSTOM_A, 199: CUSTOM_B, 255: CUSTOM_A}, info=info)
     assert dp._pal[200].ptype == "custom" and dp._pal[200].name == "custom_0"
@@ -505,11 +485,9 @@ def test_device_palettes_v16_device_matches_old_default_behavior():
 
 
 def test_device_palettes_pre_v16_device_classifies_high_id_as_custom():
-    """The actual regression test: on pre-16 firmware, a custom palette
-    living at a high id (255-down, not 200-down) must be classified as
-    'custom', not misread as a nonexistent/usermod id. This must FAIL
-    against the pre-fix code, which always assumed 200-down customs and
-    201+ usermod regardless of firmware version."""
+    """On pre-16 firmware, a custom palette living at a high id (255-down,
+    not 200-down) is classified as 'custom', not misread as a
+    nonexistent/usermod id."""
     info = {"ver": "14.0.0", "cpalcount": 2, "umpalcount": 0}
     dp = DevicePalettes([], {255: CUSTOM_A, 254: CUSTOM_B}, info=info)
     assert dp._pal[255].ptype == "custom"
@@ -518,28 +496,23 @@ def test_device_palettes_pre_v16_device_classifies_high_id_as_custom():
     assert dp._pal[254].name == "custom_1"
 
 
-def test_device_palettes_no_info_falls_back_to_old_id_range_guess():
-    """Backward compatibility: callers that don't pass `info` at all (the
-    only shape that existed before this change) get exactly the old,
-    version-blind id-range guess -- unchanged behavior."""
+def test_device_palettes_no_info_falls_back_to_id_range_guess():
+    """Callers that don't pass `info` get the version-blind id-range guess
+    (200-down customs, 201+ usermod)."""
     dp = DevicePalettes(["Default"], {200: CUSTOM_A, 201: CUSTOM_B})
     assert dp._pal[200].name == "custom_0"
     assert dp._pal[201].name == "usermod_201"
 
 
 def test_device_palettes_builtin_ids_with_info_do_not_warn():
-    """Regression, 2026-08-25: DevicePalettes(..., info=...) used to warn
-    'wasn't predicted by info.cpalcount/umpalcount' for EVERY built-in
-    palette id -- id_ptypes only ever maps custom/usermod ids (see
-    _classify_mutable_palette_ids()), it was never supposed to predict
-    built-ins, so this fired for every single one of them (65-72
-    RuntimeWarnings per real device, once Device.create() started
-    building palettes unconditionally -- see device.py). A builtin id
-    that falls inside the known static range (id < len(names), i.e.
-    within device.palette_names) must NOT warn, even though it's not in
-    id_ptypes -- only an id genuinely outside both the static range AND
-    id_ptypes is a real anomaly worth surfacing (see the test right
-    below, which still confirms that case still warns)."""
+    """A builtin id inside the known static range doesn't warn.
+
+    id_ptypes only maps custom/usermod ids (see
+    _classify_mutable_palette_ids()); it never predicts built-ins. So a
+    builtin id that falls inside the static range (id < len(names), i.e.
+    within device.palette_names) must NOT warn even though it's not in
+    id_ptypes -- only an id outside both the static range AND id_ptypes is
+    an anomaly worth surfacing (see the test right below)."""
     names = ["pal_" + str(i) for i in range(16)]  # static_count == 16
     info = {"ver": "16.0.1", "cpalcount": 1, "umpalcount": 0}
     data = {i: CUSTOM_A for i in range(6, 16)}  # every builtin id, 6..15
@@ -553,8 +526,8 @@ def test_device_palettes_builtin_ids_with_info_do_not_warn():
 
 def test_device_palettes_unclassified_id_warns_and_falls_back():
     """A palx id the firmware-reported counts didn't predict (counts and
-    palx data disagreeing) shouldn't be dropped -- fall back to the old
-    id-range guess and surface the anomaly via a warning."""
+    palx data disagreeing) isn't dropped -- it falls back to the
+    version-blind id-range guess and surfaces the anomaly via a warning."""
     info = {"ver": "16.0.1", "cpalcount": 0, "umpalcount": 0}
     with pytest.warns(RuntimeWarning, match="wasn't predicted"):
         dp = DevicePalettes([], {200: CUSTOM_A}, info=info)

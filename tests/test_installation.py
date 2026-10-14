@@ -44,9 +44,8 @@ FAKE_INSTALL = {
 
 
 async def create_installation(cfg, layout="main", **kwargs):
-    """create() plus applying ``layout`` on every controller -- what the
-    removed list-form named_segments used to do implicitly at create
-    time, so tests that start from "segments are live" still can."""
+    """create() plus applying ``layout`` on every controller, for tests
+    that start from "segments are live"."""
     install = await Installation.create(cfg, **kwargs)
     await install.set_layout(layout).sync()
     return install
@@ -115,9 +114,7 @@ async def test_seg_by_keyword_targets_only_matching_controllers(fake_wled):
     assert install.c1.state._seg_map[1]._updated == set()  # ridge_top
 
 
-async def test_eff_pal_speed_do_not_crash_and_reach_all_segments(fake_wled):
-    # Regression test for the AttributeError bug: these used to blow up the
-    # instant they were called because Device had no set_effect/set_pal/set_speed.
+async def test_eff_pal_speed_reach_all_segments(fake_wled):
     install = await create_installation(FAKE_INSTALL)
     install.eff(5).pal(3).speed(150)
 
@@ -320,7 +317,7 @@ async def test_demo_sync_applies_then_backs_out_after_the_wait(fake_wled, monkey
 
 
 async def test_demo_sync_still_reverts_if_the_wait_is_interrupted(fake_wled, monkeypatch):
-    # Regression test for the try/finally: an exception during the wait
+    # demo_sync()'s try/finally: an exception during the wait
     # (simulating a cancelled task / Ctrl-C) must still trigger the revert
     # rather than leaving the installation stuck showing the demo state.
     install = await create_installation(FAKE_INSTALL)
@@ -341,11 +338,9 @@ async def test_demo_sync_still_reverts_if_the_wait_is_interrupted(fake_wled, mon
 def _permanently_unreachable(ip: str) -> dict:
     """A fake blob whose every /json/fxdata/presets request always raises
     WLEDConnectionError -- simulates a controller that's actually offline.
-    (Since 2026-08-27, Device.create() fetches these sequentially on one
-    connection -- see _fetch_sequential in test_async.py -- so there's no
-    separate "chokes on simultaneous connections" case to distinguish here
-    any more; every failure this simulates lands on Installation.
-    _create_one()'s own outer retry, below.)"""
+    Device.create() fetches these sequentially on one connection (see
+    _fetch_sequential in test_async.py), so every failure this simulates
+    lands on Installation._create_one()'s own outer retry, below."""
     blob = make_json_blob(ip)
     blob["_fail_with"] = {
         uri: WLEDConnectionError(f"simulated permanent failure for {uri}")
@@ -420,7 +415,7 @@ async def test_create_does_not_retry_or_absorb_non_connection_errors(fake_wled, 
     assert slept == []
 
 
-# --- roadmap item 3: segment-boundary index store integration ---
+# --- segment-boundary index store integration ---
 
 
 async def test_mark_boundary_and_get_boundaries_round_trip(fake_wled, tmp_path):
@@ -478,13 +473,11 @@ async def test_mark_boundary_warns_on_apparent_hardware_swap(fake_wled, tmp_path
 
 
 async def test_mark_boundary_scopes_same_label_by_physical_bus_not_segment(fake_wled, tmp_path):
-    # Regression test for the reported bug: BoundaryIndexStore used to
-    # record a label with no notion of which physical string/bus it was
-    # found on, so the same label recorded via two different segments on
-    # the same controller silently clobbered -- even when those segments
-    # actually live on two different physical strings. Set up one
-    # controller with two physical buses and mark the same label through
-    # each one's segment.
+    # Boundary labels are scoped per physical bus: the same label marked
+    # through segments on two different physical strings of one
+    # controller records two independent boundaries, not one clobbering
+    # the other. Set up one controller with two physical buses and mark
+    # the same label through each one's segment.
     ip = "10.0.0.90"
     fake_wled._blobs[ip] = make_json_blob(
         ip,
@@ -518,12 +511,9 @@ async def test_mark_boundary_scopes_same_label_by_physical_bus_not_segment(fake_
 
 async def test_mark_bus_bounds_marks_start_and_end_for_every_bus(fake_wled, tmp_path):
     # Two buses of different lengths -- catches an off-by-one that a
-    # uniform "same length everywhere" fixture would hide (this is a
-    # regression case for the user's real bug: mark_uniform_boundary
-    # resolving a boundary through a segment's start offset let a
-    # local index one past a bus's actual last pixel silently resolve to
-    # the *next* bus's global range instead of erroring cleanly, or error
-    # confusingly far from the value that was actually wrong).
+    # uniform "same length everywhere" fixture would hide: a local index
+    # one past a bus's actual last pixel must not silently resolve into
+    # the *next* bus's global range.
     ip = "10.0.0.91"
     fake_wled._blobs[ip] = make_json_blob(
         ip,
@@ -575,8 +565,8 @@ async def test_mark_bus_bounds_uses_custom_labels(fake_wled, tmp_path):
 
 async def test_mark_uniform_boundary_marks_every_bus_whatever_the_segments(fake_wled, tmp_path):
     # Two buses but only one segment spanning both: resolving through
-    # segments (the old behavior) would mark bus 0 only. Bus geometry marks
-    # each bus at its own local index.
+    # segments would mark bus 0 only. Bus geometry marks each bus at its
+    # own local index.
     ip = "10.0.0.89"
     fake_wled._blobs[ip] = make_json_blob(
         ip,
@@ -923,7 +913,7 @@ async def test_ruler_sweep_blacks_out_previous_pixel_before_lighting_next(fake_w
     assert [c[0] for c in calls[0::2]] == [0, 20, 40]
 
 
-# --- roadmap item 3: bisection helper ---
+# --- bisection helper ---
 
 
 def _oracle_ask(target: int):
@@ -1078,8 +1068,7 @@ async def test_generate_basic_layout_records_single_bus_all_five_patterns(fake_w
 
     layouts = await install._generate_basic_layout_records("t0", overlay_bm=3)
 
-    # Roadmap item 5 (tagging): every record now carries a 6th `tags`
-    # element -- {"primary"} for plain/non-overlay segments, {"overlay"}
+    # Every record carries a 6th `tags` element -- {"primary"} for plain/non-overlay segments, {"overlay"}
     # for every overlay segment this generator auto-tags. Every primary
     # entry also explicitly carries bm=0 (rather than None) so a layout
     # switch can't silently inherit a stale blend mode WLED left on that
@@ -1162,12 +1151,9 @@ async def test_create_with_dict_named_segments_registers_layouts_without_applyin
 
 # --- set_layout(): local staging only, no I/O until sync() -----------------
 #
-# 2026-08-21 (round 2): set_layout() used to be async, fetching live state
-# and diffing against it before pushing immediately -- which meant it
-# couldn't chain the way .seg()/.state()/.bri() do (an un-awaited async
-# call is a coroutine object, not an Installation). It's now a plain
-# synchronous call that only stages local state; the push happens once, at
-# the next sync(), which also merges in an explicit delete for every id
+# set_layout() is a plain synchronous call that only stages local state,
+# so it chains the way .seg()/.state()/.bri() do. The push happens once,
+# at the next sync(), which also merges in an explicit delete for every id
 # above the layout's own count up to maxseg -- see set_layout()'s and
 # Device.stage_layout()'s docstrings for why that's safe without ever
 # reading live state.
@@ -1220,8 +1206,7 @@ async def test_set_layout_chains_with_state_and_seg_in_a_single_push(fake_wled, 
 
     device.post_state = spy_post_state
 
-    # exactly the pattern that used to raise AttributeError ("'coroutine'
-    # object has no attribute 'state'") when set_layout() was still async.
+    # set_layout() chains with .state()/.seg() before a single sync().
     await install.set_layout("string").state(ps=21).seg(seg_kwd="string", fx=7).sync()
 
     assert len(post_calls) == 1  # layout + appearance + state, one round trip
@@ -1254,10 +1239,9 @@ async def test_set_layout_never_fetches_live_state(fake_wled, tmp_path):
     install = await _tree_install(fake_wled, tmp_path)
     device = install._ctrl["t0"]
     # an out-of-band segment this Installation's local model never learned
-    # about -- the old live-diff design needed a fetch specifically to
-    # notice this; the new design doesn't fetch at all, and still removes
-    # it correctly, since it's covered by the always-deleted range above
-    # the target layout's own segment count.
+    # about -- set_layout() doesn't fetch, and still removes it, since
+    # it's covered by the always-deleted range above the target layout's
+    # own segment count.
     fake_wled._blobs[device.ip]["state"]["seg"].append(
         {"id": 5, "start": 0, "stop": 5, "len": 5}
     )
@@ -1301,13 +1285,11 @@ async def test_set_layout_updates_named_seg_index_and_seg_idx_before_sync(fake_w
 
 
 async def test_set_layout_new_segments_inherit_running_appearance_by_default(fake_wled, tmp_path):
-    # Bug report: a naked set_layout() that increases segment count (here,
-    # id 0's whole-bus range fragmenting into trunk/mid_branch/
-    # upper_branch) used to leave the new ids on WLED's own built-in
-    # default (solid, orange) since nothing carried the running effect
-    # forward for an id that never existed before. install.set_layout()
-    # now seeds each new id's appearance from whichever old segment's
-    # range it falls inside, by default.
+    # A set_layout() that increases segment count (here, id 0's whole-bus
+    # range fragmenting into trunk/mid_branch/upper_branch) seeds each new
+    # id's appearance from whichever old segment's range it falls inside,
+    # by default -- otherwise new ids would come up on WLED's built-in
+    # default (solid, orange).
     install = await _tree_install(fake_wled, tmp_path)
     device = install._ctrl["t0"]
     device.state._seg_map[0].fx = 12
@@ -1474,14 +1456,12 @@ async def test_set_layout_rolls_back_local_state_on_sync_failure(fake_wled, tmp_
 
 
 async def test_boundary_overlay_seg_kwd_collision_is_expected(fake_wled, tmp_path):
-    # Documented, accepted tradeoff (2026-08-21): a bare seg_kwd query for
-    # a region's name also matches that region's own overlay segment,
-    # since matching is plain substring and the overlay's name necessarily
-    # contains the region's name. A bare seg_kwd query still can't tell
-    # them apart -- that's the pinned-down behavior below. Roadmap item 5
-    # (tagging) is the actual fix: the generator auto-tags every overlay
-    # segment "overlay", so seg_tags disambiguates precisely -- see the
-    # second half of this test.
+    # Accepted tradeoff: a bare seg_kwd query for a region's name also
+    # matches that region's own overlay segment, since matching is plain
+    # substring and the overlay's name contains the region's name -- the
+    # pinned-down behavior below. Tags disambiguate: the generator
+    # auto-tags every overlay segment "overlay", so seg_tags selects
+    # precisely -- see the second half of this test.
     install = await _tree_install(fake_wled, tmp_path)
     records = await install._generate_basic_layout_records("t0", overlay_bm=3)
     install.layouts["t0"] = {
@@ -1505,7 +1485,7 @@ async def test_boundary_overlay_seg_kwd_collision_is_expected(fake_wled, tmp_pat
     }
     assert matched_names == {"t0_s0_trunk", "t0_s0_trunk_overlay"}
 
-    # Now the actual roadmap-item-5 fix: seg_tags=["overlay"] disambiguates
+    # seg_tags=["overlay"] disambiguates
     # precisely where seg_kwd alone can't.
     assert install.tags_for("t0_s0_trunk_overlay") == {"overlay"}
     assert install.tags_for("t0_s0_trunk") == {"primary"}
@@ -1521,20 +1501,18 @@ async def test_boundary_overlay_seg_kwd_collision_is_expected(fake_wled, tmp_pat
 
 # --- maxseg-aware layout filtering + set_layout(ctrl_name) ------------------
 #
-# 2026-08-21 (round 3): a generated/registered layout that can't physically
-# fit a controller's maxseg is useless -- generate_layouts() drops an
-# oversized pattern before writing it (warned, not silent), and create() applies the same filter to a
-# CFG's registered layouts, so an oversized layout never becomes selectable
-# via set_layout() in the first place. set_layout() also grew an optional
-# ctrl_name (default None preserves the original "every controller that has
-# this layout" behavior) so an asymmetric Installation -- where the same
-# layout name doesn't necessarily fit/exist on every controller -- can stage
-# a different layout per controller in one chain before a single sync().
-# That in turn means one sync() call can now cover multiple controllers each
-# independently staged/rolled-back, which is exactly what motivated fixing
-# sync()'s gather() race (see sync()'s docstring): a bare try/finally around
-# a default asyncio.gather() could rebuild seg_idx before every controller's
-# update() had actually finished rolling back or committing.
+# A layout that can't physically fit a controller's maxseg is useless --
+# generate_layouts() drops an oversized pattern before writing it (warned,
+# not silent), and create() applies the same filter to a CFG's registered
+# layouts, so an oversized layout never becomes selectable via
+# set_layout(). set_layout()'s optional ctrl_name (default None: "every
+# controller that has this layout") lets an asymmetric Installation --
+# where the same layout name doesn't necessarily fit/exist on every
+# controller -- stage a different layout per controller in one chain
+# before a single sync(). One sync() then covers multiple controllers,
+# each independently staged/rolled back, so seg_idx must not be rebuilt
+# until every controller's update() has finished (see sync()'s
+# docstring).
 
 async def _two_ctrl_install(fake_wled, tmp_path, maxseg0: int | None = 32, maxseg1: int | None = 32):
     ip0, ip1 = "10.0.4.50", "10.0.4.51"
@@ -1706,7 +1684,7 @@ async def test_set_layout_chained_different_layouts_per_controller_single_sync(
 
 
 async def test_sync_partial_failure_rolls_back_only_failing_controller(fake_wled, tmp_path):
-    # The core regression test for sync()'s gather() race: two controllers
+    # sync() waits for every controller before rebuilding seg_idx: two controllers
     # each independently staged via set_layout(name, ctrl_name), one push
     # fails and one succeeds in the same sync() call -- seg_idx must end up
     # correct for BOTH outcomes, not just whichever controller's update()
@@ -1780,7 +1758,7 @@ async def test_sync_multiple_controller_failures_raises_first_and_warns_about_re
     assert install.seg_idx.get("t1_lower") is None
 
 
-# --- roadmap item 5: segment tagging ----------------------------------------
+# --- segment tagging ---
 #
 # Tags are a wled_conductor-only bookkeeping concept -- never part of a
 # Segment's wire format, never sent to WLED. Declared either via an optional
@@ -2023,7 +2001,7 @@ async def test_basic_layout_boundary_overlay_auto_tags_overlay_segments(
 # --- stem_tags() / rebuild_stem_tags() -- expanded auto-tagging ------------
 
 def test_stem_tags_splits_name_and_derives_parity():
-    # The user's own motivating example: "t0_s2_upper_branch" -> every
+    # "t0_s2_upper_branch" -> every
     # underscore-separated stem as a tag, plus "even" derived from "s2"'s
     # (and "t0"'s) trailing digit being even.
     assert stem_tags("t0_s2_upper_branch") == {
@@ -2047,8 +2025,8 @@ def test_stem_tags_controller_stem_does_not_contribute_parity():
 
 
 def test_stem_tags_controller_digit_does_not_override_string_index_parity():
-    # "t1" (odd-looking) and "s2" (even) used to "disagree" and leave both
-    # parity tags present; only "s2" determines parity now.
+    # Parity comes from the string index ("s2", even), not the controller
+    # digit ("t1", odd-looking): only one parity tag is present.
     tags = stem_tags("t1_s2_trunk")
     assert "even" in tags
     assert "odd" not in tags
@@ -2109,9 +2087,9 @@ async def test_rebuild_stem_tags_applies_to_live_segments_this_session(fake_wled
 
 
 async def test_set_layout_resets_structural_fields_a_previous_look_left_behind(fake_wled, tmp_path):
-    # roadmap item 14 Phase 0: a grouping/spacing/offset/blend mode left on a
-    # reused id by a previous look used to survive a layout switch, because
-    # set_layout() only ever sent start/stop/rev/mi (+bm when set).
+    # A grouping/spacing/offset/blend mode left on a reused id by a
+    # previous look doesn't survive a layout switch: set_layout() sends
+    # every structural field (see Device.stage_layout()).
     install = await _tree_install(fake_wled, tmp_path)
     device = install._ctrl["t0"]
     await device.post_state({"seg": [{"id": 0, "grp": 3, "spc": 2, "of": 9, "bm": 5}]})
@@ -2140,7 +2118,7 @@ async def test_set_layout_chained_seg_overrides_structural_default(fake_wled, tm
     assert device.state._seg_map[0].of == 12
 
 
-# --- roadmap item 14: layout_drift() (structured segment diff, first consumer) ---
+# --- layout_drift() (structured segment diff) ---
 
 DRIFT_CFG = {
     "c0": {
@@ -2296,7 +2274,7 @@ async def test_layout_drift_reports_print_as_every_summary(fake_wled):
     assert set(reports) == {"c0", "c1"}
 
 
-# --- roadmap item 14 section B, batch A: device facts in layout_drift() ---------
+# --- device facts in layout_drift() ---
 
 
 def _drift_cfg(**overrides):

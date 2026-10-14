@@ -1,16 +1,13 @@
-"""Direct coverage for _fetch_sequential (_async.py) -- previously untested.
+"""Direct coverage for _fetch_sequential (_async.py).
 
 Uses its own minimal fake handler rather than FakeWLEDClient/conftest's
 blob-based fixture, since what's under test here is _fetch_sequential's
 own fetch-order/propagation behavior, independent of Device.
 
-2026-08-27: replaces the old _fetch_concurrent tests (that function fired
-all uris at a device simultaneously and grew a whole retry/validator
-apparatus to paper over the resulting contention). _fetch_sequential
-fetches one uri at a time, in order, on a single connection -- there is no
-concurrency here to race, so there is nothing left to retry: an exception
-on any uri propagates immediately, and any uris after it are simply never
-fetched. See wled-journal-2026-08-27-sequential-fetch-simplification.md.
+_fetch_sequential fetches one uri at a time, in order, on a single
+connection -- there is no concurrency to race and nothing to retry: an
+exception on any uri propagates immediately, and any uris after it are
+never fetched.
 """
 
 from __future__ import annotations

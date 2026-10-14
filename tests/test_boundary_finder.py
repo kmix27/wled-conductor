@@ -48,9 +48,8 @@ def test_mark_and_get_round_trip(tmp_path):
 
 
 def test_mark_scopes_the_same_label_independently_per_bus(tmp_path):
-    # The bug this whole redesign exists to fix: recording "trunk_end" on
-    # two different physical strings on the SAME controller used to
-    # clobber -- one flat {label: index} per controller, no bus dimension.
+    # Recording "trunk_end" on two different physical strings on the SAME
+    # controller keeps two independent records, one per bus.
     store = BoundaryIndexStore(tmp_path / "boundaries.json")
     ident = DeviceIdentity(mac="aabbcc112233", name="t0")
 

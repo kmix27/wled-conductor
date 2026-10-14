@@ -40,9 +40,8 @@ def test_segment_update_always_carries_id():
 
 
 def test_state_todict_filters_by_key_not_value():
-    # Regression test for the notebook bug: the filter compared *values*
-    # against the string "seg" instead of filtering the "seg" *key* out of
-    # the generic dict before re-adding the properly-resolved segment list.
+    # todict() filters the "seg" *key* out of the generic dict before
+    # re-adding the properly resolved segment list.
     state = State(on=True, bri=128, seg=[{"id": 0, "bri": 200}])
     d = state.todict()
     assert d["seg"] == [{"id": 0, "bri": 200}]
@@ -77,17 +76,16 @@ def test_state_seg_id_update_rejects_unknown_id():
 
 
 def test_state_recognizes_bs_blending_style_field():
-    # Regression test for the crash reported after upgrading to WLED 0.16.1:
-    # `TypeError: State.__init__() got an unexpected keyword argument 'bs'`.
-    # "bs" (blending style) is now a modeled field, not an unknown one.
+    # "bs" (blending style, WLED 0.16.1+) is a modeled field, not an
+    # unknown one.
     state = State.from_json({"on": True, "bri": 100, "bs": 3, "seg": []})
     assert state.bs == 3
     assert state._unknown == {}
 
 
 def test_state_from_json_tolerates_unmodeled_future_fields():
-    # Forward-compat regression test: a field WLED adds that this package
-    # hasn't been taught about yet should degrade to a warning, not a crash.
+    # Forward compatibility: a field WLED adds that this package doesn't
+    # model yet degrades to a warning, not a crash.
     with pytest.warns(UserWarning, match="totally_new_future_field"):
         state = State.from_json(
             {"on": True, "bri": 100, "totally_new_future_field": 42, "seg": []}
@@ -107,9 +105,8 @@ def test_segment_from_json_tolerates_unmodeled_future_fields():
 
 
 def test_segment_recognizes_bm_and_lc_fields():
-    # bm (blend mode) and lc (light capabilities bitmask) were added to
-    # Segment 2026-08-14 -- regression coverage so they don't regress back
-    # to unknown-field warnings.
+    # bm (blend mode) and lc (light capabilities bitmask) are modeled
+    # Segment fields, not unknown-field warnings.
     seg = Segment.from_json({"id": 0, "bm": 2, "lc": 5})
     assert seg.bm == 2
     assert seg.lc == 5
@@ -117,7 +114,7 @@ def test_segment_recognizes_bm_and_lc_fields():
 
 
 def test_state_recognizes_multirelay_field():
-    # MultiRelay usermod state block, added 2026-08-14.
+    # The MultiRelay usermod's top-level state block is modeled.
     state = State.from_json({"on": True, "MultiRelay": {"relay": 0, "on": True}})
     assert state.MultiRelay == {"relay": 0, "on": True}
     assert state._unknown == {}
@@ -140,7 +137,6 @@ def test_state_from_json_with_unknown_fields_still_parses_nested_segments():
 
 
 def test_presets_from_json_parses_state_presets():
-    # Roadmap item 1 follow-up (2026-08-14 unification-scope section):
     # /presets.json entries are a flat merge of preset-only metadata (n, ql)
     # with the same fields a live State has -- State.from_json() should work
     # directly on each entry without a separate parsing path.
@@ -203,7 +199,7 @@ def test_state_ql_field_modeled_not_unknown():
 
 
 def test_segment_is_padding_identifies_wled_placeholder_slots():
-    # Confirmed by reading WLED's json.cpp: presets saved with segment
+    # Per WLED's json.cpp, presets saved with segment
     # bounds on pad "seg" out to the controller's max segment count with
     # `seg0["stop"] = 0;` and nothing else set. That exact shape -- stop==0,
     # every other field None -- is how a padding slot is told apart from a
@@ -216,10 +212,9 @@ def test_segment_is_padding_identifies_wled_placeholder_slots():
 
 
 def test_presets_from_json_strips_segment_bounds_padding():
-    # Real-world shape the user found: a preset saved with segment bounds on
-    # (the psave default) contains all 8 real segments PLUS padding entries
-    # out to MAX_NUM_SEGMENTS (32 on this fleet's ESP32 boards without
-    # PSRAM). Padding entries all carry id=None, so if they weren't
+    # A preset saved with segment bounds on (the psave default) contains
+    # all 8 real segments PLUS padding entries out to MAX_NUM_SEGMENTS (32
+    # on ESP32 boards without PSRAM). Padding entries all carry id=None, so if they weren't
     # stripped they'd collide in State._seg_map (last one wins, silently).
     real_segs = [{"id": i, "start": i * 130, "stop": (i + 1) * 130} for i in range(8)]
     padding_segs = [{"stop": 0} for _ in range(24)]

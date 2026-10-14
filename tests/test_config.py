@@ -1,5 +1,5 @@
-"""Installation config model + files (roadmap item 14 section A's minimal
-model and section B's persistence, batch B)."""
+"""Installation config model (InstallationConfig/ControllerConfig/
+LayoutEntry) and its file persistence."""
 
 import json
 

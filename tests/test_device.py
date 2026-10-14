@@ -31,8 +31,7 @@ async def test_create_populates_state_and_effects(fake_wled):
 
 
 async def test_reverse_and_unreverse(fake_wled):
-    # Regression test: unreverse() used to set rev=True (a no-op duplicate
-    # of reverse()) instead of rev=False.
+    # reverse() sets rev=True; unreverse() sets rev=False.
     d = await make_device(fake_wled)
     d.reverse(0)
     assert d.state.seg[0].rev is True
@@ -40,9 +39,7 @@ async def test_reverse_and_unreverse(fake_wled):
     assert d.state.seg[0].rev is False
 
 
-async def test_set_effect_pal_speed_no_longer_crash(fake_wled):
-    # Regression test: these methods didn't exist on Device at all, so
-    # Installation.sync_eff/sync_pal/sync_speed raised AttributeError.
+async def test_set_effect_pal_speed_queue_segment_fields(fake_wled):
     d = await make_device(fake_wled)
     d.set_effect(5, seg_id=0)
     d.set_pal(3, seg_id=0)
@@ -105,11 +102,8 @@ async def test_fetch_custom_palette_data_pages_through_palx(fake_wled):
     ip = "10.0.0.60"
     fake_wled._blobs[ip] = make_json_blob(ip)
     # Properly-shaped gradient stops ([pos, r, g, b] per stop) -- Device.
-    # create() now unconditionally builds DevicePalettes (see the 2026-
-    # 08-25 PaletteIndexStore rework), which parses every id's raw stops
-    # via Palette.__init__, so fixture data needs to be realistic here now
-    # (previously this test only ever exercised the raw dict-merging in
-    # fetch_custom_palette_data() directly, never DevicePalettes parsing).
+    # create() always builds DevicePalettes, which parses every id's raw
+    # stops via Palette.__init__, so fixture data needs to be realistic.
     fake_wled._blobs[ip]["_palx_entries"] = {
         200: [[0, 255, 0, 0], [128, 0, 255, 0], [255, 0, 0, 255]],
         199: [[0, 0, 0, 255]],
@@ -132,15 +126,11 @@ async def test_fetch_custom_palette_data_handles_no_custom_palettes(fake_wled):
     assert data == {}
 
 
-async def test_create_now_builds_palettes_automatically(fake_wled):
-    """Behavior change, 2026-08-25 (PaletteIndexStore rework, confirmed
-    with the user): Device.create() now calls index_mutable_palettes()
-    unconditionally, so .palettes/.palette_data are populated right after
-    create() returns -- no separate opt-in palette build call needed
-    (update_palettes()/setup_palette_index() still exist for an explicit
-    re-index). This supersedes the
-    old test_palettes_predefined_none_before_build_palettes, which
-    asserted the opposite (the old, deliberately opt-in design)."""
+async def test_create_builds_palettes_automatically(fake_wled):
+    """Device.create() calls index_mutable_palettes(), so .palettes/
+    .palette_data are populated right after create() returns -- no
+    separate palette build call needed (update_palettes()/
+    setup_palette_index() exist for an explicit re-index)."""
     d = await make_device(fake_wled)
     assert d.palettes is not None
     assert isinstance(d.palettes, DevicePalettes)
@@ -151,8 +141,7 @@ async def test_palettes_predefined_none_before_index_ever_runs(fake_wled):
     """.palettes/.palette_data are still pre-defined None in __init__
     itself (not an AttributeError) for a Device constructed directly
     rather than via create() -- e.g. an object built by hand in a test.
-    create() is what actually populates them now; __init__ alone still
-    doesn't."""
+    create() is what populates them; __init__ alone doesn't."""
     ip = "10.0.0.61"
     fake_wled._blobs[ip] = make_json_blob(ip)
     blob = fake_wled._blobs[ip]
@@ -181,14 +170,9 @@ async def test_update_palettes_wires_up_device_palettes(fake_wled):
 
 
 async def test_update_palettes_is_version_aware_for_pre_v16_firmware(fake_wled):
-    """Integration coverage for the 2026-08-25 fix, end to end through
-    Device.update_palettes() (not just DevicePalettes directly): on pre-16
-    firmware, a custom palette sitting at a high id (255-down, not
-    200-down) must still classify as 'custom' -- confirmed against real
-    ESP8266/ESP32 hardware running pre-16 firmware, see
-    wled-journal-2026-08-25-baseline-compat-fixes-designed.md. Must FAIL
-    against the pre-fix code, which assumed 200-down customs / 201+
-    usermod regardless of the firmware's actual version."""
+    """End to end through Device.update_palettes() (not just DevicePalettes
+    directly): on pre-16 firmware, a custom palette sitting at a high id
+    (255-down, not 200-down) classifies as 'custom'."""
     ip = "10.0.0.92"
     fake_wled._blobs[ip] = make_json_blob(ip)
     fake_wled._blobs[ip]["info"]["ver"] = "14.0.0"
@@ -206,11 +190,9 @@ async def test_update_palettes_is_version_aware_for_pre_v16_firmware(fake_wled):
 
 
 async def test_create_fetches_eff_fxdata_and_presets(fake_wled):
-    # Device.create() fetches /json, /json/fxdata, and /presets.json --
-    # regression coverage for the 2026-08-14 change (previously only
-    # /json was fetched). Since 2026-08-27 these are fetched sequentially,
-    # in order, on one connection via _fetch_sequential (see _async.py) --
-    # not concurrently -- but the resulting Device is built the same way.
+    # Device.create() fetches /json, /json/fxdata, and /presets.json,
+    # sequentially, in order, on one connection via _fetch_sequential
+    # (see _async.py).
     d = await make_device(fake_wled)
     assert d.effects == ["Solid", "Blink", "Breathe"]
     assert d.fxdata == ["", "!,!;;;1", "!,!;!;!;1"]
@@ -231,11 +213,10 @@ async def test_effects_metadata_parsed_from_effects_and_fxdata(fake_wled):
 
 
 async def test_create_survives_newer_firmware_fields(fake_wled):
-    # End-to-end regression test for the reported crash: connecting to a
-    # controller running WLED 0.16.1 (which added a top-level "bs" field to
-    # /json/state) used to raise TypeError on the spot. It's now a modeled
-    # field, and any *still*-unmodeled field degrades to a warning instead
-    # of blocking the connection entirely.
+    # End to end: connecting to newer firmware (WLED 0.16.1 added a
+    # top-level "bs" field to /json/state) works. "bs" is a modeled field,
+    # and any still-unmodeled field degrades to a warning instead of
+    # blocking the connection.
     ip = "10.0.0.99"
     fake_wled._blobs[ip] = make_json_blob(
         ip,
@@ -251,7 +232,7 @@ async def test_create_survives_newer_firmware_fields(fake_wled):
 
 
 async def test_presets_builds_state_objects(fake_wled):
-    # Roadmap item 1 follow-up: Device._raw_presets holds the raw JSON
+    # Device._raw_presets holds the raw JSON
     # (see test_create_fetches_eff_fxdata_and_presets above); Device.presets
     # is the same data run through State.presets_from_json() as typed
     # objects -- the typed form is the primary attribute, matching how
@@ -337,12 +318,12 @@ async def test_restore_brings_back_a_prior_snapshot_without_recording_history(fa
 
 # --- fetch_buses() / bus_for_index() ---
 #
-# Physical bus/output config, fetched from /json/cfg -- confirmed
-# 2026-08-15 by reading WLED firmware source (wled00/json.cpp + cfg.cpp)
-# that /json/cfg serves the same serializeConfig() output written to
-# cfg.json on disk. This is the GPIO -> global-pixel-space mapping used to
-# correctly scope BoundaryIndexStore records per physical string (see
-# Installation.mark_boundary/get_boundaries in installation.py).
+# Physical bus/output config, fetched from /json/cfg, which serves the
+# same serializeConfig() output WLED writes to cfg.json on disk
+# (wled00/json.cpp + cfg.cpp). This is the GPIO -> global-pixel-space
+# mapping used to correctly scope BoundaryIndexStore records per physical
+# string (see Installation.mark_boundary/get_boundaries in
+# installation.py).
 
 
 async def test_buses_not_populated_until_fetched(fake_wled):
@@ -413,16 +394,14 @@ async def test_bus_for_index_raises_when_no_bus_covers_it(fake_wled):
 
 # --- stage_layout(): new segments inherit the running appearance ----------
 #
-# Bug report: after a set_layout() call that increases segment count (a
-# fragmenting layout switch), the brand-new segment ids showed WLED's own
-# built-in default (solid, orange) instead of whatever effect was actually
-# running across the region being split -- confusing on a "naked"
-# set_layout() with no appearance chained after it. A segment id that
-# already existed keeps its diff geometry-only as before (WLED itself
-# carries its running effect forward over the new range, which is why a
-# *shrinking* layout switch always "just worked"); only ids with no live
-# counterpart before this call get seeded, from whichever old segment's
-# range they fall inside.
+# After a set_layout() that increases segment count (a fragmenting layout
+# switch), brand-new segment ids would otherwise show WLED's built-in
+# default (solid, orange) instead of whatever was running across the
+# region being split. A segment id that already existed keeps a
+# geometry-only diff (WLED itself carries its running effect forward over
+# the new range, so a *shrinking* switch needs nothing); only ids with no
+# live counterpart before this call get seeded, from whichever old
+# segment's range they fall inside.
 
 async def test_stage_layout_new_segments_inherit_appearance_from_split_segment(fake_wled):
     ip = "10.0.0.201"
@@ -550,22 +529,19 @@ def test_appearance_source_for_returns_none_when_nothing_overlaps():
     assert Device._appearance_source_for(new, old) is None
 
 
-# --- 2026-08-27: regression coverage for the real ESP8266 KeyError
-# (Device.__init__ crashing on self._base["palettes"]) -- the end-to-end
-# Device.create() test comes first, then _json_response_complete()'s own
-# isolated unit coverage below.
+# --- incomplete /json responses (ESP8266 heap-pressure truncation) ---
+# Device.create() rejects a /json response missing a top-level key rather
+# than crashing on it later. The end-to-end Device.create() test comes
+# first, then _json_response_complete()'s own isolated unit coverage.
 
 async def test_create_raises_invalid_response_error_when_json_is_incomplete(fake_wled):
-    # The exact real-hardware failure this whole fix exists for: WLED can
-    # silently truncate /json under heap pressure -- the request
+    # WLED can silently truncate /json under heap pressure -- the request
     # "succeeds" (no exception at all), but the body is missing a key
-    # Device.__init__ needs. Before this fix that reached __init__ and
-    # crashed three frames away with a confusing KeyError; now
-    # Device.create() itself raises a clear, specific
-    # WLEDInvalidResponseError right after the fetch -- which also means
-    # Installation._create_one()'s existing outer retry (see
-    # test_installation.py) picks it up for free, with no inner retry
-    # logic needed here.
+    # Device.__init__ needs. Device.create() raises a clear, specific
+    # WLEDInvalidResponseError right after the fetch instead of a
+    # KeyError from inside __init__ -- which also means
+    # Installation._create_one()'s outer retry (see test_installation.py)
+    # picks it up, with no inner retry logic needed here.
     from wled import WLEDInvalidResponseError
 
     ip = "10.0.0.1"
@@ -599,17 +575,16 @@ def test_json_response_complete_rejects_non_dict_and_none():
     assert not _json_response_complete(None)
 
 
-# --- stage_layout(): layouts are structure only (roadmap item 14 Phase 0) --
+# --- stage_layout(): layouts are structure only ---
 #
-# Bug: stage_layout() used to send only start/stop/rev/mi/n (+bm when the
-# layout set one). WLED only updates fields present in a command, and its
-# setGeometry() deliberately preserves grp/spc/of across a start/stop
-# change, so a reused segment id kept whatever grouping/spacing/offset/
-# blend mode a previous preset or look had left on it. Every structural
-# field is now always sent -- the layout's own value, else WLED's firmware
-# default (FX.h Segment constructor: grp 1, spc 0, of 0, rev/mi off, bm 0).
-# Appearance fields set on a layout entry used to be dropped silently; they
-# still aren't applied (layouts are structure only), but now warn.
+# WLED only updates fields present in a command, and its setGeometry()
+# deliberately preserves grp/spc/of across a start/stop change, so a
+# reused segment id would keep whatever grouping/spacing/offset/blend mode
+# a previous preset or look left on it. stage_layout() therefore always
+# sends every structural field -- the layout's own value, else WLED's
+# firmware default (FX.h Segment constructor: grp 1, spc 0, of 0, rev/mi
+# off, bm 0). Appearance fields set on a layout entry aren't applied
+# (layouts are structure only); they warn.
 
 import warnings as _warnings
 
@@ -621,7 +596,7 @@ def _layout_warnings(record):
 async def test_stage_layout_resets_leftover_structural_fields_to_firmware_defaults(fake_wled):
     ip = "10.0.0.210"
     # a previous look left grouping/spacing/offset/blend mode on the live
-    # segments -- exactly what a reused id used to keep after a switch.
+    # segments -- what a reused id would otherwise keep after a switch.
     fake_wled._blobs[ip] = make_json_blob(
         ip, n_seg=1, seg_len=130, seg_extra={"grp": 2, "spc": 1, "of": 5, "bm": 3, "rev": True}
     )
@@ -745,7 +720,7 @@ async def test_stage_layout_clean_entries_do_not_warn(fake_wled):
     assert _layout_warnings(record) == []
 
 
-# --- roadmap item 14: fetch_live() / diff_context() / changes_since() ---
+# --- fetch_live() / diff_context() / changes_since() ---
 
 
 async def test_fetch_live_returns_json_without_touching_local_state(fake_wled):

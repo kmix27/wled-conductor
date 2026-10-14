@@ -1,7 +1,7 @@
-"""Coverage for palette_index.py's PaletteIndexStore -- previously zero
-(this store is new, 2026-08-25). Mirrors test_boundary_finder.py's style
-for the store-level tests; end-to-end fast/slow-path coverage through
-Device lives in test_device.py instead (it needs the fake_wled fixture).
+"""Store-level coverage for palette_index.py's PaletteIndexStore.
+
+End-to-end fast/slow-path coverage through Device lives in
+test_palette_index_device.py (it needs the fake_wled fixture).
 """
 
 import pytest

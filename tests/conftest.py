@@ -124,9 +124,8 @@ def make_json_blob(
             "1": {"n": "Warm White", "on": True, "bri": 200},
             "2": {"n": "Party", "on": True, "bri": 255},
         },
-        # /json/cfg -- confirmed (2026-08-15, reading WLED firmware source)
-        # that the real endpoint serves the same serializeConfig() output
-        # written to cfg.json on disk; hw.led.ins[] is the per-bus/output
+        # /json/cfg serves the same serializeConfig() output WLED writes
+        # to cfg.json on disk; hw.led.ins[] is the per-bus/output
         # config Device.fetch_buses() parses. See make_json_blob's
         # docstring for how to seed multiple physical buses.
         "cfg": {"hw": {"led": {"ins": buses, "total": n_seg * seg_len}}},
@@ -147,16 +146,11 @@ def _build_palx_page(blob: dict, page: int) -> dict:
     """
     entries: dict[int, list] = blob.get("_palx_entries", {})
     per_page = blob.get("_palx_per_page", 8)
-    # Ascending id order -- mirrors the real, confirmed device behavior
-    # (state_defined ids 0-5 first, then built-in ids ascending, then
-    # whatever custom/usermod ids are occupied -- see the design doc
-    # claude/wled-journal-2026-08-25-palette-index-store-plan.md's
-    # "Confirmed facts" section, point 1-4: "static_count entries always
-    # come first, full stop"). This didn't matter before
-    # setup_palette_index()/index_mutable_palettes() existed (nothing
-    # cared about page ORDER, only the final merged dict), but their
-    # first_mutable_page detection specifically depends on walking pages
-    # in the same order a real device does.
+    # Ascending id order, as a real device pages them: state_defined ids
+    # 0-5 first, then built-in ids ascending, then whatever custom/usermod
+    # ids are occupied. setup_palette_index()/index_mutable_palettes()'s
+    # first_mutable_page detection depends on walking pages in that
+    # order.
     ids = sorted(entries.keys())
     max_page = max(0, (len(ids) - 1) // per_page) if ids else 0
     page = min(page, max_page)
@@ -229,12 +223,11 @@ class FakeWLEDClient:
             raise fail_with[uri]
 
         if uri == "/json" and method == "GET":
-            # blob["_json_override"] = {...} simulates WLED's real
-            # heap-pressure truncation bug: a "successful" /json response
-            # (no exception) that's missing one or more expected top-level
-            # keys -- see wled-journal-2026-08-27-json-response-shape-
-            # validation.md and Device.create()'s _json_response_complete()
-            # check. Returned verbatim in place of the normal full blob.
+            # blob["_json_override"] = {...} simulates WLED's heap-pressure
+            # truncation: a "successful" /json response (no exception)
+            # that's missing one or more expected top-level keys -- see
+            # Device.create()'s _json_response_complete() check. Returned
+            # verbatim in place of the normal full blob.
             if "_json_override" in blob:
                 return copy.deepcopy(blob["_json_override"])
             return copy.deepcopy(blob)
@@ -384,15 +377,14 @@ def fake_wled(monkeypatch, tmp_path):
     # write_custom_palette()/push_palette() upload via raw aiohttp too -- see
     # _fake_post_upload's docstring for why it needs its own patch point.
     monkeypatch.setattr("wled_conductor.device.Device._post_upload", _fake_post_upload)
-    # Device.create() now unconditionally calls index_mutable_palettes()
-    # (2026-08-25, the PaletteIndexStore rework), which defaults to a
-    # PaletteIndexStore at palette_index.DEFAULT_STORE_PATH
+    # Device.create() always calls index_mutable_palettes(), which
+    # defaults to a PaletteIndexStore at palette_index.DEFAULT_STORE_PATH
     # (~/.wled_conductor/palette_index.json) whenever a test doesn't pass
     # its own `palette_index_store=` kwarg. Redirect that default to a
     # per-test tmp_path instead of the real home directory -- otherwise
     # every test that calls Device.create() (nearly all of them) would
     # read and write the SAME real on-disk file, both polluting the
-    # sandbox/dev machine's actual ~/.wled_conductor and leaking cached
+    # machine's actual ~/.wled_conductor and leaking cached
     # palette state between tests that happen to reuse the same fake IP
     # (and therefore the same deterministic fake MAC -- see _fake_mac()
     # above) across separate pytest runs.
@@ -400,7 +392,7 @@ def fake_wled(monkeypatch, tmp_path):
         "wled_conductor.palette_index.DEFAULT_STORE_PATH",
         tmp_path / ".wled_conductor" / "palette_index.json",
     )
-    # Same for the device-facts store (roadmap item 14 section B): every
+    # Same for the device-facts store: every
     # successful set_layout() push writes ~/.wled_conductor/device_state.json
     # and every Device.create() reads it to seed active_layout, so without
     # this redirect tests would write the real file and seed from it. The
@@ -411,7 +403,7 @@ def fake_wled(monkeypatch, tmp_path):
         "wled_conductor.device_state.DEFAULT_STORE_PATH",
         tmp_path / ".wled_conductor" / "device_state.json",
     )
-    # ...and the installation config files (item 14 section B): load()/
+    # ...and the installation config files: load()/
     # save_cfg()/persist=True default to ~/.wled_conductor/installations/.
     monkeypatch.setattr(
         "wled_conductor.config.DEFAULT_DIR", tmp_path / ".wled_conductor" / "installations"

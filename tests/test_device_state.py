@@ -1,5 +1,4 @@
-"""Device facts store (roadmap item 14 section B, batch A): what
-set_layout() pushed to each controller, recorded on success and seeded
+"""Device facts store: what set_layout() pushed to each controller, recorded on success and seeded
 back at create()."""
 
 import json

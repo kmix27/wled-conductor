@@ -1,8 +1,7 @@
 """End-to-end coverage for the PaletteIndexStore fast/slow palette-index
 paths (setup_palette_index()/update_palettes()/build_distance_data()
-on Device), 2026-08-25 -- previously zero, this is entirely new. Needs the
-fake_wled fixture (device I/O), unlike test_palette_index.py's pure
-store-level tests.
+on Device). Needs the fake_wled fixture (device I/O), unlike
+test_palette_index.py's pure store-level tests.
 
 Builds a more REALISTIC fake blob than most of test_device.py bothers
 with: a full state_defined+builtin static block (make_json_blob()'s
@@ -329,22 +328,20 @@ async def test_synthetic_pre16_to_16plus_upgrade_crossing_id_base_boundary(fake_
 async def test_setup_palette_index_establishes_bb_distance_on_first_create(
     fake_wled, tmp_path, monkeypatch
 ):
-    """2026-08-25 (later still, per explicit request): setup_palette_index()
-    -- the slow path, which the very first create() for a device always
-    goes through -- now folds in build_distance_data(top_n=10) itself, so
-    the bb_distance cache (and this instance's own .neighbors, including
-    for whatever mutable palettes exist at setup time) is established
-    from the FIRST create(), not only starting with a second connect.
+    """Both palette-index paths end with build_distance_data(top_n=10).
 
-    2026-08-26 (per explicit request, a further correction): update_palettes()
-    -- the fast path every SUBSEQUENT create() goes through -- now also
-    ends every call with its own build_distance_data(top_n=10), not just
-    when asked explicitly, so a reconnect's returned object is immediately
-    complete (every palette's .neighbors populated, builtin AND custom)
-    with no second call a caller has to remember to make. What "fast"
-    still means: built-in x built-in (BB) pairs are served from the
-    cache (zero .distance() calls), only pairs touching a mutable palette
-    are genuinely recomputed."""
+    setup_palette_index() -- the slow path every device's very first
+    create() goes through -- folds it in, so the bb_distance cache (and
+    this instance's own .neighbors, including for whatever mutable
+    palettes exist at setup time) is established from the FIRST create().
+
+    update_palettes() -- the fast path every SUBSEQUENT create() goes
+    through -- also ends every call with it, so a reconnect's returned
+    object is immediately complete (every palette's .neighbors populated,
+    builtin AND custom) with no second call to remember. "Fast" means:
+    built-in x built-in (BB) pairs are served from the cache (zero
+    .distance() calls); only pairs touching a mutable palette are
+    recomputed."""
     ip = "10.0.1.18"
     blob, static_count = _make_indexed_blob(
         ip, n_builtin=10, custom_ids={200: [[0, 1, 1, 1]], 199: [[0, 2, 2, 2]]}, per_page=4,
@@ -402,12 +399,12 @@ async def test_setup_palette_index_establishes_bb_distance_on_first_create(
 
 
 async def test_bb_distance_cache_stores_only_top_n_not_full_block(fake_wled, tmp_path):
-    """The bug report this was built to fix: caching every built-in x
-    built-in pairwise distance is pure waste -- only each id's top_n
-    nearest OTHER built-ins is ever consulted (build_distance_data()'s own
-    final trim), so nothing more should ever hit disk. Checked straight
-    off create() now, since setup_palette_index() establishes this
-    automatically at its own default top_n (10)."""
+    """Only each built-in's top_n nearest OTHER built-ins is cached.
+
+    That's all build_distance_data()'s own final trim ever consults, so
+    nothing more should hit disk. Checked straight off create(), since
+    setup_palette_index() establishes the cache automatically at its own
+    default top_n (10)."""
     ip = "10.0.1.20"
     blob, static_count = _make_indexed_blob(ip, n_builtin=20, per_page=6)
     fake_wled._blobs[ip] = blob
@@ -479,15 +476,14 @@ async def test_build_distance_data_recomputes_when_requested_top_n_exceeds_cache
 
 
 async def test_create_auto_populates_all_neighbors_including_custom(fake_wled, tmp_path):
-    """2026-08-26 (per explicit request, correcting the original bug
-    report's fix): every create() -- first connect or a hundredth --
-    comes back with EVERY palette's .neighbors populated, built-in AND
-    custom/usermod, with no separate call needed. Built-in neighbors are
-    a cheap cached-dict lookup (the built-in x built-in block never
-    changes); custom-palette neighbors are recomputed fresh against
-    whatever mutable palettes actually exist on THIS connect, since that
-    set is exactly the thing that can change between connects and so
-    can't be cached the way the built-in block can."""
+    """Every create() -- first connect or a hundredth -- comes back with
+    EVERY palette's .neighbors populated, built-in AND custom/usermod,
+    with no separate call needed.
+
+    Built-in neighbors are a cheap cached-dict lookup (the built-in x
+    built-in block never changes); custom-palette neighbors are recomputed
+    fresh against whatever mutable palettes exist on THIS connect, since
+    that set is exactly what can change between connects."""
     ip = "10.0.1.22"
     blob, static_count = _make_indexed_blob(
         ip, n_builtin=15, custom_ids={200: [[0, 1, 1, 1]]}, per_page=5,
