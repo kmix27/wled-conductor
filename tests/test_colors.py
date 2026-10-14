@@ -255,9 +255,10 @@ class TestColors:
         assert Colors.RED.value.name == "RED"
         assert Colors.RED.value.tuple == (255, 0, 0)
 
-    def test_legacy_primaries_are_pure(self):
+    def test_pure_primaries_are_pure(self):
         assert Colors.BLACK.value.tuple == (0, 0, 0)
         assert Colors.GREEN.value.tuple == (0, 255, 0)
+        assert Colors.BLUE.value.tuple == (0, 0, 255)
         assert Colors.WHITE.value.tuple == (255, 255, 255)
 
     def test_xkcd_member_matches_survey_hex(self):
@@ -285,10 +286,10 @@ class TestColors:
             assert member.value.hex == hexval
 
     def test_member_count(self):
-        # 4 legacy pure primaries + one per xkcd survey name.
+        # 5 pure primaries + one per xkcd survey name.
         from wled_conductor.xkcd_colors import XKCD_COLORS
 
-        assert len(list(Colors)) == 4 + len(XKCD_COLORS)
+        assert len(list(Colors)) == 5 + len(XKCD_COLORS)
 
 
 class TestHueGroup:

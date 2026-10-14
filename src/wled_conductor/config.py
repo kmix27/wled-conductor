@@ -298,21 +298,17 @@ class ControllerConfig:
             The controller config.
 
         Raises:
-            TypeError: If `named_segments` isn't a dict (the removed list
-                form).
-            ConfigError: If `conf` isn't a dict, lacks `ip`, or has a
-                malformed entry.
+            ConfigError: If `conf` isn't a dict, lacks `ip`, has a
+                `named_segments` that isn't a dict, or has a malformed
+                entry.
         """
         if not isinstance(conf, dict):
             raise ConfigError(f"controller {ctrl_name!r}: expected a dict, got {type(conf).__name__}")
         named = conf.get("named_segments")
         if named is not None and not isinstance(named, dict):
-            raise TypeError(
-                f"Installation.create(): {ctrl_name!r} named_segments is a "
-                f"{type(named).__name__}; it must be a "
-                "{layout_name: [entries]} dict (list form was removed). "
-                f"Wrap it, e.g. \"named_segments\": {{\"strings\": [...]}}, "
-                "and apply it with set_layout(\"strings\").sync()."
+            raise ConfigError(
+                f"controller {ctrl_name!r}: named_segments must be a "
+                f"{{layout_name: [entries]}} dict, got {type(named).__name__}"
             )
         if "ip" not in conf:
             raise ConfigError(f"controller {ctrl_name!r}: missing \"ip\"")
@@ -431,7 +427,6 @@ class InstallationConfig:
 
         Raises:
             ConfigError: If `cfg` or a controller is malformed.
-            TypeError: If a `named_segments` is in the removed list form.
         """
         if isinstance(cfg, InstallationConfig):
             return cfg

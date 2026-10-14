@@ -1,7 +1,7 @@
 """The `Colors` enum: named, ready-made `Color` instances.
 
-Four legacy pure primaries (`RED`/`BLACK`/`GREEN`/`WHITE`, all-caps,
-kept for existing callers) plus one member per name in the xkcd color
+Five pure primaries (`RED`/`GREEN`/`BLUE`/`BLACK`/`WHITE`, all-caps,
+exact full-channel values) plus one member per name in the xkcd color
 survey (`xkcd_colors.XKCD_COLORS`), in PascalCase (`"reddish purple"` ->
 `ReddishPurple`). A `/`-joined survey name (xkcd ran two naming
 passes -- a monitor-dialog pick like `"green/yellow"` and a free-typed
@@ -75,7 +75,7 @@ class _ColorsMixin:
         """Build this member's `Color` from its raw enum value.
 
         Args:
-            raw: 3/4 channel values (the legacy members) or a hex string
+            raw: 3/4 channel values (the pure primaries) or a hex string
                 (the xkcd-derived members).
         """
         color = Color(raw) if isinstance(raw, str) else Color(*raw)
@@ -146,13 +146,14 @@ _MEMBERS: dict[str, object] = {
     "RED": [255, 0, 0],
     "BLACK": [0, 0, 0],
     "GREEN": [0, 255, 0],
+    "BLUE": [0, 0, 255],
     "WHITE": [255, 255, 255],
 }
 for _xkcd_name, _hex in XKCD_COLORS.items():
     _MEMBERS[_xkcd_identifier(_xkcd_name)] = _hex
 
 Colors = Enum("Colors", _MEMBERS, type=_ColorsMixin)
-"""Named `Color`s: `RED`/`BLACK`/`GREEN`/`WHITE` plus the xkcd survey."""
+"""Named `Color`s: the five pure primaries plus the xkcd survey."""
 
 
 GROUP_ORDER = [
@@ -178,8 +179,8 @@ def hue_group(color: Color) -> str:
     point it anywhere); everything else buckets by `color.hue_degrees`
     in roughly 30-45 degree color-wheel slices, starting from red. The
     same grouping `xkcd_colors.py`'s source comments were generated
-    from, so it also classifies the 4 legacy primaries sensibly (`RED`
-    -> "Reds", `GREEN` -> "Greens", `BLACK`/`WHITE` -> "Neutrals").
+    from, so it also classifies the pure primaries sensibly (`RED`
+    -> "Reds", `BLUE` -> "Blues", `BLACK`/`WHITE` -> "Neutrals").
 
     Args:
         color: The color to classify.
@@ -213,7 +214,7 @@ def grouped_members() -> dict[str, list]:
     """Return every `Colors` member bucketed by `hue_group()`.
 
     Each group's members are sorted by hue, then lightness -- the same
-    order `xkcd_colors.py` lists its 949 members in; the 4 legacy
+    order `xkcd_colors.py` lists its 949 members in; the pure
     primaries fall in wherever their own hue lands, interleaved with
     their xkcd neighbors rather than kept separate.
 

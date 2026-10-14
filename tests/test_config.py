@@ -108,8 +108,8 @@ def test_newer_schema_refused_missing_schema_is_1(tmp_path):
     assert InstallationConfig.load("old", directory=tmp_path).controllers["t0"].ip == "x"
 
 
-def test_list_form_named_segments_still_raises_type_error():
-    with pytest.raises(TypeError, match="list form was removed"):
+def test_non_dict_named_segments_is_a_config_error():
+    with pytest.raises(ConfigError, match="named_segments must be a"):
         InstallationConfig.from_dict({"t0": {"ip": "x", "named_segments": [("a", Segment(id=0))]}})
 
 

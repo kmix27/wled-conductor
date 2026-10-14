@@ -234,10 +234,6 @@ class Device:
             device_id=info.get("deviceId"),
         )
 
-    def _palette_identity(self) -> DeviceIdentity:
-        """Return `device_identity` (alias kept for existing callers)."""
-        return self.device_identity
-
     @classmethod
     async def create(cls, ip, **kwargs) -> "Device":
         """Connect to a controller and build a fully initialized `Device`.
@@ -552,7 +548,7 @@ class Device:
             The rebuilt palettes (also set on `self.palettes`).
         """
         store = store or PaletteIndexStore()
-        identity = self._palette_identity()
+        identity = self.device_identity
         static_count = self._static_count
 
         page = 0
@@ -615,7 +611,7 @@ class Device:
             ids 0-5 are never re-fetched. Their content is never used.
         """
         store = store or PaletteIndexStore()
-        identity = self._palette_identity()
+        identity = self.device_identity
         static_count = self._static_count
 
         if store.is_stale(identity, static_count):
@@ -667,7 +663,7 @@ class Device:
                 "setup_palette_index()) first."
             )
         store = store or PaletteIndexStore()
-        identity = self._palette_identity()
+        identity = self.device_identity
         entry = store.get(identity)
         raw_cached_bb = entry.get("bb_distance") if entry else None
         cached_top_n = entry.get("bb_top_n") if entry else None

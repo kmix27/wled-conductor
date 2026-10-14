@@ -5,7 +5,7 @@ import pytest
 from wled import WLEDConnectionError
 
 from wled_conductor.boundary_finder import BoundaryIndexStore
-from wled_conductor.config import InstallationConfig, stem_tags
+from wled_conductor.config import ConfigError, InstallationConfig, stem_tags
 from wled_conductor.installation import Installation
 from wled_conductor.models import Segment
 from wled_conductor.segment_diff import Verdict
@@ -52,9 +52,8 @@ async def create_installation(cfg, layout="main", **kwargs):
     return install
 
 
-async def test_create_rejects_list_form_named_segments_before_connecting(fake_wled, monkeypatch):
-    """List-form named_segments was removed (dict form is the only CFG
-    shape): create() raises TypeError naming the controller, and does so
+async def test_create_rejects_non_dict_named_segments_before_connecting(fake_wled, monkeypatch):
+    """A non-dict named_segments raises ConfigError naming the controller
     before any controller is contacted -- not after a partial connect."""
     contacted = []
     real_init = fake_wled.__init__
@@ -66,12 +65,12 @@ async def test_create_rejects_list_form_named_segments_before_connecting(fake_wl
     monkeypatch.setattr(fake_wled, "__init__", spy_init)
     cfg = {
         "ok": {"ip": "10.0.0.30", "named_segments": {"main": []}},
-        "old": {
+        "bad": {
             "ip": "10.0.0.31",
             "named_segments": [("a", Segment(id=0, start=0, stop=10))],
         },
     }
-    with pytest.raises(TypeError, match=r"'old' named_segments is a list"):
+    with pytest.raises(ConfigError, match=r"'bad': named_segments must be a .* got list"):
         await Installation.create(cfg)
     assert contacted == []
 

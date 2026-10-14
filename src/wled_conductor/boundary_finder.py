@@ -125,10 +125,6 @@ class BoundaryIndexStore:
     }
     ```
 
-    Records from before bus scoping (a flat `"boundaries"` map) can't be
-    attributed to a bus; the first time that controller is touched they
-    move to `"legacy_boundaries"` with a warning to re-mark them.
-
     After a hardware swap (new board, same strings), carry records over
     with `rekey()`; this never happens automatically, and `mark()` warns
     when a name starts answering from a different identity.
@@ -166,7 +162,6 @@ class BoundaryIndexStore:
             }
             self._data[key] = entry
         if entry is not None:
-            self._migrate_legacy_shape(key, entry)
             # Keep last-seen ip/name/device_id metadata current -- normal
             # drift (DHCP renewal, a rename), not a hardware swap.
             if identity.ip:
@@ -176,23 +171,6 @@ class BoundaryIndexStore:
             if identity.device_id:
                 entry["device_id"] = identity.device_id
         return entry
-
-    def _migrate_legacy_shape(self, key: str, entry: dict) -> None:
-        """Move a pre-bus-scoping entry's records to `legacy_boundaries`."""
-        if "buses" in entry:
-            return
-        old = entry.pop("boundaries", None)
-        entry["buses"] = {}
-        if old:
-            entry["legacy_boundaries"] = old
-            warnings.warn(
-                f"BoundaryIndexStore: {key} has boundary record(s) from "
-                f"before physical-bus scoping was added ({sorted(old)}) -- "
-                "preserved under 'legacy_boundaries' but not usable via "
-                "mark()/get(), since which physical bus/string they "
-                "belong to isn't known. Re-mark them.",
-                RuntimeWarning,
-            )
 
     def _bus_entry_for(
         self, entry: dict, bus: BusIdentity, *, create: bool = False
@@ -331,11 +309,8 @@ class BoundaryIndexStore:
         if old_key not in self._data:
             raise KeyError(f"No boundary record found under {old_key!r}")
         old_entry = self._data[old_key]
-        self._migrate_legacy_shape(old_key, old_entry)
         new_key = new_identity.key
         merged = self._data.get(new_key, {"buses": {}})
-        if new_key in self._data:
-            self._migrate_legacy_shape(new_key, merged)
         merged["ip"] = new_identity.ip or merged.get("ip")
         merged["name"] = new_identity.name or old_entry.get("name")
         merged["device_id"] = new_identity.device_id or merged.get("device_id")
@@ -352,10 +327,6 @@ class BoundaryIndexStore:
             else:
                 merged_buses[bus_key] = bus_entry
         merged["buses"] = merged_buses
-
-        legacy = {**old_entry.get("legacy_boundaries", {}), **merged.get("legacy_boundaries", {})}
-        if legacy:
-            merged["legacy_boundaries"] = legacy
 
         self._data[new_key] = merged
         if not keep_old:

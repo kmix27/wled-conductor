@@ -282,11 +282,10 @@ class Installation:
             The installation.
 
         Raises:
-            TypeError: If a controller's `named_segments` is a list (the
-                removed list form), before any controller is contacted.
-                Wrap it as `{"<name>": [...]}`.
+            ConfigError: If the config is malformed, before any
+                controller is contacted.
         """
-        # Validated (list-form named_segments raises) before any controller is contacted.
+        # Validated before any controller is contacted.
         cfg = InstallationConfig.from_dict(ctr_conf)
         enabled = {n: c for n, c in cfg.controllers.items() if c.enabled}
 

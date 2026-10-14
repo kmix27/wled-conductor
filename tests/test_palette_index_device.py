@@ -90,7 +90,7 @@ async def test_setup_palette_index_records_first_mutable_page(fake_wled, tmp_pat
 
     d = await Device.create(ip, palette_index_store=store)
 
-    identity = d._palette_identity()
+    identity = d.device_identity
     entry = store.get(identity)
     assert entry["static_count"] == static_count == 16
     # 16 static entries + 2 custom (199, 200) = 18 entries, per_page=4 ->
@@ -113,7 +113,7 @@ async def test_setup_palette_index_no_mutable_palettes_points_past_last_page(fak
 
     d = await Device.create(ip, palette_index_store=store)
 
-    entry = store.get(d._palette_identity())
+    entry = store.get(d.device_identity)
     # 16 static entries / per_page 4 == exactly 4 pages (0-3), so
     # first_mutable_page should point past them, at page 4.
     assert entry["first_mutable_page"] == 4
@@ -368,7 +368,7 @@ async def test_setup_palette_index_establishes_bb_distance_on_first_create(
     # both directions, nothing cached yet at this point.
     assert calls["n"] == n * (n - 1)  # 132
 
-    identity = d1._palette_identity()
+    identity = d1.device_identity
     entry = store.get(identity)
     assert entry["bb_top_n"] == 10
     assert set(entry["bb_distance"]) == {
@@ -415,7 +415,7 @@ async def test_bb_distance_cache_stores_only_top_n_not_full_block(fake_wled, tmp
 
     d = await Device.create(ip, palette_index_store=store)
 
-    identity = d._palette_identity()
+    identity = d.device_identity
     entry = store.get(identity)
     assert entry["bb_top_n"] == 10
     assert entry["bb_distance"]
@@ -445,7 +445,7 @@ async def test_build_distance_data_recomputes_when_requested_top_n_exceeds_cache
     d1 = await Device.create(ip, palette_index_store=store)
     n = len(d1.palettes._pal)  # 20, all builtin
 
-    identity = d1._palette_identity()
+    identity = d1.device_identity
     assert store.get(identity)["bb_top_n"] == 10  # established by create() itself
 
     original = Palette.distance
@@ -533,7 +533,7 @@ async def test_first_create_already_establishes_neighbors(fake_wled, tmp_path):
     d = await Device.create(ip, palette_index_store=store)
 
     assert all(pal.neighbors for pal in d.palettes._pal.values())
-    assert store.get(d._palette_identity()).get("bb_distance") is not None
+    assert store.get(d.device_identity).get("bb_distance") is not None
 
 
 async def test_build_distance_data_raises_if_palettes_not_built(fake_wled, tmp_path):
