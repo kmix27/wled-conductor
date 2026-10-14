@@ -30,7 +30,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-DEFAULT_STORE_PATH = Path.home() / ".wled_control" / "synced_presets.json"
+from wled_control._jsonfile import DATA_DIR
+
+DEFAULT_STORE_PATH = DATA_DIR / "synced_presets.json"
 """Where the synced preset store lives by default."""
 
 

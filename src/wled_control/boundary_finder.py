@@ -21,7 +21,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-DEFAULT_STORE_PATH = Path.home() / ".wled_control" / "boundary_indices.json"
+from wled_control._jsonfile import DATA_DIR
+
+DEFAULT_STORE_PATH = DATA_DIR / "boundary_indices.json"
 """Where the boundary index store lives by default."""
 
 

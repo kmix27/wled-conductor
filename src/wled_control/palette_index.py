@@ -44,8 +44,9 @@ from pathlib import Path
 from typing import Optional
 
 from wled_control.boundary_finder import DeviceIdentity
+from wled_control._jsonfile import DATA_DIR
 
-DEFAULT_STORE_PATH = Path.home() / ".wled_control" / "palette_index.json"
+DEFAULT_STORE_PATH = DATA_DIR / "palette_index.json"
 """Where the palette index store lives by default."""
 
 

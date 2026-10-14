@@ -14,6 +14,9 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+DATA_DIR = Path.home() / ".wled_control"
+"""The directory every config file and local store lives under."""
+
 
 class SchemaVersionError(ValueError):
     """A file was written by a newer wled_control.

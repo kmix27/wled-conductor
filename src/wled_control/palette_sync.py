@@ -38,8 +38,9 @@ from pathlib import Path
 from typing import Optional, Union
 
 from wled_control.colors import Color
+from wled_control._jsonfile import DATA_DIR
 
-DEFAULT_STORE_PATH = Path.home() / ".wled_control" / "synced_palettes.json"
+DEFAULT_STORE_PATH = DATA_DIR / "synced_palettes.json"
 """Where the synced palette store lives by default."""
 
 MAX_GRADIENT_STOPS = 18

@@ -60,11 +60,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-from wled_control._jsonfile import atomic_write_json, check_schema, read_json
+from wled_control._jsonfile import DATA_DIR, atomic_write_json, check_schema, read_json
 from wled_control.boundary_finder import DeviceIdentity
 from wled_control.models import Segment
 
-DEFAULT_STORE_PATH = Path.home() / ".wled_control" / "device_state.json"
+DEFAULT_STORE_PATH = DATA_DIR / "device_state.json"
 """Where the device-facts store lives by default."""
 SCHEMA_VERSION = 1
 """The store file schema this version reads and writes."""

@@ -63,10 +63,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from wled_control._jsonfile import atomic_write_text, check_schema
+from wled_control._jsonfile import DATA_DIR, atomic_write_text, check_schema
 from wled_control.models import Segment
 
-DEFAULT_DIR = Path.home() / ".wled_control" / "installations"
+DEFAULT_DIR = DATA_DIR / "installations"
 """Where installation config files live by default."""
 SCHEMA_VERSION = 1
 """The config file schema this version reads and writes."""
