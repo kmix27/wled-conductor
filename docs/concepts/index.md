@@ -68,7 +68,7 @@ know which controller a name lives on, or its segment id there.
 Methods like `seg()`, `pal()`, `state()` and `set_layout()` don't talk
 to the network. They update the local model and return the
 installation, so they chain. `sync()` then sends each controller the
-fields that changed, all controllers concurrently:
+fields you set, all controllers concurrently:
 
 ```mermaid
 sequenceDiagram

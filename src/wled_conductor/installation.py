@@ -43,7 +43,7 @@ Example:
     await inst.set_layout("strings").sync()
 
     # Chain a command; sync() sends it to both controllers concurrently.
-    # Only fields that differ from the current state are sent.
+    # Only the fields you set are sent, not the whole state.
     await inst.seg(fx=102, bri=255).pal(27).sync()
 
     # Step back through previous states.

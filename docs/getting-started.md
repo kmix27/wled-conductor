@@ -206,8 +206,8 @@ controllers by tag, and the whole chain is pushed in one go:
 - `Colors` holds WLED-ready named colors: the basic primaries plus the
   ~950 names from the xkcd color survey. See
   [Building looks](guides/looks.md).
-- Only fields that actually change are sent. Each controller gets one
-  request with just its own segments.
+- Only the fields you set are sent, not the whole state. Each controller
+  gets one request with just its own segments.
 
 Didn't like it? `await inst.revert()` steps every controller back.
 
