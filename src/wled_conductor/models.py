@@ -57,7 +57,7 @@ def _is_v16_plus(version: Optional[tuple[int, int, int]]) -> bool:
     """Return whether a firmware version uses the 16.0.0+ palette id layout.
 
     An unknown version counts as 16+, so a device whose `info.ver` happens
-    to be missing isn't silently reinterpreted as legacy.
+    to be missing isn't silently given the pre-16 id layout.
 
     Args:
         version: A parsed `(major, minor, patch)` tuple, or `None`.

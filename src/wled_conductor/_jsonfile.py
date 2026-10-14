@@ -1,9 +1,9 @@
 """Shared plumbing for versioned JSON files under `~/.wled_conductor/`.
 
 Atomic writes and the `"schema"` field check, used by `device_state` and
-the installation config files. The older stores (`BoundaryIndexStore`,
-`PaletteIndexStore`, `SyncedPresetStore`) are unversioned and write with
-a plain `write_text()`.
+the installation config files. The other stores (`BoundaryIndexStore`,
+`PaletteIndexStore`, `SyncedPresetStore`, `SyncedPaletteStore`) are
+unversioned and write with a plain `write_text()`.
 """
 
 from __future__ import annotations

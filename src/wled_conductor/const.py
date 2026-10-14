@@ -258,8 +258,7 @@ class APIRoutes:
     `Device._fetch_palx_page()` calls it directly with `aiohttp`
     rather than through the `wled` client, walking pages until
     `page > m`. Used by `fetch_custom_palette_data()`/
-    `setup_palette_index()` to build the palette distance index
-    (roadmap item 8).
+    `setup_palette_index()` to build the palette distance index.
     """
 
     CFG = "/json/cfg"
@@ -339,6 +338,6 @@ class APIRoutes:
     (a leading `/` is added if missing), and if that filename contains
     both `"palette"` and `".json"`, WLED reloads custom palettes live, no
     reboot. Used by `Device._post_upload()`/`write_custom_palette()` to
-    write a specific `/paletteN.json` (roadmap item 8, palette
-    propagation -- see `docs/architecture.md`).
+    write a specific `/paletteN.json`, the mechanism behind
+    `Installation.push_palette()`/`propagate_palette()`.
     """

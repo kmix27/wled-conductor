@@ -26,8 +26,8 @@ which can be reassigned to different hardware). Stored at
 Also holds `build_custom_palette_stops()`/`_ensure_terminal_stop()`, the
 two pure helpers that build/repair WLED's gradient-stop shape before any
 write -- kept alongside the store since both the push path and the
-store exist for the same feature (roadmap item 8, palette propagation;
-see `docs/architecture.md`).
+store exist for the same feature (`Installation.push_palette()`/
+`propagate_palette()`).
 """
 
 from __future__ import annotations

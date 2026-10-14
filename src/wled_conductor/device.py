@@ -68,7 +68,7 @@ def _json_response_complete(resp) -> bool:
         `True` if `resp` is a dict with `state`, `info`, `effects` and
         `palettes` keys.
     """
-    # Truncation confirmed on real ESP8266 hardware (missing exactly "palettes").
+    # ESP8266 can truncate this response, dropping exactly "palettes".
     return isinstance(resp, dict) and {"state", "info", "effects", "palettes"} <= resp.keys()
 
 
