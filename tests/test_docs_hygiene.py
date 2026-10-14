@@ -1,5 +1,7 @@
 """Docs describe what *is*: no development-history markers in the tree.
 
+Covers `src/`, `tests/`, the docs pages and examples, and the README.
+
 The package is pre-release, so docstrings, comments and tests describe
 current behavior only (see CLAUDE.md and docs/docstring-style.md). This
 catches the unambiguous markers; phrasing like "used to" still needs a
@@ -13,10 +15,21 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# docs/docstring-style.md quotes the markers as examples of what to avoid.
+EXEMPT = {Path(__file__).name, "docstring-style.md"}
+
 CHECKED = sorted(
     p
-    for p in [*(ROOT / "src").rglob("*.py"), *(ROOT / "tests").rglob("*.py")]
-    if p.name != Path(__file__).name and ".ipynb_checkpoints" not in p.parts
+    for p in [
+        *(ROOT / "src").rglob("*.py"),
+        *(ROOT / "tests").rglob("*.py"),
+        *(ROOT / "docs").rglob("*.md"),
+        *(ROOT / "docs" / "examples").rglob("*.py"),
+        ROOT / "README.md",
+    ]
+    if p.name not in EXEMPT
+    and ".ipynb_checkpoints" not in p.parts
+    and "project_archive_ref" not in p.parts
 )
 
 MARKERS = {

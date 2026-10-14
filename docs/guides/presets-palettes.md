@@ -1,0 +1,104 @@
+# Presets and palettes
+
+Save looks so they can be recalled from anywhere, and share custom
+palettes so every controller can use them. Why these need care with
+more than one controller is explained in
+[Palettes and presets](../concepts/palettes-presets.md).
+
+## Save a look everywhere
+
+```python
+--8<-- "docs/examples/sharing.py:save"
+```
+
+[`sync_save()`][wled_conductor.installation.Installation.sync_save]
+saves under one id on every controller: the lowest id free everywhere,
+or the lowest free id in a range you give. The name is prefixed with the
+current layout unless `prepend_layout=False`. Anything queued in the
+chain is pushed as part of the save, which is why
+`seg(...).sync_save(...)` works.
+
+Other options:
+
+- `overwrite=True` with an `id` replaces an existing preset. With a
+  range, it fills forward through ids not yet recorded as synced, so
+  rerunning a show script rewrites the same block.
+- `save_brightness=True` stores master brightness in the preset.
+- `ctrl_names=[...]` saves to some controllers only.
+
+## Recall a preset
+
+```python
+--8<-- "docs/examples/sharing.py:recall"
+```
+
+Presets are ordinary WLED presets, so the WLED app, a button, a playlist
+or a schedule can load them too. Because the id is the same everywhere,
+loading it on every controller recalls the whole look.
+
+## Bring a new controller up to date
+
+When a controller joins later, it has none of the synced presets.
+[`sync_coverage()`][wled_conductor.installation.Installation.sync_coverage]
+lists what's missing, and `ctrl_names` writes into the existing id on
+just the new controller:
+
+```python
+--8<-- "docs/examples/sharing.py:backfill"
+```
+
+Recreate the look on the new controller first (here, as a stand-in, just
+turning it on), then save with the existing id, `overwrite=True` and
+`ctrl_names`. The write joins that id's record.
+[`clear_synced_store()`][wled_conductor.installation.Installation.clear_synced_store]
+forgets records for a range, for a clean redo.
+
+## Share a custom palette
+
+Build a gradient from named colors and push it to every controller at
+one shared id:
+
+```python
+--8<-- "docs/examples/sharing.py:push"
+```
+
+[`build_custom_palette_stops()`][wled_conductor.palette_sync.build_custom_palette_stops]
+takes `(position, color)` pairs, positions 0–255, up to 18 stops, and
+always ends the gradient at 255.
+[`push_palette()`][wled_conductor.installation.Installation.push_palette]
+picks the lowest id free on every controller, or takes `sync_id=`.
+A controller without room fails on its own and is listed in
+`result["failed"]`; the rest still get the palette.
+
+### From WLED's palette editor
+
+If you'd rather design palettes in WLED's own editor (`/cpal.htm`) on
+one controller, copy the result to the others at the same id:
+
+```python
+--8<-- "docs/examples/sharing.py:propagate"
+```
+
+[`propagate_palette()`][wled_conductor.installation.Installation.propagate_palette]
+re-reads the source controller's palettes first, since a palette made in
+the browser is new to this session.
+
+### In a notebook
+
+[`palette_builder()`][wled_conductor.installation.Installation.palette_builder]
+is an editor in a notebook cell: a slider and a named-color picker per
+stop, a live preview, and a button that pushes to the installation.
+It needs the `widgets` extra.
+
+```python
+--8<-- "docs/examples/sharing.py:builder"
+```
+
+## Related
+
+- [Palettes and presets](../concepts/palettes-presets.md): ids,
+  firmware differences, and limits
+- [Your data on disk](../concepts/data.md#synced-presets-and-palettes)
+- API: [`sync_save()`][wled_conductor.installation.Installation.sync_save],
+  [`push_palette()`][wled_conductor.installation.Installation.push_palette],
+  [`palette_sync`][wled_conductor.palette_sync]

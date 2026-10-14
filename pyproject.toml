@@ -5,9 +5,10 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "wled-conductor"
 version = "0.1.2"
-description = "Multi-device control layer for addressable-LED installations built on WLED, spanning multiple physical controllers as one logical Installation."
+description = "Turn every WLED controller in an LED installation into one instrument: named parts, tag queries, layouts, synced presets and palettes."
 readme = "README.md"
-requires-python = ">=3.10"
+keywords = ["wled", "led", "addressable-led", "ws2812", "lighting", "installation", "esp32", "esp8266"]
+requires-python = ">=3.11"  # wled>=0.17 needs 3.11
 dependencies = [
     "wled>=0.17.0",
     "numpy>=1.24",

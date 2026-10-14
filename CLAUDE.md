@@ -7,8 +7,10 @@
 UI/API is scoped to a single controller, but every real installation here
 spans more than one (a sycamore tree on two Dig-Octa Brainboard-32-8L
 controllers `t0`/`t1`; a house wired for two more, `h0`/`h1`, currently
-inactive). Full design: `docs/architecture.md`. Status/backlog:
-`docs/roadmap.md`. Docstring conventions: `docs/docstring-style.md`.
+inactive). User docs: `docs/` (an MkDocs site: Getting started,
+Concepts, Guides, API). Internals: `docs/architecture.md`. Open work:
+`docs/roadmap.md`. Docstring and docs-site conventions:
+`docs/docstring-style.md`.
 
 ## Environment — read before running anything
 
@@ -25,13 +27,16 @@ inactive). Full design: `docs/architecture.md`. Status/backlog:
   run, confirm with `which python` / `which pytest` — both should resolve
   inside `~/projects/wled/.venv`. If not: `pip install -e ".[dev]"` in
   that venv.
-- **Run the real suite: `pytest`.** Baseline: 624 passed, 0 failed,
+- **Run the real suite: `pytest`.** Baseline: 706 passed, 0 failed,
   0 skipped (the widget tests skip without `ipywidgets`/`matplotlib`
   installed), in a few seconds -- `conftest.py` forces matplotlib's
   headless Agg backend.
 - **Docs site:** `pip install -e ".[docs]"`, then `mkdocs serve` (preview)
-  or `mkdocs build` (strict — any Griffe warning fails it). Config in
-  `mkdocs.yml`; one `docs/api/<module>.md` page per public module.
+  or `mkdocs build` (strict — any warning, broken link or anchor fails
+  it). Code shown on the site lives in `docs/examples/*.py` and is run by
+  `tests/test_docs_examples.py`, printed output included; a behavior
+  change that breaks an example fails the suite. Site rules:
+  `docs/docstring-style.md`.
 - Hardware is directly reachable from this machine (`192.168.1.x`).
   `wled_fleet_probe.py` (gitignored — read/modify it freely as a
   live-hardware feedback loop, see `.gitignore` for the standing
@@ -40,6 +45,10 @@ inactive). Full design: `docs/architecture.md`. Status/backlog:
 
 ## Working conventions
 
+- **Docs change with the code.** A user-visible change updates the
+  affected Concepts/Guides page and its example in the same commit, and
+  new public API gets a home on its API page (`tests/test_docs_site.py`
+  checks).
 - **`docs/*.md` hold current state only.** Edit the relevant bullet in
   place when something changes. Do **not** append a dated
   "Update, <date>:" paragraph. If a design changes, rewrite the sentence;
@@ -104,3 +113,14 @@ wled_conductor/
 
 See `docs/architecture.md` for what each module actually does and why,
 and `docs/roadmap.md` for open items and next steps.
+
+```
+docs/
+├── index.md, getting-started.md, glossary.md
+├── concepts/    # the why: layouts, selectors, sync, drift, palettes, data, firmware
+├── guides/      # task recipes, built from tested examples
+├── api/         # mkdocstrings pages (installation.md/device.md are sectioned)
+├── examples/    # the code every page shows; run by tests/test_docs_examples.py
+├── architecture.md, docstring-style.md   # contributor pages
+└── roadmap.md   # open work; not part of the site
+```

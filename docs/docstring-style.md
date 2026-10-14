@@ -56,7 +56,27 @@ def set_speed(self, sx: int, seg_id=None) -> "Device":
   ("Return…", "Queue…", "Build…"); classes, properties, fields, constants
   and attributes use a noun phrase ("The controller's IP address.").
 - **Section order:** `Args`, `Returns` (or `Yields`), `Raises`, `Warns`,
-  then admonitions `Note:` / `Warning:` / `Example:`. Omit empty sections.
+  then admonitions `Note:` / `Warning:` / `Example:`, then `See Also:`
+  last. Omit empty sections.
+- **Say when to reach for it.** Where a caller could plausibly pick the
+  wrong one of several similar methods (`seg()` vs `eff()` vs `state()`,
+  `sync()` vs `demo_sync()` vs `sync_save()`, `revert()` vs
+  `Device.snapshot()`/`restore()`, `status_update()` vs `layout_drift()`
+  vs `Device.changes_since()`, `push_palette()` vs `propagate_palette()`),
+  add a paragraph after the summary that names the scenario it's for and
+  the alternative, e.g. "Use it when you have the gradient in code. For
+  a palette made in WLED's own editor, use `propagate_palette()`." Not
+  every method needs one; ambiguity is the test.
+- **`See Also:`** is a bulleted list of cross-references to the
+  alternatives and the concept or guide page that explains the idea,
+  each with a few words on why you'd go there:
+
+  ```text
+  See Also:
+      - [`demo_sync()`][demo_sync]: push, hold, then revert.
+      - [`Device.changes_since()`][Device.changes_since]: one controller.
+      - [Queue, sync and history](../concepts/sync.md#history)
+  ```
 - **No types in the text.** Types come from annotations; Griffe renders
   them. Write `sx: Effect speed, 0-255.`, never `sx (int): …`. If a
   parameter is unannotated, still don't add a type in the docstring —
@@ -79,6 +99,17 @@ def set_speed(self, sx: int, seg_id=None) -> "Device":
   `:class:`/`:meth:` roles, no `::` literal blocks — use fenced blocks
   with a language (```` ```python ````, ```` ```json ````, ```` ```text ````).
   Usage examples go under an `Example:` section as a fenced block.
+- **Cross-references** link to another object's rendered entry:
+  `` [`sync()`][sync] ``. Identifiers resolve by scope
+  (`scoped_crossrefs`): a sibling method's bare name works, and so does
+  any name the module imports (`[Device.changes_since]` from
+  `installation.py`). Use the full path
+  (`wled_conductor.palette_sync.build_custom_palette_stops`) for anything
+  else. Docs pages are linked relative to the API page, which is one
+  level below `docs/`: `[Drift](../concepts/drift.md)`. Use links in
+  `See Also:` and where following the reference matters; plain backticks
+  are fine for passing mentions. A broken reference fails the strict
+  build.
 
 ## `**kwargs` — never leave it unexplained
 
@@ -181,20 +212,21 @@ in a docs pass (tests may match it); change it in a code change.
 - Fenced code / JSON examples may run longer only when wrapping would
   change what the example shows (e.g. a one-entry-per-line config file);
   keep them under ~88.
+- A cross-reference whose identifier can't be shortened may run past 79
+  on its own line; prefer a scoped name when one resolves.
 - Blank line after the summary and between sections; section bodies
   indented 4 spaces under the header, continuation lines of an entry
   indented 4 more.
 
 ## MkDocs configuration
 
-The site is configured in `mkdocs.yml` at the repo root (Material theme,
-one `docs/api/<module>.md` page per public module, each a single
-`::: wled_conductor.<module>` directive). Build it with the `docs` extra:
+The site is configured in `mkdocs.yml` at the repo root (Material theme).
+Build it with the `docs` extra:
 
 ```bash
 pip install -e ".[docs]"
 mkdocs serve   # live preview at http://127.0.0.1:8000
-mkdocs build   # strict: any Griffe warning fails the build
+mkdocs build   # strict: any warning, broken link or anchor fails it
 ```
 
 The docstrings are written for this handler config (excerpt):
@@ -209,7 +241,11 @@ options:
   filters: ["!^_"]
   members_order: source
   show_signature_annotations: true
+  signature_crossrefs: true
   separate_signature: true
+  scoped_crossrefs: true
+  summary: true
+  backlinks: tree
 ```
 
 `warn_unknown_params: false` is required: Griffe otherwise warns (and the
@@ -220,9 +256,31 @@ docstring (see "No types in the text" above). Griffe also reads
 `(optional)` / `(required)` as the entry's type text, so those keys show
 "optional" / "required" in the type column — intended.
 
-A new public module needs its own `docs/api/<module>.md` page and a `nav`
-entry in `mkdocs.yml`; a page missing from `nav` doesn't fail the build.
-`xkcd_colors` is deliberately not rendered (a ~950-entry data dict).
+### Site structure
+
+- **Pages:** Home, Getting started, Concepts, Guides, API reference,
+  Glossary, Contributing. `docs/roadmap.md` stays in the repo but out of
+  the site.
+- **API pages:** one `docs/api/<module>.md` per public module, each a
+  `::: wled_conductor.<module>` directive, listed in `mkdocs.yml`'s nav.
+  `xkcd_colors` is deliberately not rendered (a ~950-entry data dict).
+  `installation.md` and `device.md` are split into task sections, each a
+  `:::` block with an explicit `members:` list; a new public method or
+  attribute must be added to one section. Quote `"on"`/`"off"` in those
+  lists, or YAML reads them as booleans.
+  `tests/test_docs_site.py` enforces both rules.
+- **Examples:** code on Getting started, Concepts and Guides pages comes
+  from `docs/examples/*.py` through snippet sections
+  (`# --8<-- [start:name]` ... `[end:name]`, included with
+  `--8<-- "docs/examples/file.py:name"`). `tests/test_docs_examples.py`
+  runs them against simulated controllers (a two-controller pergola) and
+  checks printed output: comment lines after a `print()` (or a trailing
+  comment, up to ` -- `) and lines starting `# prints:` are the expected
+  output, with `...` matching anything. A new example needs a function
+  in an example file and a call in that test.
+- **History markers:** `tests/test_docs_hygiene.py` fails on journal
+  references, roadmap labels, dates and compatibility notes in `src/`,
+  `tests/`, the docs pages, examples and the README.
 
 ## Verifying a docs-only change
 

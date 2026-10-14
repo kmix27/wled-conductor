@@ -1,36 +1,60 @@
-site_name: wled_conductor
+site_name: wled-conductor
 site_description: >-
-  Multi-device control layer for addressable-LED installations built on
-  WLED, spanning multiple physical controllers as one logical Installation.
+  Turn several WLED controllers into one instrument: name every part of an
+  LED installation, select it by name or tag, and drive it as a whole.
 docs_dir: docs
 strict: true
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
 
-# Local-only reference material; gitignored, never part of the site.
+# Local-only reference material, example code that pages include via
+# snippets (it isn't a page itself), and the maintainers' roadmap.
 exclude_docs: |
   project_archive_ref/
+  examples/
+  roadmap.md
 
 theme:
   name: material
   features:
+    - navigation.tabs
     - navigation.sections
+    - navigation.indexes
     - navigation.top
+    - navigation.footer
+    - navigation.instant
+    - search.suggest
+    - search.highlight
     - content.code.copy
+    - content.code.annotate
+    - content.tabs.link
     - toc.follow
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
+      primary: deep purple
+      accent: amber
       toggle:
         icon: material/brightness-7
         name: Switch to dark mode
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
+      primary: deep purple
+      accent: amber
       toggle:
         icon: material/brightness-4
         name: Switch to light mode
+  icon:
+    logo: material/led-strip-variant
 
 markdown_extensions:
   - admonition
   - attr_list
+  - def_list
+  - md_in_html
   - pymdownx.details
   - pymdownx.highlight:
       anchor_linenums: true
@@ -38,14 +62,25 @@ markdown_extensions:
   - pymdownx.snippets:
       base_path: ["."]
       check_paths: true
-  - pymdownx.superfences
+      dedent_subsections: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
   - tables
   - toc:
       permalink: true
 
 plugins:
   - search
-  - autorefs
+  - autorefs:
+      resolve_closest: true
   - mkdocstrings:
       handlers:
         python:
@@ -59,15 +94,40 @@ plugins:
             filters: ["!^_"]
             members_order: source
             show_signature_annotations: true
+            signature_crossrefs: true
             separate_signature: true
+            scoped_crossrefs: true
             show_root_heading: true
             show_root_full_path: false
+            show_symbol_type_heading: true
+            show_symbol_type_toc: true
+            summary: true
+            backlinks: tree
             show_source: true
             heading_level: 1
 
 nav:
   - Home: index.md
+  - Getting started: getting-started.md
+  - Concepts:
+      - concepts/index.md
+      - Layouts and boundaries: concepts/layouts.md
+      - Selecting segments: concepts/selectors.md
+      - Queue, sync and history: concepts/sync.md
+      - Drift: concepts/drift.md
+      - Palettes and presets: concepts/palettes-presets.md
+      - Your data on disk: concepts/data.md
+      - Firmware and hardware: concepts/firmware.md
+  - Guides:
+      - guides/index.md
+      - Addressing segments: guides/addressing.md
+      - Building looks: guides/looks.md
+      - Working with layouts: guides/layouts.md
+      - Presets and palettes: guides/presets-palettes.md
+      - Day-to-day operation: guides/operations.md
+      - One controller: guides/single-device.md
   - API reference:
+      - api/index.md
       - Core:
           - Installation: api/installation.md
           - Device: api/device.md
@@ -75,7 +135,7 @@ nav:
           - Colors: api/colors.md
           - Named colors: api/named_colors.md
           - Constants: api/const.md
-      - Config & stores:
+      - Config and stores:
           - Config: api/config.md
           - Layout plan: api/layout_plan.md
           - Device state: api/device_state.md
@@ -83,7 +143,7 @@ nav:
           - Palette index: api/palette_index.md
           - Palette sync: api/palette_sync.md
           - Preset sync: api/preset_sync.md
-      - Diffing & queries:
+      - Diffing and queries:
           - Segment diff: api/segment_diff.md
           - Tag query: api/tag_query.md
       - Notebook widgets:
@@ -92,7 +152,7 @@ nav:
       - Utilities:
           - Async helpers: api/async.md
           - Effect metadata: api/parse_effect_metadata.md
-  - Development:
-      - Architecture: architecture.md
-      - Roadmap: roadmap.md
+  - Glossary: glossary.md
+  - Contributing:
+      - Internals: architecture.md
       - Docstring style: docstring-style.md
