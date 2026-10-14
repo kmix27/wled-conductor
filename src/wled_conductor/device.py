@@ -243,6 +243,9 @@ class Device:
         builds palettes (`update_palettes()`), which is cheap on repeat
         connects thanks to the palette index cache.
 
+        Use it for a single-controller script. With several controllers,
+        `Installation.load()` creates every `Device` for you.
+
         Args:
             ip: The controller's IP address or hostname.
             device_state_store (optional): A `DeviceStateStore` for applied
@@ -258,6 +261,10 @@ class Device:
         Raises:
             WLEDInvalidResponseError: If the `/json` response is missing
                 expected keys (see `_json_response_complete()`).
+
+        See Also:
+            - [`Installation.load()`][wled_conductor.installation.Installation.load]
+            - [One controller](../guides/single-device.md)
         """
         async_base, async_fxdata, async_presets = await _fetch_sequential(
             ip, [API.JSON, API.FXDATA, API.PRESETS]
@@ -502,6 +509,9 @@ class Device:
         stale until refreshed; callers (`Installation.push_palette()`)
         follow up with `update_palettes()`.
 
+        Writes to this controller only. To give every controller the same
+        palette at one id, use `Installation.push_palette()`.
+
         Args:
             id: The custom palette id to write (e.g. 198).
             raw_stops: Gradient stops, `[[pos, r, g, b], ...]` (the same
@@ -511,6 +521,9 @@ class Device:
             ValueError: If `id` is past this device's valid custom range
                 (below 72, or above `custom_palette_base`).
             RuntimeError: If the upload fails (see `_post_upload()`).
+
+        See Also:
+            - [`Installation.push_palette()`][wled_conductor.installation.Installation.push_palette]
         """
         n = self.custom_palette_base - id
         if n < 0:
@@ -540,12 +553,18 @@ class Device:
         trusted for a reason `update_palettes()` can't detect: a custom
         palette edited in place, or replaced without changing the count.
 
+        `create()` already indexes palettes; call this only to force a full re-
+        read, for example after replacing custom palettes outside this session.
+
         Args:
             store: The palette index store. Defaults to one at
                 `~/.wled_conductor/palette_index.json`.
 
         Returns:
             The rebuilt palettes (also set on `self.palettes`).
+
+        See Also:
+            - [`update_palettes()`][update_palettes]: the cheaper refresh.
         """
         store = store or PaletteIndexStore()
         identity = self.device_identity
@@ -609,6 +628,9 @@ class Device:
         Note:
             On the fast path `palettes.state_defined` may be empty, since
             ids 0-5 are never re-fetched. Their content is never used.
+
+        See Also:
+            - [`setup_palette_index()`][setup_palette_index]: a full re-read.
         """
         store = store or PaletteIndexStore()
         identity = self.device_identity
@@ -689,6 +711,10 @@ class Device:
         Records the command in `post_history`. Doesn't touch
         `state_history`; use `update()` for normal pushes.
 
+        A low-level escape hatch: it sends exactly `data`, bypassing the
+        queued-changes model. Normal code queues changes with the setters and
+        pushes with `update()`.
+
         Args:
             data: The `/json/state` command body.
         """
@@ -702,8 +728,15 @@ class Device:
         Discards any staged-but-unpushed changes, including a staged
         `set_layout()`. Use `fetch_live()` for a read-only look.
 
+        Use it to adopt what's live after the controller was changed elsewhere.
+        `fetch_live()` reads the same data without replacing anything.
+
         Returns:
             The refreshed state, as `state.todict()`.
+
+        See Also:
+            - [`fetch_live()`][fetch_live]
+            - [`changes_since()`][changes_since]
         """
         handler = WLED(self.ip)
         self._base = await handler.request(uri=API.JSON, method="GET")
@@ -727,6 +760,10 @@ class Device:
         Raises:
             WLEDInvalidResponseError: If the response is truncated (see
                 `_json_response_complete()`).
+
+        See Also:
+            - [`status_update()`][status_update]: replace the model instead.
+            - [`changes_since()`][changes_since]: compare instead.
         """
         handler = WLED(self.ip)
         try:
@@ -790,6 +827,9 @@ class Device:
         running effect uses them, and colors/palette/`cct` only where the
         segment's light capabilities make them visible.
 
+        Use it to see what changed outside this session, including effects,
+        colors and palettes, which `Installation.layout_drift()` doesn't cover.
+
         Args:
             snapshot: A `snapshot()` or `state_history` dict, a `State`,
                 or `None` for the local model.
@@ -801,6 +841,11 @@ class Device:
         Raises:
             RuntimeError: If `snapshot` is `None` while a `set_layout()` is
                 staged but not synced (the local model isn't live state).
+
+        See Also:
+            - [`Installation.layout_drift()`][wled_conductor.installation.Installation.layout_drift]:
+              structure, every controller.
+            - [Drift](../concepts/drift.md#what-changed-on-one-controller)
         """
         if snapshot is None:
             if self._pending_prune_from is not None:
@@ -1046,6 +1091,9 @@ class Device:
         `maxseg`, giving the layout full ownership of the segment array
         without a live fetch, and rolls everything back if the push fails.
 
+        Normally called through `Installation.set_layout()`, which also keeps
+        the installation's names in step.
+
         Args:
             entries: The layout's resolved `(name, Segment)` or
                 `(name, Segment, tags)` entries, in id order.
@@ -1068,6 +1116,11 @@ class Device:
             not before. A second `stage_layout()` before a push snapshots
             the first's staged state, so a failed push only undoes the
             most recent call.
+
+        See Also:
+            - [`Installation.set_layout()`][wled_conductor.installation.Installation.set_layout]
+            - [Layouts and
+              boundaries](../concepts/layouts.md#switching-layouts)
         """
         old_segs = self.state.seg
         old_by_id = {s.id: s for s in old_segs}
@@ -1135,6 +1188,9 @@ class Device:
         A pushed `ps`/`pl` is applied asynchronously by WLED, so `state` is
         re-fetched afterwards; a `psave` refreshes `presets`.
 
+        The single-controller counterpart of `Installation.sync()`, which calls
+        it on every controller at once.
+
         Args:
             record_history: Whether to push the pre-command state onto
                 `state_history`. `False` is for callers managing their own
@@ -1146,6 +1202,10 @@ class Device:
         Raises:
             WLEDError: If the push fails; any staged layout is rolled back
                 first, then the error is re-raised.
+
+        See Also:
+            - [`Installation.sync()`][wled_conductor.installation.Installation.sync]
+            - [`revert()`][revert]: step back.
         """
         command = self.state.tocommand()
         if self._pending_prune_from is not None:
@@ -1217,6 +1277,12 @@ class Device:
 
         Returns:
             The resulting state, as `state.todict()`.
+
+        See Also:
+            - [`Installation.revert()`][wled_conductor.installation.Installation.revert]:
+              every controller.
+            - [`snapshot()`][snapshot], [`restore()`][restore]: an exact
+              moment, off the record.
         """
         previous_state = self.state_history[steps]
         await self.post_state(data=self._diff_command(previous_state))
@@ -1232,6 +1298,10 @@ class Device:
 
         Returns:
             The state, as `state.todict()`.
+
+        See Also:
+            - [`restore()`][restore]
+            - [`revert()`][revert]: undo history instead.
         """
         # ToDO force a fetch?
         return self.state.todict()
@@ -1349,6 +1419,9 @@ class Device:
         for ranges and step/random forms. Keys that aren't `Segment`
         fields are ignored.
 
+        The general form: any segment field. The other setters are shorthands
+        for one field.
+
         Args:
             seg_id: Segment selector (see `Device`). Defaults to all
                 segments.
@@ -1383,6 +1456,11 @@ class Device:
 
         Returns:
             This device, for chaining.
+
+        See Also:
+            - [`Installation.seg()`][wled_conductor.installation.Installation.seg]:
+              across controllers, by name or tag.
+            - [`Segment`][Segment]: every field.
         """
         return self._seg_kwargs(seg_id, **kwargs)
 
@@ -1425,6 +1503,11 @@ class Device:
 
         Returns:
             This device, for chaining.
+
+        See Also:
+            - [`Installation.state()`][wled_conductor.installation.Installation.state]:
+              every controller.
+            - [`State`][State]: every field.
         """
         return self._state_kwargs(**kwargs)
 
@@ -1522,6 +1605,9 @@ class Device:
     def illuminate_index(self, idx: int, color: Color, seg_id: int = 0) -> "Device":
         """Queue setting one pixel to a color (via the segment `i` field).
 
+        WLED's single-pixel override stays lit until overwritten, so black out
+        the previous pixel yourself when moving a marker.
+
         Args:
             idx: The pixel index, local to the segment.
             color: The color to set.
@@ -1529,6 +1615,10 @@ class Device:
 
         Returns:
             This device, for chaining.
+
+        See Also:
+            - [`Installation.boundary_slider()`][wled_conductor.installation.Installation.boundary_slider]:
+              does this for you.
         """
         self.state.seg_id_update(seg_id, {"i": [idx, color.list]})
         return self

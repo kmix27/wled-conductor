@@ -26,14 +26,17 @@ and registers the layout for `set_layout()`; persisting them to disk is
 a separate, explicit `save_cfg()` call, matching `tag()`/`untag()`'s
 `persist=True` split between mutating the model and writing the file.
 
+An end point is exclusive, like `Segment.stop`. A label marks one
+pixel, so to include the pixel a `<part>_end` label marks, end the span
+at the next part's `_start` label (or a literal index one past it).
+
 Example:
     ```python
-    plan = inst.layout_plan("h0")
-    plan.segment("chimney", bus=0, start="chim_start", end="chim_end",
-                 tags={"chimney"})
-    plan.segment("planter_front_bottom", start=50, end=175,
-                 overlay=True, overlay_bm=1)
-    plan.materialize("custom")
+    plan = await inst.layout_plan("p0")
+    plan.segment("p0_s0_post", start=(0, "bus_start"), end=(0, "beam_start"))
+    plan.segment("p0_street_arc", start=(0, "beam_start"),
+                 end=(2, "bus_start"), overlay=True, overlay_bm=1)
+    plan.materialize("street_arc")
     inst.save_cfg()
     ```
 """
@@ -142,7 +145,8 @@ class LayoutPlan:
         Args:
             name: The segment's config name.
             start: The span's start point.
-            end: The span's end point (exclusive, like `Segment.stop`).
+            end: The span's end point (exclusive, like `Segment.stop`):
+                a label's own pixel is not included.
             bus: Bus index `start`/`end` resolve a bare label against.
                 Unused for literal ints or explicit `(bus_index, label)`
                 points.

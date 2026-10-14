@@ -257,6 +257,9 @@ class Installation:
         which is dropped with a `RuntimeWarning` (see
         `_drop_oversized_layouts()`).
 
+        Use it to build an installation from a dict in code, for experiments or
+        tests. For a saved installation, `load()` is the usual entry point.
+
         Args:
             ctr_conf: A config dict, e.g. `{"h0": {"ip": ...,
                 "named_segments": {"strings": [...]}}, ...}`, or an
@@ -284,6 +287,12 @@ class Installation:
         Raises:
             ConfigError: If the config is malformed, before any
                 controller is contacted.
+
+        See Also:
+            - [`load()`][load]: the same, from a config file.
+            - [`save_cfg()`][save_cfg]: turn a dict-built installation into a
+              file.
+            - [Getting started](../getting-started.md#2-connect)
         """
         # Validated before any controller is contacted.
         cfg = InstallationConfig.from_dict(ctr_conf)
@@ -353,6 +362,8 @@ class Installation:
         layout (layout renamed, entries edited), `layout_drift()` reports
         it. See `config` for the file format.
 
+        The usual way to start a session.
+
         Args:
             name: The installation name; reads
                 `~/.wled_conductor/installations/<name>.json`.
@@ -371,6 +382,12 @@ class Installation:
 
         Returns:
             The installation, backed by the config file.
+
+        See Also:
+            - [`create()`][create]: build from a dict instead.
+            - [`InstallationConfig`][InstallationConfig]:
+              the file format.
+            - [Your data on disk](../concepts/data.md#the-installation-config)
         """
         cfg = InstallationConfig.load(name, path=path, directory=directory)
         return await cls.create(cfg, **create_kwargs)
@@ -392,6 +409,11 @@ class Installation:
         a config without connecting to anything, use
         `InstallationConfig.from_dict(CFG).save(name)`.
 
+        Call it after changes that only touch the in-memory config:
+        `generate_layouts()`, `LayoutPlan.materialize()` and
+        `rebuild_stem_tags()`. Tag edits made with `persist=True` are written
+        straight away and don't need it.
+
         Args:
             name: The installation name. Defaults to the file already
                 backing the installation.
@@ -408,6 +430,11 @@ class Installation:
                 was loaded.
             FileExistsError: If the target is a different existing file
                 and `overwrite` is false.
+
+        See Also:
+            - [`InstallationConfig.save()`][InstallationConfig.save]:
+              the same without an installation.
+            - [Your data on disk](../concepts/data.md#safe-writes)
         """
         return self.cfg.save(name, path=path, directory=directory, overwrite=overwrite)
 
@@ -417,6 +444,9 @@ class Installation:
         The `create()` dict in `(name, Segment(...), {tags})` style,
         including persisted tag edits. Evaluating it needs `Segment` in
         scope.
+
+        Use it to paste a config into a script or notebook as a `create()`
+        dict.
 
         Args:
             var: The variable name to assign in the printed code.
@@ -437,12 +467,21 @@ class Installation:
         Fetches buses first if they haven't been already (same as
         `_generate_segment_records()`).
 
+        Use it when the generated layouts don't fit: one segment across two
+        strings, a part split where no boundary was marked, or a subset of
+        parts.
+
         Args:
             ctrl_name: The controller to build a layout for. Must be
                 connected.
 
         Returns:
             A new, empty plan.
+
+        See Also:
+            - [`generate_layouts()`][generate_layouts]: the standard patterns.
+            - [Author a custom
+              layout](../guides/layouts.md#author-a-custom-layout)
         """
         device = self._ctrl[ctrl_name]
         if device.buses is None:
@@ -480,6 +519,9 @@ class Installation:
         separately, however the pixel space is currently sliced into
         segments. Persisted immediately.
 
+        Use it when strings differ. When every string on a controller shares
+        one pattern, `mark_uniform_boundary()` marks them all at once.
+
         Args:
             ctr_name: The controller.
             label: The boundary label, e.g. `"trunk_end"`. Use the
@@ -491,6 +533,17 @@ class Installation:
             seg_id: The segment whose current `start` the local index is
                 relative to. Determines the bus and the global index,
                 which are stored alongside the local index.
+
+        See Also:
+            - [`mark_uniform_boundary()`][mark_uniform_boundary]: one index on
+              every string.
+            - [`mark_bus_bounds()`][mark_bus_bounds]: each string's first and
+              last pixel.
+            - [`ruler_sweep()`][ruler_sweep],
+              [`bisect_boundary()`][bisect_boundary],
+              [`boundary_slider()`][boundary_slider]: find the index first.
+            - [Layouts and
+              boundaries](../concepts/layouts.md#from-boundaries-to-regions)
         """
         device = self._ctrl[ctr_name]
         global_index = device.state.seg[seg_id].start + index
@@ -516,6 +569,10 @@ class Installation:
             ValueError: If `index` is past the end of any bus, or a bus is
                 missing `start`/`len` data. Checked before anything is
                 recorded.
+
+        See Also:
+            - [`mark_boundary()`][mark_boundary]: one string at a time.
+            - [Getting started](../getting-started.md#3-find-the-boundaries)
         """
         device = self._ctrl[ctr_name]
         if device.buses is None:
@@ -549,6 +606,9 @@ class Installation:
         hand-marked boundaries in `get_boundaries_all()`. Fetches
         `device.buses` first if needed.
 
+        Run it once per controller before generating layouts, so every region
+        has a known start and end.
+
         Args:
             ctr_name: The controller.
             start_label: Label for each bus's first pixel.
@@ -556,6 +616,10 @@ class Installation:
 
         Raises:
             ValueError: If a bus is missing `start`/`len` data.
+
+        See Also:
+            - [`generate_layouts()`][generate_layouts]: turns boundaries into
+              layouts.
         """
         device = self._ctrl[ctr_name]
         if device.buses is None:
@@ -586,6 +650,10 @@ class Installation:
 
         Returns:
             `{label: {"local": index, "global": index}}`.
+
+        See Also:
+            - [`get_boundaries_all()`][get_boundaries_all]: every string,
+              without the network.
         """
         device = self._ctrl[ctr_name]
         global_index = device.state.seg[seg_id].start
@@ -913,6 +981,9 @@ class Installation:
         fragmented controller often loses `"boundary_overlay"`); if
         `maxseg` is unknown, nothing is skipped.
 
+        Use it when the standard patterns fit the installation. For segments
+        that span or skip boundaries, author a layout with `layout_plan()`.
+
         Args:
             ctrl_name: Generate for this controller only. Defaults to every
                 connected controller.
@@ -944,6 +1015,11 @@ class Installation:
             inst.save_cfg()
             await inst.set_layout("boundary").sync()
             ```
+
+        See Also:
+            - [`layout_plan()`][layout_plan]: custom spans.
+            - [`set_layout()`][set_layout]: apply a layout.
+            - [Layouts and boundaries](../concepts/layouts.md)
         """
         if ctrl_name is not None and ctrl_name not in self._ctrl:
             raise KeyError(
@@ -1029,6 +1105,9 @@ class Installation:
         tags, so the new tags apply this session. Tags are only ever
         added. In-memory only: call `save_cfg()` to persist.
 
+        Use it after renaming segments by hand in the config, so their name-
+        derived tags match.
+
         Returns:
             The number of config entries that gained a tag.
 
@@ -1037,6 +1116,10 @@ class Installation:
             inst.rebuild_stem_tags()
             inst.save_cfg()
             ```
+
+        See Also:
+            - [`InstallationConfig.rebuild_stem_tags()`][InstallationConfig.rebuild_stem_tags]:
+              offline.
         """
         changed = self.cfg.rebuild_stem_tags()
         for ctrl_name, device in self._ctrl.items():
@@ -1188,6 +1271,14 @@ class Installation:
                 .set_layout("layout_b", "device_2") \\
                 .sync()
             ```
+
+        See Also:
+            - [`layout_drift()`][layout_drift]: check a layout is still in
+              place.
+            - [`generate_layouts()`][generate_layouts],
+              [`layout_plan()`][layout_plan]: where layouts come from.
+            - [Layouts and
+              boundaries](../concepts/layouts.md#switching-layouts)
         """
         if ctrl_name is not None:
             if ctrl_name not in self._ctrl:
@@ -1257,6 +1348,10 @@ class Installation:
         drift). Live segments past the layout's ids are `extra`. `INFO`
         rows are shown but never break `matches`.
 
+        Use it to find out whether anything outside this session (the WLED app,
+        a button, a reboot) changed segment structure. It covers structure
+        only; for effects, colors and palettes use `Device.changes_since()`.
+
         Args:
             ctrl_name: Report on this controller only. Defaults to all.
             layout_name: Compare against this layout instead of the
@@ -1271,6 +1366,13 @@ class Installation:
         Raises:
             KeyError: If `ctrl_name` isn't a controller here.
             ValueError: If `ctrl_name` has no layout named `layout_name`.
+
+        See Also:
+            - [`Device.changes_since()`][Device.changes_since]:
+              every rendered field, one controller.
+            - [`LayoutDriftReport`][LayoutDriftReport]:
+              the report.
+            - [Drift](../concepts/drift.md)
         """
         if ctrl_name is not None and ctrl_name not in self._ctrl:
             raise KeyError(
@@ -1436,6 +1538,13 @@ class Installation:
             # note where the lit pixel crosses the branch fork, then:
             await inst.mark_boundary("t0", "branch_fork", 47, seg_id=0)
             ```
+
+        See Also:
+            - [`bisect_boundary()`][bisect_boundary]: home in on the exact
+              pixel.
+            - [`boundary_slider()`][boundary_slider]: browse pixels in a
+              notebook.
+            - [`mark_boundary()`][mark_boundary]: record what you found.
         """
         device = self._ctrl[ctr_name]
         stop = stop if stop is not None else device.state.seg[seg_id].len
@@ -1496,6 +1605,11 @@ class Installation:
             ```python
             idx = await inst.bisect_boundary("t0", "branch_fork", seg_id=0)
             ```
+
+        See Also:
+            - [`ruler_sweep()`][ruler_sweep]: a coarse pass first.
+            - [`boundary_slider()`][boundary_slider]: browse pixels in a
+              notebook.
         """
         device = self._ctrl[ctr_name]
         stop = stop if stop is not None else device.state.seg[seg_id].len
@@ -1575,6 +1689,10 @@ class Installation:
             ```python
             display(inst.boundary_slider("t0", seg_id=0))
             ```
+
+        See Also:
+            - [`ruler_sweep()`][ruler_sweep],
+              [`bisect_boundary()`][bisect_boundary]: the non-notebook tools.
         """
         from .boundary_slider import BoundarySlider
 
@@ -1598,6 +1716,12 @@ class Installation:
             WLEDError: The first controller failure, in `ctrl` order, after
                 every controller has finished. Further failures are
                 reported in a `RuntimeWarning`.
+
+        See Also:
+            - [`demo_sync()`][demo_sync]: push, hold, then revert.
+            - [`sync_save()`][sync_save]: push and save as a preset.
+            - [`revert()`][revert]: step back.
+            - [Queue, sync and history](../concepts/sync.md)
         """
         # return_exceptions=True: rebuild seg_idx only after every rollback has finished.
         results = await asyncio.gather(
@@ -1665,6 +1789,10 @@ class Installation:
             RuntimeWarning: If the id is recorded under a different name on
                 controllers this call doesn't target, or a controller's
                 stored name doesn't match after saving.
+
+        See Also:
+            - [`sync_coverage()`][sync_coverage]: what's missing where.
+            - [Presets and palettes](../guides/presets-palettes.md)
         """
         targets = ctrl_names if ctrl_names is not None else list(self._ctrl)
         unknown = [n for n in targets if n not in self._ctrl]
@@ -1848,6 +1976,10 @@ class Installation:
         -- there's no existing reference to repoint, so a failure on one
         device never leaves it in a half-migrated state.
 
+        Use it when you have the gradient in code. For a palette made in WLED's
+        own editor, use `propagate_palette()`; to design one in a notebook,
+        `palette_builder()`.
+
         Args:
             stops: Gradient stops, `[[pos, r, g, b], ...]` -- from
                 `palette_sync.build_custom_palette_stops()`, or read off an
@@ -1870,6 +2002,14 @@ class Installation:
                 custom-palette id layouts (pre-16 vs 16+ firmware), or an
                 explicit `sync_id` collides with a built-in/state-defined id
                 on some target.
+
+        See Also:
+            - [`propagate_palette()`][propagate_palette],
+              [`palette_builder()`][palette_builder]
+            - [`build_custom_palette_stops()`][wled_conductor.palette_sync.build_custom_palette_stops]:
+              stops from named colors.
+            - [Palettes and
+              presets](../concepts/palettes-presets.md#custom-palettes)
         """
         targets = targets if targets is not None else list(self._ctrl)
         unknown = [n for n in targets if n not in self._ctrl]
@@ -1985,6 +2125,9 @@ class Installation:
             KeyError: If `source_ctrl` or a target is unknown.
             ValueError: If `source_id` isn't a custom palette on
                 `source_ctrl`.
+
+        See Also:
+            - [`push_palette()`][push_palette]: from stops in code.
         """
         if source_ctrl not in self._ctrl:
             raise KeyError(f"Not a controller in this Installation: {source_ctrl!r}.")
@@ -2034,6 +2177,9 @@ class Installation:
             ```python
             display(inst.palette_builder())
             ```
+
+        See Also:
+            - [`push_palette()`][push_palette]: what the push button calls.
         """
         from .palette_builder import PaletteBuilder
 
@@ -2043,11 +2189,20 @@ class Installation:
     async def revert(self, steps: int = 1):
         """Step every controller back through `state_history`, concurrently.
 
+        Use it to undo your own recent pushes. A revert is itself recorded, so
+        a second `revert()` undoes the first. To return to an exact saved
+        moment instead, use `Device.snapshot()` and `Device.restore()`.
+
         Args:
             steps: How many entries back to go.
 
         Returns:
             Each controller's resulting state dict, in `ctrl` order.
+
+        See Also:
+            - [`demo_sync()`][demo_sync]: push, hold, then revert
+              automatically.
+            - [Queue, sync and history](../concepts/sync.md#history)
         """
         return [c.revert(steps) for c in self.ctrl]
 
@@ -2064,6 +2219,10 @@ class Installation:
             ```python
             await inst.seg(seg_kwd="string", bri=200).demo_sync(15)
             ```
+
+        See Also:
+            - [`sync()`][sync]
+            - [`revert()`][revert]
         """
         try:
             await self.sync()
@@ -2092,8 +2251,16 @@ class Installation:
 
         Discards staged-but-unpushed changes (see `Device.status_update()`).
 
+        Use it when controllers were changed elsewhere and you want to build on
+        what's live. To inspect differences without replacing the model, use
+        `layout_drift()` or `Device.changes_since()`.
+
         Returns:
             Each controller's refreshed state dict, in `ctrl` order.
+
+        See Also:
+            - [`layout_drift()`][layout_drift]
+            - [`Device.changes_since()`][Device.changes_since]
         """
         return [c.status_update() for c in self.ctrl]
 
@@ -2105,6 +2272,10 @@ class Installation:
 
         Returns:
             This installation, for chaining.
+
+        See Also:
+            - [`seg()`][seg] with `bri=`: per-segment brightness, within the
+              master.
         """
         [c.bri(val) for c in self.ctrl]
         return self
@@ -2203,6 +2374,12 @@ class Installation:
                 file-backed or `name` has no entry in the active layout.
             ConfigChangedOnDisk: With `persist`, if the file changed on
                 disk since it was loaded.
+
+        See Also:
+            - [`add_tag_where()`][add_tag_where]: tag everything a selector
+              matches.
+            - [`untag()`][untag]
+            - [Selecting segments](../concepts/selectors.md#tags)
         """
         if name not in self.seg_idx:
             raise KeyError(f"{name!r} is not a named segment (have: {list(self.seg_idx)}).")
@@ -2295,6 +2472,9 @@ class Installation:
             inst.add_tag_where("canopy", where_tags="branch & (upper | mid)",
                                persist=True)
             ```
+
+        See Also:
+            - [`tag()`][tag]: one segment by name.
         """
         if not tags:
             raise ValueError("add_tag_where() needs at least one tag to add")
@@ -2459,6 +2639,10 @@ class Installation:
         Each keyword is a `Segment` field (WLED wire key); keys that aren't
         `Segment` fields are ignored.
 
+        The general form: any segment field, on any selection. `eff()`,
+        `pal()`, `speed()` and `primary()`/`secondary()`/`tertiary()` are
+        shorthands for one field; `state()` sets controller-wide fields.
+
         Args:
             seg_kwd: A name substring, or a list matching any of them.
             seg_id: A per-controller segment selector (see `Device`), used
@@ -2504,6 +2688,13 @@ class Installation:
         Raises:
             ValueError: If `tag_mode` is invalid.
             TagQuerySyntaxError: If `where_tags` doesn't parse.
+
+        See Also:
+            - [`state()`][state]: controller-wide fields.
+            - [`Segment`][Segment]: every field, with
+              ranges.
+            - [Selecting segments](../concepts/selectors.md)
+            - [Building looks](../guides/looks.md)
         """
         targets = self._per_ctrl_targets(seg_kwd, seg_id, seg_tags, tag_mode, where_tags, exclude_kwd)
         for cidx, sid in targets.items():
@@ -2548,6 +2739,10 @@ class Installation:
 
         Returns:
             This installation, for chaining.
+
+        See Also:
+            - [`seg()`][seg]: per-segment fields.
+            - [`State`][State]: every field.
         """
         [c.set_state_kwargs(**kwargs) for c in self.ctrl]
         return self
@@ -2580,6 +2775,9 @@ class Installation:
 
         Returns:
             This installation, for chaining.
+
+        See Also:
+            - [`seg()`][seg]: several fields at once.
         """
         return self.seg(seg_kwd, seg_id, seg_tags, tag_mode, where_tags, exclude_kwd, fx=eff_id)
 
@@ -2610,6 +2808,10 @@ class Installation:
 
         Returns:
             This installation, for chaining.
+
+        See Also:
+            - [`seg()`][seg]: several fields at once.
+            - [`push_palette()`][push_palette]: share a custom palette first.
         """
         return self.seg(seg_kwd, seg_id, seg_tags, tag_mode, where_tags, exclude_kwd, pal=val)
 
@@ -2640,6 +2842,9 @@ class Installation:
 
         Returns:
             This installation, for chaining.
+
+        See Also:
+            - [`seg()`][seg]: several fields at once.
         """
         return self.seg(seg_kwd, seg_id, seg_tags, tag_mode, where_tags, exclude_kwd, sx=val)
 
@@ -2666,6 +2871,9 @@ class Installation:
 
         Sets only that slot, keeping each segment's other colors. Selectors
         work as in `seg()`.
+
+        Use it instead of `seg(col=...)` to change one color and keep the
+        segment's others.
 
         Args:
             color: The new color. Also accepts a
@@ -2773,6 +2981,9 @@ class Installation:
         from its own `stop - start`, so uniform bus lengths aren't
         required.
 
+        Offsets are a structural field: `layout_drift()` reports them against
+        the layout's own, and re-applying the layout resets them.
+
         Args:
             mode: `"default"` (every matched segment to 0), `"random"`
                 (an independent random offset per segment), `"stagger"`
@@ -2797,6 +3008,9 @@ class Installation:
             ValueError: If `mode` isn't recognized, or `tag_mode` is
                 invalid.
             TagQuerySyntaxError: If `where_tags` doesn't parse.
+
+        See Also:
+            - [Building looks](../guides/looks.md#motion-across-segments)
         """
         valid_modes = {
             "default",
