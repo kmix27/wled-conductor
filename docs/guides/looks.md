@@ -84,11 +84,13 @@ or a chase. An effect
 that lights every pixel alike, such as Breathe or Solid with one color,
 looks the same however its pixels are rotated.
 
-!!! note "Offsets and drift"
-    `of` is a structural field, so offsets set here show up in
-    [`layout_drift()`](../concepts/drift.md) as differences from the
-    layout, and re-applying the layout resets them. To make offsets part
-    of a layout, set `of` in its entries.
+!!! note "Offsets and layouts"
+    Offsets set here belong to the look:
+    [`layout_drift()`](../concepts/drift.md) lists them but doesn't count
+    them as drift. Applying a layout resets every offset to 0, or to the
+    entry's own `of` if it sets one, so set offsets after
+    `set_layout()` in the chain. A layout entry with a nonzero `of` owns
+    that offset, and a different live value is drift.
 
 ## Brightness and transitions
 

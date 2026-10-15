@@ -26,11 +26,6 @@ place.
 
 ## Design questions
 
-- **Offsets vs layouts.** `of` is a structural field, so offsets set with
-  `Installation.offsets()` show as drift in `layout_drift()` and are reset
-  by re-applying the layout. Decide whether offsets belong to the look
-  (excluded from layout comparison) or the layout (and `offsets()`
-  should author them into it).
 - **Command logging.** `Device.update()` prints every command it sends.
   A library should log instead (`logging`), with the notebook workflow
   opting in.

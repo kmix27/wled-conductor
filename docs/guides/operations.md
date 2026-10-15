@@ -14,10 +14,10 @@ whether every controller still has the layout you applied:
 ```
 
 Each line is a field that differs, with the layout's value first and
-the live value second. Here, someone set grouping on one beam, and the
-offsets the tutorial set on purpose also count, since offsets are part
-of a layout's structure. [Drift](../concepts/drift.md) explains the
-report and its verdicts.
+the live value second. Here, someone set grouping on one beam: that's
+the drift. The offsets the tutorial set on purpose are listed as
+`[info]`, since they belong to the look, not the layout.
+[Drift](../concepts/drift.md) explains the report and its verdicts.
 
 To put the layout back, re-apply it:
 

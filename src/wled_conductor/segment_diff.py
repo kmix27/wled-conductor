@@ -11,7 +11,8 @@ Contexts (`DiffKind`):
 
 - `LAYOUT`: an authored layout entry (side a) vs a live segment on the
   same device (side b). Structure only: geometry,
-  `rev`/`mi`/`grp`/`spc`/`of`/`bm` (+ 2D) and the name.
+  `rev`/`mi`/`grp`/`spc`/`of`/`bm` (+ 2D) and the name. An offset (`of`)
+  is the look's, shown as `INFO`, unless the entry sets a nonzero one.
 - `LIVE`: the same segment on the same device at two times (a
   `snapshot()` or `state_history` entry vs now). Everything that renders
   is in scope; a geometry change means "no longer the same segment"
@@ -766,6 +767,8 @@ def diff_segments(
     """
     ctx_a = ctx_a or DiffContext(label="a")
     ctx_b = ctx_b or ctx_a
+    # An offset belongs to the look unless the layout entry sets a nonzero one.
+    layout_owns_of = kind is DiffKind.LAYOUT and bool(a.of)
     if kind is DiffKind.LAYOUT:
         entry_name = name if name is not None else a.n
         a = Segment(**{k: v for k, v in layout_command_fields(entry_name, a).items()}, id=a.id)
@@ -843,6 +846,8 @@ def diff_segments(
                 continue
         elif rule.gate is not None:
             verdict, reason = _gate(rule.gate, fname, base_verdict, a, b, ctx_a, ctx_b, same_effect, relevance)
+        elif fname == "of" and kind is DiffKind.LAYOUT and not layout_owns_of:
+            verdict, reason = Verdict.INFO, "an offset set by the look; the layout doesn't set one"
         elif fname == "of" and kind is DiffKind.LOOK and _length(a) != _length(b):
             verdict, reason = Verdict.INFO, "segment lengths differ, so offsets aren't comparable"
         elif fname == "bri" and kind is DiffKind.LOOK:
@@ -1325,8 +1330,8 @@ class LayoutDriftReport:
         """Whether live matches the current config layout exactly.
 
         No device drift and no config edit since applied, so a
-        `set_layout()` would change nothing structural. `INFO` rows never
-        count.
+        `set_layout()` would change nothing structural the layout owns (it
+        still resets offsets set by the look). `INFO` rows never count.
         """
         return (
             self.error is None

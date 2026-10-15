@@ -203,8 +203,10 @@ class Segment:
 
     Firmware stores it normalized to `[0, len-1]`: values past `len-1`
     wrap, negatives count from the end. Persists across geometry changes
-    (clamped). `set_layout()` always sends it. Diff: structural, compared
-    after normalizing; layout drift, look drift, live drift.
+    (clamped). `set_layout()` always sends it (0 unless the entry sets
+    one). Diff: structural, compared after normalizing; look drift, live
+    drift; layout drift only when the entry sets a nonzero offset, else
+    info (the offset is the look's).
     """
     on: Optional[bool] = field(default=None)
     """Turns the individual segment on/off.

@@ -15,14 +15,14 @@ async def drift(inst: Installation):
     # p1: layout 'boundary' (active) -- DRIFT
     #   note: compared against what was applied at ... (this session)
     #   p1_s0_beam:
-    #     of: 0 -> 30 [drift]
+    #     of: 0 -> 30 [info] -- an offset set by the look; the layout doesn't set one
     #   p1_s1_beam:
-    #     of: 0 -> 38 [drift]
+    #     of: 0 -> 38 [info] -- an offset set by the look; the layout doesn't set one
     #   p1_s2_beam:
     #     grp: 1 -> 3 [drift]
-    #     of: 0 -> 45 [drift]
+    #     of: 0 -> 45 [info] -- an offset set by the look; the layout doesn't set one
     #   p1_s3_beam:
-    #     of: 0 -> 52 [drift]
+    #     of: 0 -> 52 [info] -- an offset set by the look; the layout doesn't set one
     # --8<-- [end:drift]
     # --8<-- [start:drift_fields]
     beam = report["p1"].segments["p1_s2_beam"]

@@ -20,14 +20,16 @@ after the [tutorial](../getting-started.md#7-make-a-look)'s look:
 --8<-- "docs/examples/operations.py:drift"
 ```
 
-Two things show up:
+Two kinds of row show up:
 
-- **`grp: 1 -> 3`** on `p1_s2_beam` is the out-of-band edit.
-- **`of: 0 -> 30`**, and so on, are the offsets the tutorial set on
-  purpose with `offsets("global_stagger")`. A layout's structural fields
-  include `of`, and the layout says 0, so a look that sets offsets shows
-  as drift against it. To make offsets part of the layout itself, author
-  them in the layout entry (for example `LayoutPlan.segment(..., of=8)`).
+- **`grp: 1 -> 3 [drift]`** on `p1_s2_beam` is the out-of-band edit, and
+  the only thing that makes the report `DRIFT`.
+- **`of: 0 -> 30 [info]`**, and so on, are the offsets the tutorial set
+  on purpose with `offsets("global_stagger")`. Offsets belong to the
+  look, so they're listed for reference but never count as drift. A
+  layout can own them instead: set a nonzero `of` in the layout entry
+  (for example `LayoutPlan.segment(..., of=8)`), and a different live
+  offset is then drift.
 
 The report is also data. Each entry name maps to a
 [`SegmentDiff`][wled_conductor.segment_diff.SegmentDiff] of per-field

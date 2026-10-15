@@ -71,6 +71,21 @@ def test_layout_diff_normalizes_offset_and_zero_grouping_like_firmware():
     assert diff_segments(Segment(id=0, start=0, stop=50, of=45, grp=0, spc=3), live, LAYOUT, ctx(), name="left").equal
 
 
+@pytest.mark.parametrize("entry_of", [None, 0])
+def test_layout_diff_offset_the_layout_doesnt_set_is_info(entry_of):
+    live = live_seg(n="left", of=30)
+    d = diff_segments(Segment(id=0, start=0, stop=50, of=entry_of), live, LAYOUT, ctx(), name="left")
+    assert d["of"].verdict is Verdict.INFO and (d["of"].a, d["of"].b) == (0, 30)
+    assert d.equal
+
+
+def test_layout_diff_offset_the_layout_sets_is_drift():
+    live = live_seg(n="left", of=30)
+    d = diff_segments(Segment(id=0, start=0, stop=50, of=8), live, LAYOUT, ctx(), name="left")
+    assert d["of"].verdict is Verdict.DRIFT and (d["of"].a, d["of"].b) == (8, 30)
+    assert not d.equal
+
+
 def test_layout_diff_structural_and_geometry_drift():
     live = live_seg(n="left", rev=True, stop=60, len=60)
     d = diff_segments(Segment(id=0, start=0, stop=50), live, LAYOUT, ctx(), name="left")

@@ -3135,8 +3135,10 @@ class Installation:
         from its own `stop - start`, so uniform bus lengths aren't
         required.
 
-        Offsets are a structural field: `layout_drift()` reports them against
-        the layout's own, and re-applying the layout resets them.
+        Offsets set this way belong to the look: `layout_drift()` lists
+        them as info, not drift, unless the layout entry sets its own
+        nonzero `of`. Applying a layout resets them, so chain `offsets()`
+        after `set_layout()`.
 
         Args:
             mode: `"default"` (every matched segment to 0), `"random"`
