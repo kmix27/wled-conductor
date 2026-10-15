@@ -59,6 +59,12 @@ RENAMED = {
     ("Sine", "intensity"): "scale",
     ("Multi Comet", "intensity"): "fade",
 }
+# effect name -> (text in the WLED docs' description, replacement): edits
+# for text that doesn't read right here, e.g. effect ids, which differ
+# between firmware versions.
+DESCRIPTION_EDITS = {
+    "Chase Rainbow": ("Like 28 but", "Like Chase but"),
+}
 # (effect name, slot): the slot's control changed behavior between releases.
 REDEFINED = {
     ("Scanner", "ix"),
@@ -167,6 +173,11 @@ def build(releases: dict[str, dict[str, str]], descriptions: dict[str, str] | No
     """
     if descriptions is None:
         descriptions = json.loads(DESCRIPTIONS.read_text())
+    descriptions = dict(descriptions)
+    for ename, (old, new) in DESCRIPTION_EDITS.items():
+        if old not in descriptions.get(ename, ""):
+            raise SystemExit(f"DESCRIPTION_EDITS entry for {ename!r} no longer matches the docs; remove it")
+        descriptions[ename] = descriptions[ename].replace(old, new)
     versions = list(releases)
     constants: list[str] = []
     for effects in releases.values():

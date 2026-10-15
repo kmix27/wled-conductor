@@ -127,6 +127,13 @@ def test_classes_carry_the_wled_docs_descriptions():
     assert "Displays rainbow colors along the whole strip." in effect_defs.Rainbow.__doc__
     assert effect_defs.Rainbow.__doc__.startswith("Rainbow.\n\n    Displays")
     assert effect_defs.RollingBalls.__doc__.startswith("Rolling Balls.\n\n    Args:")  # not on the page
+    assert "Like Chase but leaves trail of rainbow." in effect_defs.ChaseRainbow.__doc__
+
+
+def test_a_stale_description_edit_stops_the_generator(monkeypatch):
+    monkeypatch.setitem(GEN.DESCRIPTION_EDITS, "Rainbow", ("Not in the text", "x"))
+    with pytest.raises(SystemExit, match="'Rainbow' no longer matches"):
+        GEN.build(RELEASES)
 
 
 def test_effect_docs_rows_are_cleaned():

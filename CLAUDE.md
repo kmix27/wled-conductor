@@ -77,7 +77,8 @@ Concepts, Guides, API). Internals: `docs/architecture.md`. Open work:
   descriptions, both cached under `scripts/`). Never hand-edit it:
   change the generator and rerun it; `--refresh` re-fetches after a new
   WLED release, and an unclassified control relabel stops it until it's
-  added to `RENAMED` or `REDEFINED`.
+  added to `RENAMED` or `REDEFINED`. Wording fixes to WLED's effect
+  descriptions go in `DESCRIPTION_EDITS`, not the cached JSON.
 - **Config is user data, not package code, and never goes in this repo:**
   installation configs live in `~/.wled_conductor/installations/<name>.json`;
   device-facts state lives in `~/.wled_conductor/device_state.json`.

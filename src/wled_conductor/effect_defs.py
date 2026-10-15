@@ -617,7 +617,7 @@ class ChaseFlashRnd(Effect):
 class ChaseRainbow(Effect):
     """Chase Rainbow.
 
-    Like 28 but leaves trail of rainbow.
+    Like Chase but leaves trail of rainbow.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
