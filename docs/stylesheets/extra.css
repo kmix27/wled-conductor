@@ -1,0 +1,8 @@
+/* API pages: a class's members stay folded in the page's table of
+   contents until you're reading that class. toc.follow marks the link
+   for the section in view as active, which unfolds its class. */
+.md-nav--secondary
+  .md-nav__item:has(> .md-nav__link .doc-symbol-class):not(:has(.md-nav__link--active))
+  > .md-nav {
+  display: none;
+}

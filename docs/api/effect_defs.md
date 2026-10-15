@@ -6,5 +6,6 @@ Every effect WLED 0.14.0 to 16.0.1 defines, described with the text from the [WL
     options:
       show_root_heading: false
       show_root_toc_entry: false
+      heading_level: 2
       show_bases: false
       summary: false
