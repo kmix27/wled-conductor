@@ -136,6 +136,8 @@ nav:
           - Device: api/device.md
           - Effects: api/effects.md
           - Effect reference: api/effect_defs.md
+          - Palettes: api/palettes.md
+          - Palette reference: api/palette_defs.md
           - Models: api/models.md
           - Colors: api/colors.md
           - Named colors: api/named_colors.md

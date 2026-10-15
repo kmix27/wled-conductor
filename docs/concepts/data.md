@@ -112,9 +112,11 @@ calling `set_layout()` first.
 ## Synced presets and palettes
 
 `synced_presets.json` and `synced_palettes.json` record each
-`sync_save()` and `push_palette()` write, per id and per controller. A
-preset's record also holds the layout each controller was on when it was
-saved, which loading the preset restores.
+`sync_save()` and `push_palette()` write, per preset id or palette slot
+and per controller. A preset's record also holds the layout each
+controller was on when it was saved, which loading the preset restores.
+A palette's record holds its name, which is how `inst.palettes` names
+custom palettes.
 They power [`sync_coverage()`][wled_conductor.installation.Installation.sync_coverage].
 [`clear_synced_store()`][wled_conductor.installation.Installation.clear_synced_store]
 forgets preset records without touching the controllers.

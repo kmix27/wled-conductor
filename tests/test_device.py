@@ -3,7 +3,8 @@ import pytest
 from wled_conductor.colors import Color
 from wled_conductor.named_colors import Colors
 from wled_conductor.device import Device, _json_response_complete
-from wled_conductor.models import DevicePalettes, Segment
+from wled_conductor.models import Segment
+from wled_conductor.palettes import PaletteCatalog
 from wled_conductor.segment_diff import Verdict
 
 from conftest import make_json_blob
@@ -102,8 +103,8 @@ async def test_fetch_custom_palette_data_pages_through_palx(fake_wled):
     ip = "10.0.0.60"
     fake_wled._blobs[ip] = make_json_blob(ip)
     # Properly-shaped gradient stops ([pos, r, g, b] per stop) -- Device.
-    # create() always builds DevicePalettes, which parses every id's raw
-    # stops via Palette.__init__, so fixture data needs to be realistic.
+    # create() always builds the palette catalog, which parses every id's
+    # stops into a PaletteGradient, so fixture data needs to be realistic.
     fake_wled._blobs[ip]["_palx_entries"] = {
         200: [[0, 255, 0, 0], [128, 0, 255, 0], [255, 0, 0, 255]],
         199: [[0, 0, 0, 255]],
@@ -133,7 +134,7 @@ async def test_create_builds_palettes_automatically(fake_wled):
     setup_palette_index() exist for an explicit re-index)."""
     d = await make_device(fake_wled)
     assert d.palettes is not None
-    assert isinstance(d.palettes, DevicePalettes)
+    assert isinstance(d.palettes, PaletteCatalog)
     assert d.palette_data is not None
 
 
@@ -163,14 +164,14 @@ async def test_update_palettes_wires_up_device_palettes(fake_wled):
     d = await Device.create(ip)
     result = await d.update_palettes()
 
-    assert isinstance(d.palettes, DevicePalettes)
+    assert isinstance(d.palettes, PaletteCatalog)
     assert result is d.palettes
     assert d.palette_data == {200: [[0, 255, 0, 0], [255, 0, 0, 255]]}
-    assert d.palettes._pal[200].name == "custom_0"
+    assert d.palettes.gradients[200].name == "Custom0"
 
 
 async def test_update_palettes_is_version_aware_for_pre_v16_firmware(fake_wled):
-    """End to end through Device.update_palettes() (not just DevicePalettes
+    """End to end through Device.update_palettes() (not just the catalog
     directly): on pre-16 firmware, a custom palette sitting at a high id
     (255-down, not 200-down) classifies as 'custom'."""
     ip = "10.0.0.92"
@@ -183,10 +184,10 @@ async def test_update_palettes_is_version_aware_for_pre_v16_firmware(fake_wled):
     d = await Device.create(ip)
     await d.update_palettes()
 
-    assert d.palettes._pal[255].ptype == "custom"
-    assert d.palettes._pal[255].name == "custom_0"
-    assert d.palettes._pal[254].ptype == "custom"
-    assert d.palettes._pal[254].name == "custom_1"
+    assert d.palettes.gradients[255].ptype == "custom"
+    assert d.palettes.gradients[255].name == "Custom0"
+    assert d.palettes.gradients[254].ptype == "custom"
+    assert d.palettes.gradients[254].name == "Custom1"
 
 
 async def test_create_fetches_eff_fxdata_and_presets(fake_wled):

@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from conftest import make_json_blob
+from wled_conductor.palette_defs import BUILTIN_PALETTES
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "docs" / "examples"
 
@@ -47,11 +48,8 @@ FXDATA = [
     "!,!;!,!;!", "!,!,,,,Smooth;;!", "!,Saturation;;!;01", "!,Size;;!",
     "!,# of dots,,,,,Overlay;!,!,!;!", "!,# of dots,,,,,Overlay;!,!,!;!",
 ] + [""] * 75 + ["!,!,,,,,Overlay;,,Glitter color;!;;pal=11,m12=0"]
-# The first dozen palettes, with their real WLED ids.
-PALETTES = [
-    "Default", "* Random Cycle", "* Color 1", "* Colors 1&2", "* Color Gradient",
-    "* Colors Only", "Party", "Cloud", "Lava", "Ocean", "Forest", "Rainbow",
-]
+# Every 16.0.1 palette, at its real WLED id.
+PALETTES = [p.name for p in BUILTIN_PALETTES]
 
 
 def _demo_blob(ip: str) -> dict:
@@ -203,7 +201,7 @@ async def test_guides(demo):
     await _run(g.home)
     for step in (
         g.by_name, g.by_tag, g.tagging, g.per_controller,
-        g.colors, g.find_colors, g.effects, g.motion, g.brightness, g.try_it,
+        g.colors, g.find_colors, g.effects, g.palettes, g.motion, g.brightness, g.try_it,
         g.switch, g.overlays, g.plan, g.mixed,
     ):
         await _run(step, inst)

@@ -16,7 +16,7 @@ import pytest
 
 from wled_conductor.boundary_finder import DeviceIdentity
 from wled_conductor.device import Device
-from wled_conductor.models import DevicePalettes, Palette
+from wled_conductor.palettes import PaletteCatalog, PaletteGradient
 from wled_conductor.palette_index import PaletteIndexStore
 
 from conftest import make_json_blob
@@ -99,9 +99,9 @@ async def test_setup_palette_index_records_first_mutable_page(fake_wled, tmp_pat
     assert entry["first_mutable_page"] == 4
     assert set(entry["builtin_data"].keys()) == set(range(6, 16))
     assert 200 not in entry["builtin_data"] and 0 not in entry["builtin_data"]
-    assert isinstance(d.palettes, DevicePalettes)
-    assert d.palettes._pal[200].ptype == "custom"
-    assert d.palettes._pal[10].ptype == "builtin"
+    assert isinstance(d.palettes, PaletteCatalog)
+    assert d.palettes.gradients[200].ptype == "custom"
+    assert d.palettes.gradients[10].ptype == "builtin"
 
 
 async def test_setup_palette_index_no_mutable_palettes_points_past_last_page(fake_wled, tmp_path):
@@ -116,7 +116,7 @@ async def test_setup_palette_index_no_mutable_palettes_points_past_last_page(fak
     # 16 static entries / per_page 4 == exactly 4 pages (0-3), so
     # first_mutable_page should point past them, at page 4.
     assert entry["first_mutable_page"] == 4
-    assert d.palettes._pal == {} or all(p.ptype == "builtin" for p in d.palettes._pal.values())
+    assert d.palettes.gradients == {} or all(p.ptype == "builtin" for p in d.palettes.gradients.values())
 
 
 # ---------------------------------------------------------------------------
@@ -143,8 +143,8 @@ async def test_fast_path_fetches_far_fewer_pages_than_slow_path(fake_wled, tmp_p
 
     assert fast_path_pages < slow_path_pages
     assert fast_path_pages == 1  # first_mutable_page's single page covers both customs
-    assert d2.palettes._pal[200].ptype == "custom"
-    assert d2.palettes._pal[199].ptype == "custom"
+    assert d2.palettes.gradients[200].ptype == "custom"
+    assert d2.palettes.gradients[199].ptype == "custom"
 
 
 async def test_fast_path_output_matches_slow_path_output(fake_wled, tmp_path):
@@ -182,11 +182,11 @@ async def test_fast_path_output_matches_slow_path_output(fake_wled, tmp_path):
         k: v for k, v in d_slow.palette_data.items() if k >= 6
     }
     assert set(d_slow.palette_data) - set(d_fast.palette_data) <= set(range(6))
-    assert set(d_fast.palettes._pal) == set(d_slow.palettes._pal)
-    for pid in d_slow.palettes._pal:
-        assert d_fast.palettes._pal[pid].ptype == d_slow.palettes._pal[pid].ptype
-        assert d_fast.palettes._pal[pid].name == d_slow.palettes._pal[pid].name
-        assert d_fast.palettes._pal[pid]._raw == d_slow.palettes._pal[pid]._raw
+    assert set(d_fast.palettes.gradients) == set(d_slow.palettes.gradients)
+    for pid in d_slow.palettes.gradients:
+        assert d_fast.palettes.gradients[pid].ptype == d_slow.palettes.gradients[pid].ptype
+        assert d_fast.palettes.gradients[pid].name == d_slow.palettes.gradients[pid].name
+        assert d_fast.palettes.gradients[pid].stops == d_slow.palettes.gradients[pid].stops
 
 
 async def test_fast_path_discards_stale_first_page_entries_below_static_count(fake_wled, tmp_path):
@@ -210,8 +210,8 @@ async def test_fast_path_discards_stale_first_page_entries_below_static_count(fa
 
     d2 = await Device.create(ip, palette_index_store=store)  # fast path
     assert set(d2.palette_data) & {199, 200} == {199, 200}
-    assert 15 in d2.palettes._pal  # from cached builtin_data, not corrupted
-    assert d2.palettes._pal[15].ptype == "builtin"
+    assert 15 in d2.palettes.gradients  # from cached builtin_data, not corrupted
+    assert d2.palettes.gradients[15].ptype == "builtin"
 
 
 # ---------------------------------------------------------------------------
@@ -241,8 +241,8 @@ async def test_static_count_change_forces_full_reindex(fake_wled, tmp_path):
     d2 = await Device.create(ip, palette_index_store=store)
 
     assert store.get(identity)["static_count"] == 17
-    assert 16 in d2.palettes._pal and d2.palettes._pal[16].ptype == "builtin"
-    assert d2.palettes._pal[200].ptype == "custom"
+    assert 16 in d2.palettes.gradients and d2.palettes.gradients[16].ptype == "builtin"
+    assert d2.palettes.gradients[200].ptype == "custom"
 
 
 # ---------------------------------------------------------------------------
@@ -266,15 +266,15 @@ async def test_pre_v16_custom_ids_indexed_and_classified_correctly(fake_wled, tm
 
     d = await Device.create(ip, palette_index_store=store)
 
-    assert d.palettes._pal[255].ptype == "custom"
-    assert d.palettes._pal[255].name == "custom_0"
-    assert d.palettes._pal[254].ptype == "custom"
-    assert d.palettes._pal[254].name == "custom_1"
+    assert d.palettes.gradients[255].ptype == "custom"
+    assert d.palettes.gradients[255].name == "Custom0"
+    assert d.palettes.gradients[254].ptype == "custom"
+    assert d.palettes.gradients[254].name == "Custom1"
 
     # Fast path (reconnect) must classify identically.
     d2 = await Device.create(ip, palette_index_store=store)
-    assert d2.palettes._pal[255].ptype == "custom"
-    assert d2.palettes._pal[254].ptype == "custom"
+    assert d2.palettes.gradients[255].ptype == "custom"
+    assert d2.palettes.gradients[254].ptype == "custom"
 
 
 async def test_synthetic_pre16_to_16plus_upgrade_crossing_id_base_boundary(fake_wled, tmp_path):
@@ -314,10 +314,10 @@ async def test_synthetic_pre16_to_16plus_upgrade_crossing_id_base_boundary(fake_
     d2 = await Device.create(ip, palette_index_store=store)
 
     assert store.get(identity)["static_count"] == 17
-    assert d2.palettes._pal[200].ptype == "custom"
-    assert d2.palettes._pal[200].name == "custom_0"
-    assert d2.palettes._pal[199].ptype == "custom"
-    assert 255 not in d2.palettes._pal
+    assert d2.palettes.gradients[200].ptype == "custom"
+    assert d2.palettes.gradients[200].name == "Custom0"
+    assert d2.palettes.gradients[199].ptype == "custom"
+    assert 255 not in d2.palettes.gradients
 
 
 # ---------------------------------------------------------------------------
@@ -349,17 +349,17 @@ async def test_setup_palette_index_establishes_bb_distance_on_first_create(
     fake_wled._blobs[ip] = blob
     store = PaletteIndexStore(tmp_path / "palette_index.json")
 
-    original = Palette.distance
+    original = PaletteGradient.distance
     calls = {"n": 0}
 
     def counting_distance(self, other):
         calls["n"] += 1
         return original(self, other)
 
-    monkeypatch.setattr(Palette, "distance", counting_distance)
+    monkeypatch.setattr(PaletteGradient, "distance", counting_distance)
 
     d1 = await Device.create(ip, palette_index_store=store)
-    n = len(d1.palettes._pal)  # 10 builtin + 2 custom == 12
+    n = len(d1.palettes.gradients)  # 10 builtin + 2 custom == 12
     assert n == 12
     # create() itself paid the full distance computation -- every pair,
     # both directions, nothing cached yet at this point.
@@ -369,16 +369,16 @@ async def test_setup_palette_index_establishes_bb_distance_on_first_create(
     entry = store.get(identity)
     assert entry["bb_top_n"] == 10
     assert set(entry["bb_distance"]) == {
-        pid for pid, pal in d1.palettes._pal.items() if pal.ptype == "builtin"
+        pid for pid, pal in d1.palettes.gradients.items() if pal.ptype == "builtin"
     }
     # Neighbors are already populated on d1's own palettes -- both
     # builtin (from the BB block) and custom (this instance's own MM/BM
-    # result), since this DevicePalettes instance is the one
+    # result), since this catalog is the one
     # build_distance_data() actually ran against.
-    assert d1.palettes._pal[6].neighbors
-    assert d1.palettes._pal[200].neighbors
+    assert d1.palettes.gradients[6].neighbors
+    assert d1.palettes.gradients[200].neighbors
 
-    # A reconnect (fresh Device + fresh DevicePalettes, same store) goes
+    # A reconnect (fresh Device + fresh catalog, same store) goes
     # through the fast path (update_palettes()) -- which now ALWAYS ends
     # with its own build_distance_data(top_n=10) call, so d2 comes back
     # with every palette's .neighbors already populated, no separate call
@@ -393,9 +393,9 @@ async def test_setup_palette_index_establishes_bb_distance_on_first_create(
     expected = n * (n - 1) - bb * (bb - 1)  # 132 - 90 == 42
     assert reconnect_call_count == expected
 
-    assert d2.palettes._pal[6].neighbors    # builtin, from the cached BB block
-    assert d2.palettes._pal[200].neighbors  # custom, freshly recomputed
-    assert d2.palettes._pal[199].neighbors  # custom, freshly recomputed
+    assert d2.palettes.gradients[6].neighbors    # builtin, from the cached BB block
+    assert d2.palettes.gradients[200].neighbors  # custom, freshly recomputed
+    assert d2.palettes.gradients[199].neighbors  # custom, freshly recomputed
 
 
 async def test_bb_distance_cache_stores_only_top_n_not_full_block(fake_wled, tmp_path):
@@ -440,19 +440,19 @@ async def test_build_distance_data_recomputes_when_requested_top_n_exceeds_cache
     store = PaletteIndexStore(tmp_path / "palette_index.json")
 
     d1 = await Device.create(ip, palette_index_store=store)
-    n = len(d1.palettes._pal)  # 20, all builtin
+    n = len(d1.palettes.gradients)  # 20, all builtin
 
     identity = d1.device_identity
     assert store.get(identity)["bb_top_n"] == 10  # established by create() itself
 
-    original = Palette.distance
+    original = PaletteGradient.distance
     calls = {"n": 0}
 
     def counting_distance(self, other):
         calls["n"] += 1
         return original(self, other)
 
-    monkeypatch.setattr(Palette, "distance", counting_distance)
+    monkeypatch.setattr(PaletteGradient, "distance", counting_distance)
 
     # Reconnect, ask for a LARGER top_n than what's cached (10) -- the
     # cache must be treated as insufficient, forcing a full recompute
@@ -497,9 +497,9 @@ async def test_create_auto_populates_all_neighbors_including_custom(fake_wled, t
     d2 = await Device.create(ip, palette_index_store=store)
 
     some_builtin_id = next(
-        pid for pid, pal in d2.palettes._pal.items() if pal.ptype == "builtin"
+        pid for pid, pal in d2.palettes.gradients.items() if pal.ptype == "builtin"
     )
-    builtin_pal = d2.palettes._pal[some_builtin_id]
+    builtin_pal = d2.palettes.gradients[some_builtin_id]
     assert builtin_pal.neighbors  # populated, no explicit call needed
     assert len(builtin_pal.neighbors) <= 10  # setup_palette_index()'s own default top_n
 
@@ -507,7 +507,7 @@ async def test_create_auto_populates_all_neighbors_including_custom(fake_wled, t
     # always ends with its own build_distance_data() call, recomputing
     # fresh for whatever mutable palettes exist on this connect, rather
     # than leaving them empty for a caller to notice and separately fix.
-    custom_pal = d2.palettes._pal[200]
+    custom_pal = d2.palettes.gradients[200]
     assert custom_pal.neighbors
 
 
@@ -528,7 +528,7 @@ async def test_first_create_already_establishes_neighbors(fake_wled, tmp_path):
 
     d = await Device.create(ip, palette_index_store=store)
 
-    assert all(pal.neighbors for pal in d.palettes._pal.values())
+    assert all(pal.neighbors for pal in d.palettes.gradients.values())
     assert store.get(d.device_identity).get("bb_distance") is not None
 
 

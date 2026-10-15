@@ -313,8 +313,10 @@ class DiffContext:
     palette_identity: Optional[Callable[[int], Any]] = None
     """Maps a custom/usermod palette id to a cross-device identity.
 
-    E.g. a content hash. Unset by default, so cross-device custom palettes
-    compare as `UNRESOLVED`.
+    `Device.diff_context()` sets it to the device catalog's: a synced
+    custom palette's identifier, `None` for any other id. Two custom
+    palettes compare equal when their identities are, whatever their ids;
+    a side without one compares as `UNRESOLVED`.
     """
 
     @classmethod
@@ -326,6 +328,7 @@ class DiffContext:
         label: str = "?",
         identity: Optional[str] = None,
         mutable_palettes: Optional[Mapping[int, str]] = None,
+        palette_identity: Optional[Callable[[int], Any]] = None,
     ) -> "DiffContext":
         """Build a context from one `GET /json` response.
 
@@ -337,6 +340,8 @@ class DiffContext:
             mutable_palettes: `{id: "custom" | "usermod"}`. When omitted,
                 ids below the built-in count are built-in and the rest
                 custom, which is the same split.
+            palette_identity: Maps a custom palette id to its
+                cross-device identity (see the field). Defaults to none.
 
         Returns:
             The context.
@@ -371,6 +376,7 @@ class DiffContext:
             mutable_palettes=dict(mutable_palettes or {}),
             seg_lc=seg_lc,
             device_lc=leds.get("lc"),
+            palette_identity=palette_identity,
         )
 
     def lc_for(self, seg: Segment) -> Optional[int]:

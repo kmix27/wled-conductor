@@ -75,16 +75,38 @@ nothing is queued.
   `inst.p0.fx.from_segment(seg)` reads a segment's running effect back
   as a value.
 
+Palettes work the same way. `inst.palettes` offers every palette your
+controllers report, and a palette value goes to `pal()`, or to `seg()`
+as `pal`:
+
+```python
+--8<-- "docs/examples/guides.py:palettes"
+```
+
+- **Palette names** follow the effects' rule, with `&` read as `And`:
+  `"Red & Blue"` is `RedAndBlue`, and `inst.palettes["Red & Blue"]`
+  looks one up by its WLED name. The
+  [palette reference](../api/palette_defs.md) lists every built-in.
+- **Custom palettes** you share with
+  [`push_palette()`][wled_conductor.installation.Installation.push_palette]
+  go by the name you push them under (`inst.palettes.DuskSky`); others
+  are `Custom0`, `Custom1`, ... by slot. Their ids differ between
+  firmware versions, and each controller resolves the value to its own;
+  see [Presets and palettes](presets-palettes.md#share-a-custom-palette).
+- **One controller:** `inst.p0.palettes` has that controller's ids
+  (`inst.p0.palettes[16]`, `id_of(...)`) and gradient stops
+  (`gradient(...)`), and suggests palettes that blend into each other
+  across adjacent segments (`nearest(...)`).
+
 | Shorthand | Same as | Sets |
 |---|---|---|
 | `eff(effect, ...)` | `seg(fx=effect, ...)` | the effect and its parameters |
 | `speed(n, ...)` | `seg(sx=n, ...)` | effect speed alone, 0–255 |
-| `pal(id, ...)` | `seg(pal=id, ...)` | the palette |
+| `pal(palette, ...)` | `seg(pal=palette, ...)` | the palette |
 
-`seg(fx=...)` also takes a plain effect id, and the slot keys (`sx`,
-`ix`, `c1`–`c3`, `o1`–`o3`) work as `seg()` keywords on their own. Palette names are in
-`inst.p0.palette_names`. For custom palettes shared across controllers,
-see [Presets and palettes](presets-palettes.md#share-a-custom-palette).
+`seg(fx=...)` and `seg(pal=...)` also take a plain id, and the slot
+keys (`sx`, `ix`, `c1`–`c3`, `o1`–`o3`) work as `seg()` keywords on
+their own.
 
 ## Motion across segments
 

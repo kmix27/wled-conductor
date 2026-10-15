@@ -16,9 +16,9 @@ async def home():
 
     await (
         inst.set_layout("boundary")  # split every string into its post and beam
-        # Every beam on both controllers: the Rainbow palette (11)
+        # Every beam on both controllers: the Rainbow palette
         # scrolling under white glitter.
-        .seg(where_tags="beam", fx=inst.fx.Glitter(), pal=11)
+        .seg(where_tags="beam", fx=inst.fx.Glitter(), pal=inst.palettes.Rainbow)
         .offsets("global_stagger", where_tags="beam")  # each beam a step behind the last
         .seg(where_tags="post & street", bri=255)  # brighter posts by the street
         .sync()  # one concurrent push
@@ -101,10 +101,21 @@ async def effects(inst: Installation):
     print(inst.p0.fx.seg_fields(rainbow))  # {'fx': 9, 'sx': 40, 'ix': 200}
 
     inst.eff(rainbow, where_tags="beam")             # every beam, every controller
-    inst.seg(where_tags="post", fx=rainbow, pal=6)   # with other fields, one call
+    inst.seg(where_tags="post", fx=rainbow, pal=inst.palettes.Party)  # with other fields
     inst.speed(80, where_tags="beam")                # one slot on its own: seg(sx=80, ...)
     await inst.sync()
     # --8<-- [end:effects]
+
+
+async def palettes(inst: Installation):
+    # --8<-- [start:palettes]
+    inst.pal(inst.palettes.Lava, where_tags="beam")                # every beam, every controller
+    inst.seg(where_tags="post", pal=inst.palettes["Red & Blue"])  # by WLED's name
+    await inst.sync()
+
+    print(inst.p0.palettes.id_of(inst.palettes.Lava))  # 8
+    print(inst.p0.palettes[16])  # <Palette RedAndBlue (builtin)>
+    # --8<-- [end:palettes]
 
 
 async def motion(inst: Installation):

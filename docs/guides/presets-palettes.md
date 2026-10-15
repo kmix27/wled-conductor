@@ -60,8 +60,8 @@ forgets records for a range, for a clean redo.
 
 ## Share a custom palette
 
-Build a gradient from named colors and push it to every controller at
-one shared id:
+Build a gradient from named colors and push it to every controller,
+then use it by name:
 
 ```python
 --8<-- "docs/examples/sharing.py:push"
@@ -71,14 +71,18 @@ one shared id:
 takes `(position, color)` pairs, positions 0–255, up to 18 stops, and
 always ends the gradient at 255.
 [`push_palette()`][wled_conductor.installation.Installation.push_palette]
-picks the lowest id free on every controller, or takes `sync_id=`.
-A controller without room fails on its own and is listed in
+writes the same slot on every controller: the lowest one free on all of
+them, or `slot=`. Each controller's id for that slot can differ (200 on
+WLED 16.0 is 255 before), so use the palette by name, never by id.
+Pushing the same name again replaces the palette in place. A
+controller without room fails on its own and is listed in
 `result["failed"]`; the rest still get the palette.
 
 ### From WLED's palette editor
 
 If you'd rather design palettes in WLED's own editor (`/cpal.htm`) on
-one controller, copy the result to the others at the same id:
+one controller, copy the result to the others in the same slot, and
+give it a name:
 
 ```python
 --8<-- "docs/examples/sharing.py:propagate"
@@ -86,7 +90,8 @@ one controller, copy the result to the others at the same id:
 
 [`propagate_palette()`][wled_conductor.installation.Installation.propagate_palette]
 re-reads the source controller's palettes first, since a palette made in
-the browser is new to this session.
+the browser is new to this session. Without `name=`, the palette keeps
+its slot name (`Custom1`).
 
 ### In a notebook
 
@@ -101,7 +106,7 @@ It needs the `widgets` extra.
 
 ## Related
 
-- [Palettes and presets](../concepts/palettes-presets.md): ids,
+- [Palettes and presets](../concepts/palettes-presets.md): slots, ids,
   firmware differences, and limits
 - [Your data on disk](../concepts/data.md#synced-presets-and-palettes)
 - API: [`sync_save()`][wled_conductor.installation.Installation.sync_save],

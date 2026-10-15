@@ -69,17 +69,18 @@ async def test_palette_builder_push_writes_to_targets(fake_wled, tmp_path):
         stops=[(0, Colors.BLACK), (255, Colors.RED)],
         name="test-gradient",
         targets=["c1"],
-        sync_id=190,
+        slot=10,
     )
 
     pb.push_button.click()
     await pb._last_task
 
-    assert install.c1.palettes._pal[190]._raw == [
+    assert install.c1.palettes.gradients[190].stops == [
         [0, *Colors.BLACK.value.tuple],
         [255, *Colors.RED.value.tuple],
     ]
-    assert install._synced_palettes.is_synced(190)
+    assert install._synced_palettes.is_synced(10)
+    assert install.c1.palettes.id_of(install.palettes.TestGradient) == 190
 
 
 async def test_palette_builder_push_reports_error_without_raising(fake_wled, tmp_path):
@@ -89,4 +90,4 @@ async def test_palette_builder_push_reports_error_without_raising(fake_wled, tmp
     pb.push_button.click()
     await pb._last_task  # must not raise -- errors are printed to pb.output
 
-    assert install._synced_palettes.all_ids() == []
+    assert install._synced_palettes.all_slots() == []

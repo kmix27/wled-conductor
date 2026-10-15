@@ -39,7 +39,7 @@ things are called, not by which board they're wired to.
 | Re-create segments by hand to switch between "whole strings" and "posts and beams" | [`set_layout("boundary")`](guides/layouts.md): one call, every controller |
 | Repeat each change on each controller, out of step with each other | Chain changes; [`sync()`](concepts/sync.md) pushes them to every controller at once |
 | Save a preset on each device and hope the ids match | [`sync_save()`](guides/presets-palettes.md#save-a-look-everywhere) writes one id everywhere and tracks coverage |
-| Upload a custom palette to each device; ids shift between firmware versions | [`push_palette()`](guides/presets-palettes.md#share-a-custom-palette) puts identical data at one shared id |
+| Upload a custom palette to each device; ids shift between firmware versions | [`push_palette()`](guides/presets-palettes.md#share-a-custom-palette) puts identical data in one slot everywhere, under a name: `pal(inst.palettes.DuskSky)` |
 | Discover days later that someone changed a segment in the WLED app | [`layout_drift()`](concepts/drift.md) reports exactly what changed, and where |
 
 ## Key concepts
@@ -85,8 +85,8 @@ things are called, not by which board they're wired to.
 
     ---
 
-    Save and share looks across the installation: one preset id and one
-    custom-palette id, everywhere.
+    Save and share looks across the installation: one preset id, and
+    custom palettes by name, everywhere.
 
 </div>
 

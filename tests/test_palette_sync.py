@@ -14,18 +14,18 @@ from wled_conductor.palette_sync import (
 def test_store_round_trips_to_disk(tmp_path):
     path = tmp_path / "synced.json"
     store = SyncedPaletteStore(path)
-    assert store.all_ids() == []
-    assert not store.is_synced(198)
+    assert store.all_slots() == []
+    assert not store.is_synced(2)
 
-    store.mark_synced(198, "sunset", ["mac:aaa", "mac:bbb"])
-    assert store.is_synced(198)
-    assert store.all_ids() == [198]
-    assert store.devices_for(198).keys() == {"mac:aaa", "mac:bbb"}
-    assert store.devices_for(198)["mac:aaa"]["name"] == "sunset"
+    store.mark_synced(2, "dusk", ["mac:aaa", "mac:bbb"])
+    assert store.is_synced(2)
+    assert store.all_slots() == [2]
+    assert store.devices_for(2).keys() == {"mac:aaa", "mac:bbb"}
+    assert store.devices_for(2)["mac:aaa"]["name"] == "dusk"
 
     reloaded = SyncedPaletteStore(path)
-    assert reloaded.is_synced(198)
-    assert reloaded.devices_for(198)["mac:bbb"]["name"] == "sunset"
+    assert reloaded.is_synced(2)
+    assert reloaded.devices_for(2)["mac:bbb"]["name"] == "dusk"
 
 
 def test_mark_synced_keeps_other_devices_records(tmp_path):
@@ -36,7 +36,25 @@ def test_mark_synced_keeps_other_devices_records(tmp_path):
     assert store.devices_for(5)["mac:bbb"]["name"] == "b"
 
 
-def test_clear_forgets_only_given_ids(tmp_path):
+def test_names_for_lists_one_devices_palettes_by_slot(tmp_path):
+    store = SyncedPaletteStore(tmp_path / "synced.json")
+    store.mark_synced(0, "dusk", ["mac:aaa", "mac:bbb"])
+    store.mark_synced(3, "", ["mac:aaa"])
+    assert store.names_for("mac:aaa") == {0: "dusk", 3: ""}
+    assert store.names_for("mac:bbb") == {0: "dusk"}
+    assert store.names_for("mac:ccc") == {}
+
+
+def test_forget_drops_only_the_given_devices(tmp_path):
+    store = SyncedPaletteStore(tmp_path / "synced.json")
+    store.mark_synced(1, "a", ["mac:aaa", "mac:bbb"])
+    store.forget(1, ["mac:aaa"])
+    assert store.devices_for(1).keys() == {"mac:bbb"}
+    store.forget(1, ["mac:bbb"])
+    assert store.all_slots() == []
+
+
+def test_clear_forgets_only_given_slots(tmp_path):
     store = SyncedPaletteStore(tmp_path / "synced.json")
     store.mark_synced(1, "a", ["mac:aaa"])
     store.mark_synced(2, "b", ["mac:aaa"])

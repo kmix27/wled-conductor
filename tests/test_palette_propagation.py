@@ -3,6 +3,7 @@ import pytest
 from wled_conductor.device import Device
 from wled_conductor.installation import Installation
 from conftest import make_json_blob
+from wled_conductor.palette_defs import BUILTIN_PALETTES
 
 
 FAKE_INSTALL = {
@@ -42,6 +43,17 @@ async def test_write_custom_palette_uploads_correct_filename_and_body(fake_wled)
     body = json.loads(upload["body"])
     assert body["palette"] == [0, 10, 20, 30, 128, 40, 50, 60, 255, 40, 50, 60]
     assert d.info["cpalcount"] == 3  # 200 - 198 + 1
+
+
+async def test_overwriting_a_lower_slot_keeps_the_custom_palette_count(fake_wled):
+    ip = "10.0.3.25"
+    fake_wled._blobs[ip] = make_json_blob(ip)
+    fake_wled._blobs[ip]["info"]["cpalcount"] = 3
+    d = await Device.create(ip)
+
+    await d.write_custom_palette(200, [[0, 1, 2, 3]])
+
+    assert d.info["cpalcount"] == 3
 
 
 async def test_write_custom_palette_rejects_id_above_base(fake_wled):
@@ -92,91 +104,209 @@ async def test_custom_palette_max_by_platform(fake_wled, arch, expected):
 
 
 STOPS = [[0, 10, 20, 30], [255, 40, 50, 60]]
+NAMES_16 = [p.name for p in BUILTIN_PALETTES]
 
 
-async def _blob_with_cpalcount(ip: str, cpalcount: int) -> dict:
+def _blob(ip: str, cpalcount: int = 0, ver: str = "16.0.1") -> dict:
+    """A controller reporting WLED's real palette list for `ver`."""
     blob = make_json_blob(ip)
-    blob["info"]["cpalcount"] = cpalcount
+    blob["info"].update({"ver": ver, "cpalcount": cpalcount, "umpalcount": 0})
+    blob["palettes"] = NAMES_16 if ver.startswith("16") else NAMES_16[:-1]
+    base = 200 if ver.startswith("16") else 255
+    blob["_palx_entries"] = {base - n: [[0, n, n, n], [255, n, n, n]] for n in range(cpalcount)}
     return blob
+
+
+async def _installation(fake_wled, tmp_path, c0=None, c1=None):
+    fake_wled._blobs["10.0.3.10"] = c0 or _blob("10.0.3.10")
+    fake_wled._blobs["10.0.3.11"] = c1 or _blob("10.0.3.11")
+    return await create_installation(FAKE_INSTALL, tmp_path)
 
 
 async def test_push_palette_unknown_target_raises_keyerror(fake_wled, tmp_path):
     install = await create_installation(FAKE_INSTALL, tmp_path)
     with pytest.raises(KeyError, match="c9"):
-        await install.push_palette(STOPS, "sunset", targets=["c9"])
+        await install.push_palette(STOPS, "dusk", targets=["c9"])
 
 
 async def test_push_palette_empty_targets_raises_valueerror(fake_wled, tmp_path):
     install = await create_installation(FAKE_INSTALL, tmp_path)
     with pytest.raises(ValueError, match="empty"):
-        await install.push_palette(STOPS, "sunset", targets=[])
+        await install.push_palette(STOPS, "dusk", targets=[])
 
 
-async def test_push_palette_auto_picks_lowest_simultaneously_free_id(fake_wled, tmp_path):
-    fake_wled._blobs["10.0.3.10"] = await _blob_with_cpalcount("10.0.3.10", 2)  # next_free = 198
-    fake_wled._blobs["10.0.3.11"] = await _blob_with_cpalcount("10.0.3.11", 5)  # next_free = 195
-    install = await create_installation(FAKE_INSTALL, tmp_path)
+async def test_push_palette_auto_picks_lowest_simultaneously_free_slot(fake_wled, tmp_path):
+    install = await _installation(fake_wled, tmp_path, _blob("10.0.3.10", 2), _blob("10.0.3.11", 5))
 
-    with pytest.warns(RuntimeWarning, match="gap"):
-        result = await install.push_palette(STOPS, "sunset")
+    with pytest.warns(RuntimeWarning, match="3-slot gap"):
+        result = await install.push_palette(STOPS, "dusk")
 
-    assert result["sync_id"] == 195
+    assert (result["slot"], result["ids"]) == (5, {"c0": 195, "c1": 195})
     assert set(result["succeeded"]) == {"c0", "c1"}
     assert result["failed"] == {}
+    assert result["palette"] == install.palettes.Dusk
 
 
-async def test_push_palette_explicit_sync_id_used_verbatim(fake_wled, tmp_path):
-    install = await create_installation(FAKE_INSTALL, tmp_path)
-    result = await install.push_palette(STOPS, "sunset", sync_id=150)
-    assert result["sync_id"] == 150
+async def test_push_palette_explicit_slot_used_verbatim(fake_wled, tmp_path):
+    install = await _installation(fake_wled, tmp_path)
+    with pytest.warns(RuntimeWarning, match="gap"):
+        result = await install.push_palette(STOPS, "dusk", slot=50)
+    assert result["ids"] == {"c0": 150, "c1": 150}
 
 
 async def test_push_palette_refreshes_local_cache(fake_wled, tmp_path):
-    install = await create_installation(FAKE_INSTALL, tmp_path)
-    result = await install.push_palette(STOPS, "sunset", sync_id=190, targets=["c0"])
+    install = await _installation(fake_wled, tmp_path)
+    result = await install.push_palette(STOPS, "dusk", targets=["c0"])
 
-    pal = install.c0.palettes._pal[190]
-    assert pal._raw == STOPS
+    assert install.c0.palettes.gradient(install.palettes.Dusk).stops == STOPS
+    assert install.c0.palettes.id_of(install.palettes["dusk"]) == 200
     assert result["succeeded"] == ["c0"]
 
 
 async def test_push_palette_records_synced_store(fake_wled, tmp_path):
-    install = await create_installation(FAKE_INSTALL, tmp_path)
-    await install.push_palette(STOPS, "sunset", sync_id=190)
+    install = await _installation(fake_wled, tmp_path)
+    await install.push_palette(STOPS, "dusk")
 
-    assert install._synced_palettes.is_synced(190)
-    devices = install._synced_palettes.devices_for(190)
-    assert {e["name"] for e in devices.values()} == {"sunset"}
+    store = install._synced_palettes
+    assert store.is_synced(0) and store.all_slots() == [0]
+    assert {e["name"] for e in store.devices_for(0).values()} == {"dusk"}
+    assert store.names_for(install.identity_by_ctrl["c0"].key) == {0: "dusk"}
 
 
-async def test_push_palette_rejects_mixed_firmware_eras(fake_wled, tmp_path):
-    blob_legacy = make_json_blob("10.0.3.11")
-    blob_legacy["info"]["ver"] = "0.14.4"
-    fake_wled._blobs["10.0.3.11"] = blob_legacy
-    install = await create_installation(FAKE_INSTALL, tmp_path)
+async def test_push_palette_unnamed_is_custom_slot(fake_wled, tmp_path):
+    install = await _installation(fake_wled, tmp_path)
+    result = await install.push_palette(STOPS, "")
+    assert result["palette"] == install.palettes.Custom0
+    assert install.c0.palettes.synced == {200}
 
-    with pytest.raises(ValueError, match="different custom-palette id layouts"):
-        await install.push_palette(STOPS, "sunset")
+
+async def test_push_palette_spans_firmware_eras_at_one_slot(fake_wled, tmp_path):
+    """Pre-16 and 16+ number the same slot differently; the palette's
+    value resolves to each controller's own id."""
+    install = await _installation(
+        fake_wled, tmp_path, _blob("10.0.3.10", 1), _blob("10.0.3.11", 0, ver="0.15.3")
+    )
+    with pytest.warns(RuntimeWarning, match="gap"):
+        result = await install.push_palette(STOPS, "dusk")
+
+    assert (result["slot"], result["ids"]) == (1, {"c0": 199, "c1": 254})
+    install.seg(seg_id=0, pal=install.palettes.Dusk)
+    assert install.c0.state.seg[0].pal == 199
+    assert install.c1.state.seg[0].pal == 254
+    uploads = [u["filename"] for ip in ("10.0.3.10", "10.0.3.11") for u in fake_wled._blobs[ip]["_uploaded_palettes"]]
+    assert uploads == ["palette1.json", "palette1.json"]
+
+
+async def test_synced_palettes_compare_equal_across_controllers_in_drift(fake_wled, tmp_path):
+    from wled_conductor.segment_diff import DiffKind, diff_segments
+
+    install = await _installation(
+        fake_wled, tmp_path, _blob("10.0.3.10", 0), _blob("10.0.3.11", 0, ver="0.15.3")
+    )
+    await install.push_palette(STOPS, "dusk")
+    a, b = install.c0.state.seg[0], install.c1.state.seg[0]
+    a.pal, b.pal = 200, 255
+    ctx_a, ctx_b = install.c0.diff_context(), install.c1.diff_context()
+    assert ctx_a.palette_identity(200) == ctx_b.palette_identity(255) == "Dusk"
+    assert "pal" not in diff_segments(a, b, DiffKind.LOOK, ctx_a, ctx_b)
+
+
+@pytest.mark.parametrize(
+    "name,match",
+    [("Lava", "is a built-in palette"), ("red & blue", "is a built-in palette"),
+     ("traffic light", "is a built-in palette"), ("custom 3", "names an unnamed palette's slot"),
+     ("***", "no letters or digits")],
+)
+async def test_push_palette_refuses_names_that_read_as_other_palettes(fake_wled, tmp_path, name, match):
+    # Pre-16 controllers: Traffic Light is still refused, as a 16.0 built-in.
+    install = await _installation(
+        fake_wled, tmp_path, _blob("10.0.3.10", ver="0.15.3"), _blob("10.0.3.11", ver="0.15.3")
+    )
+    with pytest.raises(ValueError, match=match):
+        await install.push_palette(STOPS, name)
+    assert "_uploaded_palettes" not in fake_wled._blobs["10.0.3.10"]
+
+
+async def test_pushing_a_synced_name_again_replaces_it_in_its_slot(fake_wled, tmp_path):
+    install = await _installation(fake_wled, tmp_path)
+    await install.push_palette(STOPS, "dusk")
+    await install.push_palette(STOPS, "dawn")
+    result = await install.push_palette([[0, 1, 1, 1], [255, 2, 2, 2]], "Dusk")
+    assert result["slot"] == 0
+    assert install.c1.palettes.gradient(install.palettes.Dusk).stops == [[0, 1, 1, 1], [255, 2, 2, 2]]
+
+
+async def test_an_explicit_slot_moves_a_synced_name(fake_wled, tmp_path):
+    install = await _installation(fake_wled, tmp_path)
+    await install.push_palette(STOPS, "dusk")
+    await install.push_palette(STOPS, "dusk", slot=1)
+    assert install.c0.palettes.id_of(install.palettes.Dusk) == 199
+    assert install.c0.palettes[200] == install.palettes.Custom0
+    assert install._synced_palettes.all_slots() == [1]
+
+
+async def test_a_name_at_different_slots_needs_an_explicit_slot(fake_wled, tmp_path):
+    install = await _installation(fake_wled, tmp_path)
+    await install.push_palette(STOPS, "dusk", targets=["c0"])
+    await install.push_palette(STOPS, "other", targets=["c1"])
+    await install.push_palette(STOPS, "dusk", targets=["c1"])
+    with pytest.raises(ValueError, match="different slots"):
+        await install.push_palette(STOPS, "dusk")
+
+
+async def test_a_names_slot_taken_on_another_target_is_refused(fake_wled, tmp_path):
+    install = await _installation(fake_wled, tmp_path, c1=_blob("10.0.3.11", 1))
+    await install.push_palette(STOPS, "dusk", targets=["c0"])
+    with pytest.raises(ValueError, match="holds another palette on \\['c1'\\]"):
+        await install.push_palette(STOPS, "dusk")
+
+
+async def test_push_palette_refuses_a_slot_past_the_custom_range(fake_wled, tmp_path):
+    install = await _installation(fake_wled, tmp_path)
+    with pytest.raises(ValueError, match="outside c0's custom-palette range"):
+        await install.push_palette(STOPS, "dusk", slot=129)
 
 
 async def test_push_palette_esp8266_cap_fails_only_that_device(fake_wled, tmp_path):
-    # c1 is an ESP8266 already holding 9 of its 10 slots -- one more (any id
-    # at or below its current floor) pushes it over the cap.
-    blob_esp32 = await _blob_with_cpalcount("10.0.3.10", 2)  # next_free = 198
-    blob_esp8266 = await _blob_with_cpalcount("10.0.3.11", 9)  # next_free = 191
+    # c1 is an ESP8266 already holding 9 of its 10 slots; slot 10 is an
+    # 11th, over its cap.
+    blob_esp8266 = _blob("10.0.3.11", 9)
     blob_esp8266["info"]["arch"] = "esp8266"
-    fake_wled._blobs["10.0.3.10"] = blob_esp32
-    fake_wled._blobs["10.0.3.11"] = blob_esp8266
-    install = await create_installation(FAKE_INSTALL, tmp_path)
+    install = await _installation(fake_wled, tmp_path, _blob("10.0.3.10", 2), blob_esp8266)
 
-    # sync_id=191 (the shared min) needs 200-191+1=10 slots on c1 -- exactly
-    # at its cap, so push explicit sync_id=190 instead to go one further
-    # (11 needed, over the 10 cap) and confirm only c1 fails.
-    result = await install.push_palette(STOPS, "sunset", sync_id=190)
+    with pytest.warns(RuntimeWarning, match="gap"):
+        result = await install.push_palette(STOPS, "dusk", slot=10)
 
     assert result["succeeded"] == ["c0"]
     assert "c1" in result["failed"]
     assert "esp8266" in result["failed"]["c1"].lower()
+
+
+# ---------------------------------------------------------------------------
+# Resolving palette values
+# ---------------------------------------------------------------------------
+
+
+async def test_a_palette_one_controller_lacks_fails_before_anything_is_queued(fake_wled, tmp_path):
+    install = await _installation(fake_wled, tmp_path)
+    await install.push_palette(STOPS, "dusk", targets=["c0"])
+    with pytest.raises(ValueError, match="c1 \\(WLED 16.0.1\\) has no palette 'Dusk'"):
+        install.pal(install.palettes.Dusk)
+    assert install.c0.state.tocommand() == {}
+
+
+async def test_builtin_palettes_resolve_on_every_controller(fake_wled, tmp_path):
+    install = await _installation(fake_wled, tmp_path, c1=_blob("10.0.3.11", ver="0.15.3"))
+    install.pal(install.palettes.Lava, seg_id=0)
+    assert [c.state.seg[0].pal for c in install.ctrl] == [8, 8]
+    with pytest.raises(ValueError, match="doesn't report TrafficLight"):
+        install.pal(install.palettes.TrafficLight)
+
+
+async def test_device_set_pal_takes_a_value_or_an_id(fake_wled, tmp_path):
+    install = await _installation(fake_wled, tmp_path)
+    install.c0.set_pal(install.palettes.Ocean, seg_id=0).set_pal(3, seg_id=1)
+    assert [s.pal for s in install.c0.state.seg] == [9, 3]
 
 
 # ---------------------------------------------------------------------------
@@ -185,19 +315,25 @@ async def test_push_palette_esp8266_cap_fails_only_that_device(fake_wled, tmp_pa
 
 
 async def test_propagate_palette_reads_source_and_pushes_to_others(fake_wled, tmp_path):
-    install = await create_installation(FAKE_INSTALL, tmp_path)
+    install = await _installation(fake_wled, tmp_path)
     # Simulate a palette hand-created through WLED's own /cpal.htm UI on c0,
     # after this session already connected.
-    fake_wled._blobs["10.0.3.10"].setdefault("_palx_entries", {})[195] = [
-        [0, 1, 2, 3],
-        [255, 4, 5, 6],
-    ]
+    fake_wled._blobs["10.0.3.10"]["_palx_entries"][200] = [[0, 1, 2, 3], [255, 4, 5, 6]]
+    install.c0.info["cpalcount"] = 1
 
-    result = await install.propagate_palette("c0", 195)
+    result = await install.propagate_palette("c0", 200, name="ember")
 
-    assert result["sync_id"] == 195
-    assert result["succeeded"] == ["c1"]
-    assert install.c1.palettes._pal[195]._raw == [[0, 1, 2, 3], [255, 4, 5, 6]]
+    assert (result["slot"], result["succeeded"]) == (0, ["c1"])
+    assert install.c1.palettes.gradient(install.palettes.Ember).stops == [[0, 1, 2, 3], [255, 4, 5, 6]]
+    # The source is recorded too, so the name works there as well.
+    assert install.c0.palettes.id_of(install.palettes.Ember) == 200
+
+
+async def test_propagate_palette_keeps_an_unnamed_palette_unnamed(fake_wled, tmp_path):
+    install = await _installation(fake_wled, tmp_path, c0=_blob("10.0.3.10", 2))
+    result = await install.propagate_palette("c0", 199)
+    assert result["palette"] == install.palettes.Custom1
+    assert install.c0.palettes.synced == {199} and install.c1.palettes.synced == {199}
 
 
 async def test_propagate_palette_rejects_non_custom_source_id(fake_wled, tmp_path):

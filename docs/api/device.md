@@ -46,6 +46,7 @@ Setters queue changes on the local model and return the device, so they chain. `
         - set_state_kwargs
         - fx
         - set_effect
+        - palettes
         - set_pal
         - set_speed
         - set_primary_color
@@ -128,7 +129,6 @@ What the device knows about its controller.
         - effects
         - fxdata
         - palette_names
-        - palettes
         - palette_data
         - buses
         - n_seg

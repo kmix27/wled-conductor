@@ -1,27 +1,31 @@
-"""Record of which custom-palette ids are installation-synced.
+"""Record of which custom palettes are installation-synced, and their names.
 
 A synced custom palette is one `Installation.push_palette()` (or
 `propagate_palette()`) wrote with the same gradient data across
 controllers, as opposed to one created by hand through WLED's own
 `/cpal.htm` UI and never propagated. `/json/palx` alone can't tell them
-apart, so this store is the only place the distinction lives -- mirrors
-`SyncedPresetStore` (`preset_sync.py`) exactly, including its storage
-shape and the limitations it accepts (no content-drift detection; only
-checks its own records).
+apart, and WLED doesn't name custom palettes, so this store is where
+both the distinction and the name live. Device catalogs read it, so a
+synced palette is `inst.palettes.<Name>` on every controller that has
+it (see `palettes`).
 
-Keyed by `sync_id` (a cross-device concept, the shared custom-palette
-id), then by `DeviceIdentity.key` (not the config's controller name,
-which can be reassigned to different hardware). Stored at
-`~/.wled_conductor/synced_palettes.json`:
+Keyed by slot, then by `DeviceIdentity.key` (not the config's controller
+name, which can be reassigned to different hardware). A slot is the
+custom palette's file, `/palette<slot>.json`, which is the same on every
+firmware: it's id `200 - slot` on WLED 16.0+ and `255 - slot` before.
+Stored at `~/.wled_conductor/synced_palettes.json`:
 
 ```json
 {
-  "198": {
-    "mac:aabbccddeeff": {"name": "sunset", "written_at": "2026-10-12T..."},
-    "mac:112233445566": {"name": "sunset", "written_at": "2026-10-12T..."}
+  "2": {
+    "mac:aabbccddeeff": {"name": "dusk", "written_at": "2026-10-12T..."},
+    "mac:112233445566": {"name": "dusk", "written_at": "2026-10-12T..."}
   }
 }
 ```
+
+Like `SyncedPresetStore` (`preset_sync.py`), it only checks its own
+records: a palette edited in WLED's UI afterwards still counts as synced.
 
 Also holds `build_custom_palette_stops()`/`_ensure_terminal_stop()`, the
 two pure helpers that build/repair WLED's gradient-stop shape before any
@@ -74,56 +78,87 @@ class SyncedPaletteStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(self._data, indent=2, sort_keys=True))
 
-    def all_ids(self) -> list[int]:
-        """Return every synced custom-palette id, sorted."""
+    def all_slots(self) -> list[int]:
+        """Return every synced custom-palette slot, sorted."""
         return sorted(int(k) for k in self._data)
 
-    def devices_for(self, sync_id: int) -> dict[str, dict]:
+    def devices_for(self, slot: int) -> dict[str, dict]:
         """Return the devices recorded as holding a synced palette.
 
         Args:
-            sync_id: The custom-palette id.
+            slot: The custom-palette slot.
 
         Returns:
             `{identity_key: {"name": ..., "written_at": ...}}`, or `{}`.
         """
-        return dict(self._data.get(str(sync_id), {}))
+        return dict(self._data.get(str(slot), {}))
 
-    def is_synced(self, sync_id: int) -> bool:
-        """Return whether any device has a record for a palette id.
+    def is_synced(self, slot: int) -> bool:
+        """Return whether any device has a record for a slot.
 
         Args:
-            sync_id: The custom-palette id.
+            slot: The custom-palette slot.
 
         Returns:
             `True` if at least one device is recorded.
         """
-        return bool(self._data.get(str(sync_id)))
+        return bool(self._data.get(str(slot)))
 
-    def mark_synced(self, sync_id: int, name: str, identity_keys: list[str]) -> None:
+    def names_for(self, identity_key: str) -> dict[int, str]:
+        """Return one device's synced palettes, by slot.
+
+        What a device's palette catalog names its custom palettes from.
+
+        Args:
+            identity_key: The device's `DeviceIdentity.key`.
+
+        Returns:
+            `{slot: name}`; the name is `""` for a palette pushed without
+            one.
+        """
+        return {
+            int(slot): devices[identity_key]["name"]
+            for slot, devices in self._data.items()
+            if identity_key in devices
+        }
+
+    def mark_synced(self, slot: int, name: str, identity_keys: list[str]) -> None:
         """Record a palette as written to devices, timestamped now.
 
         Args:
-            sync_id: The custom-palette id.
-            name: The palette name as recorded (for humans; WLED itself
-                doesn't name custom palettes).
+            slot: The custom-palette slot.
+            name: The palette's name (`""` for none).
             identity_keys: The devices written to. Other devices'
-                records for the id are kept.
+                records for the slot are kept.
         """
-        entry = self._data.setdefault(str(sync_id), {})
+        entry = self._data.setdefault(str(slot), {})
         written_at = datetime.now(timezone.utc).isoformat()
         for key in identity_keys:
             entry[key] = {"name": name, "written_at": written_at}
         self.save()
 
-    def clear(self, ids: list[int]) -> None:
-        """Forget every record for the given palette ids.
+    def forget(self, slot: int, identity_keys: list[str]) -> None:
+        """Forget some devices' records for a slot, keeping the others'.
 
         Args:
-            ids: The custom-palette ids to forget.
+            slot: The custom-palette slot.
+            identity_keys: The devices to forget it on.
         """
-        for sync_id in ids:
-            self._data.pop(str(sync_id), None)
+        entry = self._data.get(str(slot), {})
+        for key in identity_keys:
+            entry.pop(key, None)
+        if not entry:
+            self._data.pop(str(slot), None)
+        self.save()
+
+    def clear(self, slots: list[int]) -> None:
+        """Forget every record for the given slots.
+
+        Args:
+            slots: The custom-palette slots to forget.
+        """
+        for slot in slots:
+            self._data.pop(str(slot), None)
         self.save()
 
 

@@ -63,19 +63,20 @@ async def push(inst: Installation):
         (128, Colors.Amber),
         (255, Colors.Ivory),
     ])
-    result = await inst.push_palette(stops, "dusk sky")
-    # prints: Pushed 'dusk sky' to custom palette id 200 on 2 controller(s): ['p0', 'p1']
-    print(result["failed"])  # {} -- every controller took it
+    await inst.push_palette(stops, "dusk sky")
+    # prints: Pushed DuskSky to custom palette slot 0 (id 200) on 2 controller(s): ['p0', 'p1']
 
-    await inst.pal(result["sync_id"], where_tags="beam").sync()
+    await inst.pal(inst.palettes.DuskSky, where_tags="beam").sync()
+    print(inst.palettes["dusk sky"])  # <Palette DuskSky (custom)>
     # --8<-- [end:push]
 
 
 async def propagate(inst: Installation):
     # --8<-- [start:propagate]
     # A palette just made in WLED's editor on p0 landed at id 199 there.
-    await inst.propagate_palette("p0", 199)
-    # prints: Pushed 'custom_1' to custom palette id 199 on 1 controller(s): ['p1']
+    await inst.propagate_palette("p0", 199, name="ember")
+    # prints: Pushed Ember to custom palette slot 1 (id 199) on 1 controller(s): ['p1']
+    print(inst.p1.palettes.id_of(inst.palettes.Ember))  # 199
     # --8<-- [end:propagate]
 
 

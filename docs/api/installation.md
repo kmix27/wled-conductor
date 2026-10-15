@@ -82,6 +82,7 @@ Queue changes on the segments a selector picks, across every controller. Nothing
         - fx
         - eff
         - pal
+        - palettes
         - speed
         - primary
         - secondary
@@ -144,7 +145,7 @@ Save looks under one preset id on every controller. See [Presets and palettes](.
 
 ## Custom palettes
 
-Share custom palettes across controllers at one id. See [Presets and palettes](../guides/presets-palettes.md#share-a-custom-palette).
+Share custom palettes across controllers, in one slot and under one name. See [Presets and palettes](../guides/presets-palettes.md#share-a-custom-palette).
 
 ::: wled_conductor.installation.Installation
     options:

@@ -45,49 +45,68 @@ after you add a controller.
 WLED has two kinds of palette:
 
 Built-in palettes
-:   Compiled into the firmware, with fixed ids. Their names are in
-    `inst.p0.palette_names`.
+:   Compiled into the firmware, with fixed ids: the same 71 (0–70) on
+    every release since 0.14, plus Traffic Light (71) from 16.0. Ids
+    0–5 draw from the segment's own colors.
 
 Custom palettes
 :   Gradients you upload, such as with WLED's palette editor
-    (`/cpal.htm`). They have no names, only ids, and the ids depend on
-    firmware:
+    (`/cpal.htm`). WLED stores each as a file, `/palette<slot>.json`,
+    and gives it no name, only an id, which depends on firmware:
 
     | Firmware | Custom palette ids | Usermod palette ids |
     |---|---|---|
     | 16.0 and later | count down from 200 (200, 199, ...) | 201–255 |
     | before 16.0 | count down from 255 (255, 254, ...) | none |
 
+    So slot 0 is id 200 on one controller and id 255 on another.
     ESP8266 controllers hold at most 10 custom palettes; others hold far
     more. A gradient has at most 18 stops.
 
-[`push_palette()`][wled_conductor.installation.Installation.push_palette]
-writes identical gradient data to every target **at one shared id**:
-the lowest id that's free on all of them. That id is the one a plain
-upload would get next on the busiest controller; on the others, WLED
-fills the gap with placeholder palettes, and you get a warning saying
-so. A controller with no free slot fails on its own, with the reason,
-and the rest still get the palette.
+A palette value (`inst.palettes.Lava`) names the palette rather than
+its id, and each controller resolves it to its own id when it's queued,
+like an effect value. A custom palette's name is the one it was shared
+under, else `Custom<slot>`.
 
-!!! warning "Mixed firmware"
-    Controllers before and after 16.0 number custom palettes from
-    different bases, so no single id means the same slot on both. A push
-    whose targets span the two raises before writing anything; push to
-    each group separately.
+[`push_palette()`][wled_conductor.installation.Installation.push_palette]
+writes identical gradient data to every target **in one slot**, and
+records it under a name:
+
+- **Choosing the slot.** By default, the slot the name already has, so
+  pushing a name again replaces that palette in place. Otherwise the
+  lowest slot free on every target: the one a plain upload would get
+  next on the busiest controller. On the others, WLED fills the gap with
+  placeholder palettes, and you get a warning saying so.
+- **The name.** `push_palette(stops, "dusk sky")` makes
+  `inst.palettes.DuskSky` (and `inst.palettes["dusk sky"]`) that
+  palette on every controller it was written to, at whatever id that
+  controller uses. A name that reads as a built-in palette (`"lava"`) is
+  refused. The name lives only in wled-conductor: WLED stores no names
+  for custom palettes, and its own UI lists each one as `~ Custom <slot> ~`,
+  the same number as `Custom<slot>`.
+- **Mixed firmware.** Controllers before and after 16.0 get the same
+  slot, so different ids; the value resolves to each one's own. A raw id
+  doesn't: `pal(200)` is slot 0 on 16.0 and a different slot before.
+- **Failures.** A controller with no free slot fails on its own, with
+  the reason, and the rest still get the palette.
 
 There are three ways to get a palette into `push_palette()`:
 
 | You have | Use |
 |---|---|
-| A palette made in WLED's editor on one controller | [`propagate_palette()`][wled_conductor.installation.Installation.propagate_palette]: refreshes that controller's palettes, then pushes the palette to the others at the **same id** |
+| A palette made in WLED's editor on one controller | [`propagate_palette()`][wled_conductor.installation.Installation.propagate_palette]: refreshes that controller's palettes, then pushes the palette to the others in the **same slot** |
 | An idea, in a notebook | [`palette_builder()`][wled_conductor.installation.Installation.palette_builder]: a stop-by-stop editor with named colors, a preview, and a push button |
 | Stops in code | [`build_custom_palette_stops()`][wled_conductor.palette_sync.build_custom_palette_stops] then `push_palette()` |
 
 Every gradient gets an explicit final stop at position 255 before it's
 written. Without one, WLED fades the end of the palette to white.
 
-Successful pushes are recorded in `synced_palettes.json`, mirroring
-presets.
+Successful pushes are recorded in `synced_palettes.json`, by slot and
+controller hardware identity, with the name. That record is what names
+custom palettes in `inst.palettes`, and it lets
+[drift checks](drift.md) treat two controllers showing the same synced
+palette as matching, even at different ids. A custom palette that wasn't
+shared this way can't be compared across controllers.
 
 ## Effects across firmware
 

@@ -50,8 +50,10 @@ One board running WLED, at one IP address. Represented by a
 ## Custom palette
 
 A palette uploaded to a controller rather than built into its firmware.
-Custom palettes have ids but no names, and their numbering depends on
-firmware version. See
+WLED gives custom palettes ids but no names, and their numbering depends on
+firmware version; `inst.palettes` names them by the name they were
+shared under, else by slot (`Custom0`, which WLED's UI shows as
+`~ Custom 0 ~`). See
 [Palettes and presets](concepts/palettes-presets.md#custom-palettes).
 
 ## Drift

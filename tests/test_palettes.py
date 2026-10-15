@@ -1,406 +1,455 @@
-"""Coverage for models.py's Palette/StateDefinedPalette/DevicePalettes:
-devices with no custom palettes, distinct attribute names per usermod
-palette, parse caching, version-aware custom/usermod id classification,
-and build_distance_data()'s nearest-neighbor (not full pairwise) output.
+"""Palette values, gradients and catalogs: naming, the generated
+built-ins, version-aware custom/usermod classification, lookups, the
+installation-wide merge, and build_distance_data()'s nearest-neighbor
+(not full pairwise) output.
 """
 
+import importlib.util
 import warnings
+from pathlib import Path
 
 import pytest
 
-from wled_conductor.models import (
-    DevicePalettes,
-    Palette,
-    StateDefinedPalette,
-    _classify_mutable_palette_ids,
-    _is_v16_plus,
-    _parse_wled_version,
-)
+from wled_conductor.models import _classify_mutable_palette_ids, _is_v16_plus, _parse_wled_version
+from wled_conductor.palette_defs import BUILTIN_PALETTES, Palettes
+from wled_conductor.palettes import Palette, PaletteCatalog, PaletteGradient, _palette_key
+
+ROOT = Path(__file__).resolve().parent.parent
+
+CUSTOM_A = [[0, 255, 0, 0], [128, 0, 255, 0], [255, 0, 0, 255]]
+CUSTOM_B = [[0, 0, 255, 0], [255, 255, 0, 0]]
+NAMES_16 = [p.name for p in BUILTIN_PALETTES]
+NAMES_15 = NAMES_16[:-1]
+V16 = {"ver": "16.0.1", "cpalcount": 2, "umpalcount": 1}
 
 
-CUSTOM_A = [[0, 255, 0, 0], [128, 0, 255, 0], [255, 0, 0, 255]]  # id 200
-CUSTOM_B = [[0, 0, 255, 0], [255, 255, 0, 0]]  # id 199
+def _generator():
+    spec = importlib.util.spec_from_file_location("gen_palette_defs", ROOT / "scripts" / "gen_palette_defs.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-# ---------------------------------------------------------------------------
-# Palette.create() factory / StateDefinedPalette split
-# ---------------------------------------------------------------------------
+GEN = _generator()
 
 
-@pytest.mark.parametrize("id", [0, 1, 5])
-def test_create_returns_state_defined_palette_for_ids_0_to_5(id):
-    p = Palette.create(id, "Default")
-    assert isinstance(p, StateDefinedPalette)
-    assert p.ptype == "state_defined"
+def value(key: str, kind: str = "custom", name: str = "") -> Palette:
+    return Palette(name, key, kind)
+
+
+def gradient(pid: int, data, key: str = "") -> PaletteGradient:
+    return PaletteGradient(pid, value(key or f"P{pid}"), data)
+
+
+# --- naming ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    "id,expected_ptype",
-    [(6, "builtin"), (71, "builtin"), (72, "custom"), (200, "custom"), (201, "usermod"), (255, "usermod")],
+    "name,key",
+    [
+        ("Red & Blue", "RedAndBlue"),
+        ("* Colors 1&2", "Colors1And2"),
+        ("* Random Cycle", "RandomCycle"),
+        ("C9 2", "C9_2"),
+        ("C9 New", "C9New"),
+        ("Hult 64", "Hult64"),
+        ("Candy2", "Candy2"),
+        ("orangePurpleGreen bands", "OrangePurpleGreenBands"),
+        ("dusk", "Dusk"),
+        ("2 tone", "Pal2Tone"),
+        ("&", "And"),
+        ("***", None),
+    ],
 )
-def test_create_classifies_gradient_ids_by_ptype(id, expected_ptype):
-    p = Palette.create(id, "", CUSTOM_A)
-    assert isinstance(p, Palette)
-    assert p.ptype == expected_ptype
+def test_palette_keys(name, key):
+    assert _palette_key(name) == key
 
 
-def test_state_defined_palette_has_no_gradient_api():
-    """The whole point of splitting this into its own type: no guard
-    needed anywhere, calling a gradient-only accessor is a plain,
-    immediate AttributeError."""
-    p = Palette.create(0, "Default")
-    assert not hasattr(p, "cstart")
-    assert not hasattr(p, "distance")
-    assert not hasattr(p, "to_lab")
+# --- the generated built-ins ----------------------------------------------------------
 
 
-def test_state_defined_palette_name_fallback():
-    assert Palette.create(2, "").name == "state_defined_2"
-    assert Palette.create(2, "* Color 1").name == "*_color_1"
+def test_palette_defs_is_up_to_date():
+    releases = GEN.load_releases()
+    source = GEN.render(GEN.build(releases), list(releases))
+    assert (ROOT / "src" / "wled_conductor" / "palette_defs.py").read_text() == source, (
+        "run scripts/gen_palette_defs.py"
+    )
 
 
-# ---------------------------------------------------------------------------
-# Palette naming
-# ---------------------------------------------------------------------------
+def test_generated_palettes_are_in_id_order_with_release_ranges():
+    assert len(BUILTIN_PALETTES) == 72
+    assert BUILTIN_PALETTES[8] == Palette("Lava", "Lava", "builtin")
+    assert all(p.kind == "state_defined" for p in BUILTIN_PALETTES[:6])
+    assert all(p.kind == "builtin" for p in BUILTIN_PALETTES[6:])
+    assert BUILTIN_PALETTES[71].key == "TrafficLight" and BUILTIN_PALETTES[71].since == "16.0.0"
+    assert {p.since for p in BUILTIN_PALETTES[:71]} == {"0.14.0"}
 
 
-def test_palette_name_uses_real_name_when_present():
-    p = Palette(10, "Fire", CUSTOM_A)
-    assert p.name == "fire"
+def test_every_generated_palette_is_declared_on_palettes():
+    declared = Palettes.__annotations__
+    assert list(declared) == [p.key for p in BUILTIN_PALETTES]
 
 
-def test_palette_name_custom_fallback_is_id_derived():
-    p = Palette(200, "", CUSTOM_A)
-    assert p.name == "custom_0"
-    p2 = Palette(198, "", CUSTOM_A)
-    assert p2.name == "custom_2"
+def test_generator_refuses_a_release_that_moves_a_palette():
+    releases = {"0.14.0": ["Default", "Party"], "0.15.0": ["Default", "Cloud", "Party"]}
+    with pytest.raises(SystemExit, match="palette 1 is 'Cloud', was 'Party'"):
+        GEN.build(releases)
 
 
-def test_palette_name_usermod_fallback_is_id_derived():
-    """Usermod ids (>=201) with no name get an id-derived `usermod_<n>`
-    name, paralleling the `custom_<n>` convention, so they never collide
-    in DevicePalettes."""
-    p = Palette(201, "", CUSTOM_A)
-    assert p.name == "usermod_201"
-    p2 = Palette(255, "", CUSTOM_A)
-    assert p2.name == "usermod_255"
+def test_generator_records_when_a_palette_was_added():
+    records = GEN.build({"0.14.0": ["Default"], "16.0.0": ["Default", "Traffic Light"]})
+    assert [(r["key"], r["since"]) for r in records] == [("Default", "0.14.0"), ("TrafficLight", "16.0.0")]
 
 
-# ---------------------------------------------------------------------------
-# Palette gradient data / caching
-# ---------------------------------------------------------------------------
+# --- values ---------------------------------------------------------------------------
 
 
-def test_palette_mutable_default_not_shared_across_instances():
-    """Two no-data Palettes don't share their default data containers."""
-    a = Palette(72)
-    b = Palette(73)
-    assert a._raw is not b._raw
+def test_values_are_equal_by_palette_whatever_made_them():
+    generated = BUILTIN_PALETTES[8]
+    runtime = Palette("Lava", "Lava", "builtin")
+    assert generated == runtime and hash(generated) == hash(runtime)
+    assert Palette("", "Custom0", "custom") != Palette("", "Custom0", "usermod")
+    assert repr(generated) == "<Palette Lava (builtin)>"
+
+
+def test_values_are_immutable():
+    with pytest.raises(AttributeError):
+        BUILTIN_PALETTES[8].key = "Fire"
+
+
+# --- gradients ------------------------------------------------------------------------
+
+
+def test_gradient_defaults_are_not_shared():
+    a, b = PaletteGradient(72, value("A")), PaletteGradient(73, value("B"))
+    assert a.stops is not b.stops
     assert a._colors is not b._colors
     assert a.n_colors == 0
 
 
-def test_palette_colors_parsed_once():
-    """cstart/cend come from colors parsed once, not rebuilt on every
-    property access: the same object comes back every time."""
-    p = Palette(200, "", CUSTOM_A)
-    assert p.cstart is p.cstart
-    assert p.cend is p.cend
-    assert p.cstart is p._colors[0]
-    assert p.cend is p._colors[-1]
+def test_gradient_colors_parsed_once():
+    g = gradient(200, CUSTOM_A)
+    assert g.cstart is g.cstart is g._colors[0]
+    assert g.cend is g._colors[-1]
+    assert (g.c0, g.c1, g.c2) == tuple(g._colors)
 
 
-def test_palette_cN_attributes_set():
-    p = Palette(200, "", CUSTOM_A)
-    assert p.c0 is p._colors[0]
-    assert p.c1 is p._colors[1]
-    assert p.c2 is p._colors[2]
-
-
-def test_palette_lab_colors_and_mean_lum():
-    p = Palette(200, "", CUSTOM_A)
-    labs = p.lab_colors()
+def test_gradient_lab_colors_and_mean_lum():
+    g = gradient(200, CUSTOM_A)
+    labs = g.lab_colors()
     assert len(labs) == len(CUSTOM_A)
-    assert p.mean_lab_lum() == pytest.approx(sum(l[0] for l in labs) / len(labs))
+    assert g.mean_lab_lum() == pytest.approx(sum(lab[0] for lab in labs) / len(labs))
 
 
-def test_palette_repr_has_no_typo():
-    p = Palette(200, "Fire", CUSTOM_A)
-    assert "Fire".lower() in repr(p) or "fire" in repr(p)
-    assert "Pallet" not in repr(p)
-
-
-# ---------------------------------------------------------------------------
-# Palette.distance()
-# ---------------------------------------------------------------------------
+def test_gradient_names_come_from_its_value():
+    g = PaletteGradient(8, BUILTIN_PALETTES[8], CUSTOM_A)
+    assert (g.name, g.ptype, g.palette) == ("Lava", "builtin", BUILTIN_PALETTES[8])
+    assert "Lava" in repr(g)
 
 
 def test_distance_is_symmetric_across_orientations():
-    """a.distance(b)'s 4 values are the same 4 numbers as b.distance(a)'s,
-    just paired with orientation labels read the other way -- see
-    distance()'s docstring. The *values* being interchangeable is exactly
-    why the *labels* aren't: build_distance_data() calls both directions
-    on purpose (see the orientation-label test below)."""
-    a = Palette(200, "a", CUSTOM_A)
-    b = Palette(199, "b", CUSTOM_B)
+    """a.distance(b)'s 4 values are b.distance(a)'s, with the orientation
+    labels read the other way, which is why build_distance_data() runs
+    both directions."""
+    a, b = gradient(200, CUSTOM_A, "A"), gradient(199, CUSTOM_B, "B")
     d_ab = {v["d"] for v in a.distance(b).values()}
     d_ba = {v["d"] for v in b.distance(a).values()}
     assert sorted(d_ab) == pytest.approx(sorted(d_ba))
 
 
 def test_distance_zero_between_identical_gradients():
-    # Same stops both ends -> a_start==b_start and a_end==b_end, so the
-    # *best* orientation (rev_a or rev_b, not necessarily "default", which
-    # compares a's end against b's start -- different ends of the same
-    # gradient unless it's a flat single color) is ~0.
-    a = Palette(200, "a", CUSTOM_A)
-    b = Palette(199, "a-copy", CUSTOM_A)
+    a, b = gradient(200, CUSTOM_A, "A"), gradient(199, CUSTOM_A, "Copy")
     best = min(a.distance(b).values(), key=lambda o: o["d"])
     assert best["d"] == pytest.approx(0.0, abs=1e-6)
 
 
-# ---------------------------------------------------------------------------
-# DevicePalettes
-# ---------------------------------------------------------------------------
+def test_distance_commands_use_palette_values():
+    a, b = gradient(200, CUSTOM_A, "A"), gradient(199, CUSTOM_B, "B")
+    assert a.distance(b)["rev_b"]["command"] == (
+        ".seg(seg_tags=[], seg_kwd='', pal=inst.palettes.A, rev=False)"
+        ".seg(seg_tags=[], seg_kwd='', pal=inst.palettes.B, rev=True).sync()"
+    )
 
 
-def test_device_palettes_empty_data_does_not_crash():
-    """DevicePalettes({}, {}) works: a controller with zero custom/usermod
-    palettes uploaded is a normal case."""
-    dp = DevicePalettes([], {})
-    assert dp._pal == {}
-    assert dp.state_defined == {}
-    assert dp.distance_data == {}
+# --- a device's catalog ---------------------------------------------------------------
 
 
-def test_device_palettes_splits_state_defined_from_gradient():
-    data = {0: [], 200: CUSTOM_A}
-    dp = DevicePalettes(["Default"], data)
-    assert 0 in dp.state_defined
-    assert isinstance(dp.state_defined[0], StateDefinedPalette)
-    assert 0 not in dp._pal
-    assert 200 in dp._pal
+def test_device_catalog_with_no_palettes():
+    cat = PaletteCatalog.from_device([], {})
+    assert list(cat) == [] and cat.gradients == {} and cat.distance_data == {}
 
 
-def test_device_palettes_name_lookup_out_of_range_id_does_not_crash():
-    """A name lookup for an id past the end of the names list falls back
-    to the id-derived name instead of raising."""
-    dp = DevicePalettes(["Default"], {200: CUSTOM_A, 201: CUSTOM_B})
-    assert dp._pal[200].name == "custom_0"
-    assert dp._pal[201].name == "usermod_201"
+def test_device_catalog_uses_generated_values_for_builtins():
+    cat = Palettes.from_device(NAMES_16, {8: CUSTOM_A}, info=V16)
+    assert cat.Lava is BUILTIN_PALETTES[8]
+    assert cat.Default.kind == "state_defined"
+    assert cat.id_of(cat.TrafficLight) == 71
+    assert list(cat.gradients) == [8]
 
 
-def test_device_palettes_multiple_usermod_palettes_dont_collide():
-    """Every usermod palette gets its own attribute (`usermod_<n>`), so all
-    are independently reachable, not just the last one set."""
-    dp = DevicePalettes([], {201: CUSTOM_A, 202: CUSTOM_B})
-    assert dp.usermod_201.id == 201
-    assert dp.usermod_202.id == 202
-    assert dp._pal[201].id == 201 and dp._pal[202].id == 202
+def test_builtins_need_no_gradient_data():
+    """The fast path never re-fetches ids 0-5, and values come from the
+    names list, not palx."""
+    cat = PaletteCatalog.from_device(NAMES_16, {})
+    assert cat.id_of(BUILTIN_PALETTES[3]) == 3
+    with pytest.raises(ValueError, match="no gradient stops"):
+        cat.gradient(3)
 
 
-def test_device_palettes_name_collision_warns_and_keeps_both_in_pal():
-    names = ["Default"] * 90
-    names[80] = "Fire"
-    names[81] = "fire"  # normalizes to the same attribute name as 80
-    with pytest.warns(RuntimeWarning, match="name collision"):
-        dp = DevicePalettes(names, {80: CUSTOM_A, 81: CUSTOM_B})
-    assert 80 in dp._pal and 81 in dp._pal
-    assert dp.fire.id == 80  # first one seen wins the attribute
+def test_v16_customs_count_down_from_200_and_usermods_from_255():
+    cat = PaletteCatalog.from_device(NAMES_16, {200: CUSTOM_A, 199: CUSTOM_B, 255: CUSTOM_A}, info=V16)
+    assert cat[200] == value("Custom0") and cat[199] == value("Custom1")
+    assert cat[255] == value("Usermod255", "usermod")
+    assert cat.gradient(cat.Custom1).stops == CUSTOM_B
 
 
-def test_device_palettes_repr():
-    dp = DevicePalettes(["Default"], {0: [], 200: CUSTOM_A})
-    r = repr(dp)
-    assert "1 palettes" in r
-    assert "1 state-defined" in r
+def test_pre_v16_customs_count_down_from_255():
+    info = {"ver": "0.15.3", "cpalcount": 2, "umpalcount": 0}
+    cat = PaletteCatalog.from_device(NAMES_15, {255: CUSTOM_A, 254: CUSTOM_B}, info=info)
+    assert cat[255] == value("Custom0") and cat[254] == value("Custom1")
 
 
-# ---------------------------------------------------------------------------
-# DevicePalettes.build_distance_data() / nearest()
-# ---------------------------------------------------------------------------
+def test_the_same_slot_is_one_value_on_either_side_of_16():
+    old = PaletteCatalog.from_device(NAMES_15, {255: CUSTOM_A}, info={"ver": "0.15.3", "cpalcount": 1})
+    new = PaletteCatalog.from_device(NAMES_16, {200: CUSTOM_A}, info={"ver": "16.0.1", "cpalcount": 1})
+    assert old[255] == new[200]
+    assert (old.id_of(new[200]), new.id_of(old[255])) == (255, 200)
 
 
-def _make_device_palettes(n: int) -> DevicePalettes:
+def test_without_info_ids_are_classified_by_range():
+    cat = PaletteCatalog.from_device(["Default"], {200: CUSTOM_A, 201: CUSTOM_B})
+    assert cat[200] == value("Custom0")
+    assert cat[201] == value("Usermod201", "usermod")
+
+
+def test_synced_customs_take_their_names():
+    data = {200: CUSTOM_A, 199: CUSTOM_B, 198: CUSTOM_A}
+    info = {"ver": "16.0.1", "cpalcount": 3}
+    cat = PaletteCatalog.from_device(NAMES_16, data, info=info, synced_names={0: "dusk", 1: ""})
+    assert cat.Dusk == Palette("dusk", "Dusk", "custom")
+    assert cat["dusk"] is cat.Dusk
+    assert cat.Custom1.name == "" and cat.Custom2.name == ""
+    assert "Custom0" not in cat
+    assert cat.synced == {200, 199}
+    assert (cat._identity(200), cat._identity(199), cat._identity(198)) == ("Dusk", "Custom1", None)
+
+
+def test_customs_list_in_slot_order_after_builtins():
+    data = {198: CUSTOM_A, 200: CUSTOM_A, 199: CUSTOM_B, 255: CUSTOM_A}
+    cat = PaletteCatalog.from_device(["Default"], data, info={"ver": "16.0.1", "cpalcount": 3, "umpalcount": 1})
+    assert [p.key for p in cat] == ["Default", "Custom0", "Custom1", "Custom2", "Usermod255"]
+
+
+def test_builtin_ids_with_info_do_not_warn():
+    """Only an id outside both the names list and the firmware's custom/
+    usermod counts warns."""
+    data = {i: CUSTOM_A for i in range(6, 72)}
+    data[200] = CUSTOM_B
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        cat = PaletteCatalog.from_device(NAMES_16, data, info={"ver": "16.0.1", "cpalcount": 1})
+    assert all(cat[i].kind == "builtin" for i in range(6, 72))
+
+
+def test_unpredicted_id_warns_and_falls_back_to_range_guess():
+    with pytest.warns(RuntimeWarning, match="wasn't predicted"):
+        cat = PaletteCatalog.from_device([], {200: CUSTOM_A}, info={"ver": "16.0.1", "cpalcount": 0})
+    assert cat[200] == value("Custom0")
+
+
+def test_identifier_collision_warns_and_keeps_the_first():
+    names = NAMES_16[:6] + ["Fire", "fire!"]
+    with pytest.warns(RuntimeWarning, match="both named 'Fire'"):
+        cat = PaletteCatalog.from_device(names, {6: CUSTOM_A, 7: CUSTOM_B})
+    assert cat.id_of(cat.Fire) == 6
+    assert cat[7].key == "Fire" and cat.gradient(7).stops == CUSTOM_B
+
+
+def test_unknown_builtin_names_get_runtime_values():
+    names = NAMES_16 + ["Neon Dream"]
+    cat = PaletteCatalog.from_device(names, {})
+    assert cat.NeonDream == Palette("Neon Dream", "NeonDream", "builtin")
+    assert cat.id_of("Neon Dream") == 72
+
+
+def test_lookups_by_attribute_name_identifier_and_id():
+    cat = Palettes.from_device(NAMES_16, {})
+    assert cat["Red & Blue"] is cat["RedAndBlue"] is cat.RedAndBlue is cat[16]
+    assert "Lava" in cat and cat.Lava in cat and 71 in cat
+    assert "RedAndBlue" in dir(cat)
+    assert len(cat) == 72
+
+
+def test_missing_palettes_explain_themselves():
+    cat = PaletteCatalog.from_device(NAMES_15, {}, info={"ver": "0.15.3"}, label="t1")
+    with pytest.raises(AttributeError, match=r"t1 \(WLED 0.15.3\) doesn't report TrafficLight \(WLED 16.0.0\+\)"):
+        cat.TrafficLight
+    with pytest.raises(ValueError, match="doesn't report TrafficLight"):
+        cat.id_of(BUILTIN_PALETTES[71])
+    with pytest.raises(KeyError, match="did you mean Lava"):
+        cat["Lavaa"]
+    with pytest.raises(ValueError, match="has no palette 'Dusk'"):
+        cat.id_of(value("Dusk"))
+    with pytest.raises(KeyError, match="no palette id 200"):
+        cat[200]
+
+
+def test_id_of_checks_the_kind_not_just_the_identifier():
+    cat = PaletteCatalog.from_device(["Default"], {200: CUSTOM_A}, info={"ver": "16.0.1", "cpalcount": 1})
+    with pytest.raises(ValueError):
+        cat.id_of(value("Custom0", "usermod"))
+
+
+# --- the installation's merged catalog ------------------------------------------------
+
+
+def test_merged_catalog_offers_every_controllers_palettes():
+    t0 = Palettes.from_device(NAMES_16, {200: CUSTOM_A}, info={"ver": "16.0.1", "cpalcount": 1})
+    t1 = Palettes.from_device(NAMES_15, {}, info={"ver": "0.15.3"})
+    inst = Palettes.merged(lambda: {"t0": t0, "t1": t1})
+    assert inst.TrafficLight == BUILTIN_PALETTES[71]
+    assert inst.Custom0 == value("Custom0")
+    assert [p.kind for p in inst][-1] == "custom"
+    assert len(inst) == 73
+    with pytest.raises(TypeError, match="differ between controllers"):
+        inst[200]
+    with pytest.raises(TypeError, match="resolves per controller"):
+        inst.id_of(inst.Lava)
+    with pytest.raises(AttributeError, match="no controller reports TrafficLight"):
+        Palettes.merged(lambda: {"t1": t1}).TrafficLight
+
+
+def test_merged_catalog_follows_a_controllers_new_catalog():
+    catalogs = {"t0": Palettes.from_device(NAMES_16, {})}
+    inst = Palettes.merged(lambda: catalogs)
+    assert "Custom0" not in inst
+    catalogs["t0"] = Palettes.from_device(NAMES_16, {200: CUSTOM_A}, info={"ver": "16.0.1", "cpalcount": 1})
+    assert inst.Custom0 == value("Custom0")
+
+
+def test_merged_catalog_skips_controllers_without_palettes():
+    inst = Palettes.merged(lambda: {"t0": None, "t1": Palettes.from_device(NAMES_16, {})})
+    assert inst.Lava == BUILTIN_PALETTES[8]
+
+
+# --- build_distance_data() / nearest() ------------------------------------------------
+
+
+def _catalog(n: int) -> PaletteCatalog:
     data = {
         200 - i: [[0, (i * 37) % 255, 0, 0], [255, (i * 53 + 40) % 255, 0, 255]]
         for i in range(n)
     }
-    return DevicePalettes([], data)
+    return PaletteCatalog.from_device([], data)
 
 
-def test_build_distance_data_calls_distance_once_per_direction():
-    """build_distance_data() deliberately calls Palette.distance() in
-    both directions for every unordered pair (n*(n-1) total, not
-    n*(n-1)/2) -- see its docstring and the orientation-label test below
-    for why one direction per pair isn't enough. This confirms it calls
-    no more than that (e.g. re-deriving a direction's result more than
-    once)."""
-    dp = _make_device_palettes(6)
+def _count_distance_calls(monkeypatch):
     calls = {"n": 0}
-    original = Palette.distance
+    original = PaletteGradient.distance
 
-    def counting_distance(self, other):
+    def counting(self, other):
         calls["n"] += 1
         return original(self, other)
 
-    Palette.distance = counting_distance
-    try:
-        dp.build_distance_data()
-    finally:
-        Palette.distance = original
+    monkeypatch.setattr(PaletteGradient, "distance", counting)
+    return calls
 
-    n = len(dp._pal)
+
+def test_build_distance_data_calls_distance_once_per_direction(monkeypatch):
+    """Both directions of every pair (n*(n-1)), no more: orientation
+    labels differ by direction."""
+    cat = _catalog(6)
+    calls = _count_distance_calls(monkeypatch)
+    cat.build_distance_data()
+    n = len(cat.gradients)
     assert calls["n"] == n * (n - 1)
 
 
-def test_build_distance_data_labels_each_neighbor_from_its_own_perspective():
-    """Each palette's neighbor entries are labeled from that palette's own
-    perspective. The `d` value is the same either way, but the
-    orientation label -- and the rev flag(s) it implies -- is only
-    meaningful from the perspective of whichever palette is listed
-    first. A neighbor entry filed under palette P's own list must be
-    phrased as P (or P reversed) merging into the neighbor, not the
-    neighbor merging into P."""
-    dp = _make_device_palettes(5)
-    dp.build_distance_data()
-    for pid, pal in dp._pal.items():
-        for entry in dp.distance_data[pal.name]:
-            # Palette.distance() carries the orientation label in
-            # "description"; "name" is the neighbor palette's own name.
-            assert entry["name"] == dp._pal[entry["id"]].name
-            first_token = entry["description"].split("->")[0]
-            assert first_token in (pal.name, f"rev({pal.name})")
+def test_neighbors_are_labeled_from_their_own_palettes_perspective():
+    """A neighbor entry filed under P reads as P (or P reversed) merging
+    into the neighbor, not the other way round."""
+    cat = _catalog(5)
+    cat.build_distance_data()
+    for g in cat.gradients.values():
+        for entry in cat.distance_data[g.name]:
+            assert entry["name"] == cat.gradients[entry["id"]].name
+            assert entry["description"].split("->")[0] in (g.name, f"rev({g.name})")
+        assert g.neighbors == cat.distance_data[g.name]
 
 
-def test_build_distance_data_caps_neighbors_at_top_n():
-    dp = _make_device_palettes(8)
-    assert dp.build_distance_data(top_n=3) is None  # results live on the object
-    for name, neighbors in dp.distance_data.items():
+def test_build_distance_data_caps_and_sorts_neighbors():
+    cat = _catalog(8)
+    assert cat.build_distance_data(top_n=3) is None
+    for neighbors in cat.distance_data.values():
         assert len(neighbors) <= 3
-        # sorted ascending by distance
         assert [e["d"] for e in neighbors] == sorted(e["d"] for e in neighbors)
 
 
 def test_build_distance_data_default_top_n_is_10():
-    dp = _make_device_palettes(15)
-    dp.build_distance_data()
-    for neighbors in dp.distance_data.values():
-        assert len(neighbors) <= 10
+    cat = _catalog(15)
+    cat.build_distance_data()
+    assert all(len(n) <= 10 for n in cat.distance_data.values())
 
 
-def test_nearest_reads_from_last_build_distance_data_call():
-    dp = _make_device_palettes(5)
-    dp.build_distance_data(top_n=5)
-    name = next(iter(dp.distance_data))
-    all_neighbors = dp.nearest(name)
-    top_1 = dp.nearest(name, n=1)
-    assert top_1 == all_neighbors[:1]
+def test_nearest_reads_the_last_build_by_value_or_name():
+    cat = _catalog(5)
+    cat.build_distance_data(top_n=5)
+    assert cat.nearest(cat.Custom0, n=1) == cat.nearest("Custom0")[:1]
+    assert cat.nearest("NoSuchPalette") == []
 
 
-def test_build_distance_data_distance_data_by_id_predefined_before_build():
-    """Same principle as distance_data itself: id-keyed, untrimmed
-    distance_data_by_id (what a PaletteIndexStore BB cache is extracted
-    from -- see Device.build_distance_data()) is a clear empty dict before
-    build_distance_data() has ever run, not an AttributeError."""
-    dp = _make_device_palettes(3)
-    assert dp.distance_data_by_id == {}
+def test_distance_data_is_empty_before_a_build():
+    cat = _catalog(3)
+    assert cat.distance_data == {} and cat.distance_data_by_id == {}
+    assert cat.nearest("Custom0") == []
 
 
-def test_build_distance_data_populates_distance_data_by_id_untrimmed():
-    """distance_data_by_id holds the FULL per-id neighbor list (not
-    top_n-trimmed, not sorted) -- a top_n=2 build still exposes every
-    other palette's entry here, since a PaletteIndexStore cache built at
-    one top_n needs to stay valid for a later build at a different one."""
-    dp = _make_device_palettes(6)
-    dp.build_distance_data(top_n=2)
-    for pid, entries in dp.distance_data_by_id.items():
-        assert len(entries) == 5  # every OTHER palette, not capped at top_n
+def test_distance_data_by_id_is_untrimmed():
+    """A PaletteIndexStore cache built at one top_n must stay valid at
+    another, so the id-keyed data keeps every neighbor."""
+    cat = _catalog(6)
+    cat.build_distance_data(top_n=2)
+    assert all(len(entries) == 5 for entries in cat.distance_data_by_id.values())
 
 
-def test_cached_bb_skips_recomputing_pairs_where_both_ids_are_cached():
-    """The actual BB/MM/BM split: pairs where BOTH ids are keys of
-    cached_bb are never re-passed through Palette.distance() -- only
-    pairs touching at least one id NOT in cached_bb are computed."""
-    dp = _make_device_palettes(6)
-    ids = list(dp._pal)
-    bb_ids = ids[:4]  # pretend these 4 are "built-in"
+def test_cached_bb_skips_pairs_where_both_ids_are_cached(monkeypatch):
+    cat = _catalog(6)
+    cat.build_distance_data()
+    bb_ids = list(cat.gradients)[:4]
+    cached_bb = {pid: cat.distance_data_by_id[pid] for pid in bb_ids}
 
-    # First build with no cache -- also captures the real neighbor data
-    # for the bb_ids, which is what a real caller would extract to build
-    # a cache from (Device.build_distance_data() does exactly this).
-    dp.build_distance_data()
-    cached_bb = {pid: dp.distance_data_by_id[pid] for pid in bb_ids}
-
-    original = Palette.distance
-    calls = {"n": 0}
-
-    def counting_distance(self, other):
-        calls["n"] += 1
-        return original(self, other)
-
-    Palette.distance = counting_distance
-    try:
-        dp2 = _make_device_palettes(6)
-        dp2.build_distance_data(cached_bb=cached_bb)
-    finally:
-        Palette.distance = original
-
-    n = len(ids)
-    bb = len(bb_ids)
-    # Only pairs touching at least one non-bb id get computed, both
-    # directions -- same n*(n-1) convention the existing "calls once per
-    # direction" test uses, just restricted to the non-fully-cached pairs.
+    calls = _count_distance_calls(monkeypatch)
+    _catalog(6).build_distance_data(cached_bb=cached_bb)
+    n, bb = 6, len(bb_ids)
     assert calls["n"] == n * (n - 1) - bb * (bb - 1)
 
 
-def test_cached_bb_reuses_exact_cached_entries_for_bb_pairs():
-    """Not just fewer calls -- the reused entries for a fully-cached pair
-    must be the SAME data the fresh computation would have produced (this
-    is what makes it safe to skip recomputation at all)."""
-    dp_full = _make_device_palettes(6)
-    dp_full.build_distance_data()
-    ids = list(dp_full._pal)
-    bb_ids = ids[:4]
-    cached_bb = {pid: dp_full.distance_data_by_id[pid] for pid in bb_ids}
+def test_cached_bb_labels_are_derived_not_read_from_the_cache():
+    """The cache's data is ids, distances and orientation; names and
+    commands come from the catalog, so they can't go stale."""
+    full = _catalog(4)
+    full.build_distance_data()
+    stale = {
+        pid: [{**e, "name": "old_name", "description": "old", "command": "old"} for e in entries]
+        for pid, entries in full.distance_data_by_id.items()
+    }
+    cached = _catalog(4)
+    cached.build_distance_data(cached_bb=stale)
+    assert cached.distance_data == full.distance_data
 
-    dp_cached = _make_device_palettes(6)
-    dp_cached.build_distance_data(cached_bb=cached_bb)
 
+def test_cached_bb_entries_match_a_fresh_computation():
+    full = _catalog(6)
+    full.build_distance_data()
+    bb_ids = list(full.gradients)[:4]
+    cached = _catalog(6)
+    cached.build_distance_data(cached_bb={pid: full.distance_data_by_id[pid] for pid in bb_ids})
     for pid in bb_ids:
-        got = {(e["id"], e["d"]) for e in dp_cached.distance_data_by_id[pid]}
-        want = {(e["id"], e["d"]) for e in dp_full.distance_data_by_id[pid]}
-        assert got == want
+        got = {(e["id"], e["d"]) for e in cached.distance_data_by_id[pid]}
+        assert got == {(e["id"], e["d"]) for e in full.distance_data_by_id[pid]}
 
 
-def test_cached_bb_none_computes_every_pair_fresh():
-    """Omitting cached_bb (the default) computes every pair fresh --
-    covered concretely here since test_build_distance_data_calls_
-    distance_once_per_direction already pins the exact call count with no
-    cached_bb passed at all."""
-    dp = _make_device_palettes(6)
-    dp.build_distance_data(cached_bb=None)
-    dp2 = _make_device_palettes(6)
-    dp2.build_distance_data()
-    assert dp.distance_data.keys() == dp2.distance_data.keys()
-
-
-def test_distance_data_predefined_before_build():
-    """Same principle as Device.palettes being pre-defined None: reading
-    .distance_data (or calling .nearest()) before build_distance_data()
-    has run should be a clear empty result, not an AttributeError."""
-    dp = _make_device_palettes(3)
-    assert dp.distance_data == {}
-    assert dp.nearest("anything") == []
-
-
-# ---------------------------------------------------------------------------
-# Version-aware custom/usermod palette id classification.
-#
-# 16.0.0+ firmware counts custom palettes down from id 200, with usermod
-# palettes at 201+. Pre-16.0.0 firmware counts down from 255 instead, and
-# has no separate usermod id range at all.
-# ---------------------------------------------------------------------------
+# --- firmware-version palette id classification ---------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -422,14 +471,7 @@ def test_parse_wled_version(ver, expected):
 
 @pytest.mark.parametrize(
     "version,expected",
-    [
-        (None, True),  # unknown -> default to the modern (16+) layout
-        ((16, 0, 0), True),
-        ((16, 0, 1), True),
-        ((17, 0, 0), True),
-        ((15, 0, 0), False),
-        ((0, 14, 0), False),
-    ],
+    [(None, True), ((16, 0, 0), True), ((16, 0, 1), True), ((17, 0, 0), True), ((15, 0, 0), False), ((0, 14, 0), False)],
 )
 def test_is_v16_plus(version, expected):
     assert _is_v16_plus(version) is expected
@@ -441,95 +483,19 @@ def test_classify_mutable_palette_ids_v16_plus_has_separate_usermod_range():
 
 
 def test_classify_mutable_palette_ids_pre_v16_counts_down_from_255():
-    # Pre-16 customs are NOT at 200-down.
     ids = _classify_mutable_palette_ids(cpalcount=3, umpalcount=5, version=(14, 0, 0))
     assert ids == {255: "custom", 254: "custom", 253: "custom"}
 
 
 def test_classify_mutable_palette_ids_pre_v16_ignores_umpalcount():
-    # No separate usermod range exists at all before 16.0.0 -- umpalcount
-    # is simply not applicable, not "zero usermod palettes."
-    ids = _classify_mutable_palette_ids(cpalcount=0, umpalcount=10, version=(15, 0, 0))
-    assert ids == {}
+    assert _classify_mutable_palette_ids(cpalcount=0, umpalcount=10, version=(15, 0, 0)) == {}
 
 
 def test_classify_mutable_palette_ids_usermod_capped_at_55():
     ids = _classify_mutable_palette_ids(cpalcount=0, umpalcount=999, version=(16, 0, 0))
-    usermod_ids = {pid for pid, ptype in ids.items() if ptype == "usermod"}
-    assert len(usermod_ids) == 55
-    assert usermod_ids == set(range(201, 256))
+    assert {pid for pid, t in ids.items() if t == "usermod"} == set(range(201, 256))
 
 
 def test_classify_mutable_palette_ids_unknown_version_defaults_to_v16_layout():
     ids = _classify_mutable_palette_ids(cpalcount=1, umpalcount=1, version=None)
     assert ids == {200: "custom", 255: "usermod"}
-
-
-def test_palette_accepts_explicit_ptype_and_custom_base():
-    # DevicePalettes (the only real caller) passes these through once it
-    # knows the device's firmware version -- confirm Palette itself trusts
-    # them over the id-range guess.
-    p = Palette(255, "", CUSTOM_A, ptype="custom", custom_base=255)
-    assert p.ptype == "custom"
-    assert p.name == "custom_0"
-
-
-def test_device_palettes_v16_device_counts_customs_down_from_200():
-    """A v16+ device (or a device with no version info at all) puts
-    customs at 200-down."""
-    info = {"ver": "16.0.1", "cpalcount": 2, "umpalcount": 1}
-    dp = DevicePalettes([], {200: CUSTOM_A, 199: CUSTOM_B, 255: CUSTOM_A}, info=info)
-    assert dp._pal[200].ptype == "custom" and dp._pal[200].name == "custom_0"
-    assert dp._pal[199].ptype == "custom" and dp._pal[199].name == "custom_1"
-    assert dp._pal[255].ptype == "usermod" and dp._pal[255].name == "usermod_255"
-
-
-def test_device_palettes_pre_v16_device_classifies_high_id_as_custom():
-    """On pre-16 firmware, a custom palette living at a high id (255-down,
-    not 200-down) is classified as 'custom', not misread as a
-    nonexistent/usermod id."""
-    info = {"ver": "14.0.0", "cpalcount": 2, "umpalcount": 0}
-    dp = DevicePalettes([], {255: CUSTOM_A, 254: CUSTOM_B}, info=info)
-    assert dp._pal[255].ptype == "custom"
-    assert dp._pal[255].name == "custom_0"
-    assert dp._pal[254].ptype == "custom"
-    assert dp._pal[254].name == "custom_1"
-
-
-def test_device_palettes_no_info_falls_back_to_id_range_guess():
-    """Callers that don't pass `info` get the version-blind id-range guess
-    (200-down customs, 201+ usermod)."""
-    dp = DevicePalettes(["Default"], {200: CUSTOM_A, 201: CUSTOM_B})
-    assert dp._pal[200].name == "custom_0"
-    assert dp._pal[201].name == "usermod_201"
-
-
-def test_device_palettes_builtin_ids_with_info_do_not_warn():
-    """A builtin id inside the known static range doesn't warn.
-
-    id_ptypes only maps custom/usermod ids (see
-    _classify_mutable_palette_ids()); it never predicts built-ins. So a
-    builtin id that falls inside the static range (id < len(names), i.e.
-    within device.palette_names) must NOT warn even though it's not in
-    id_ptypes -- only an id outside both the static range AND id_ptypes is
-    an anomaly worth surfacing (see the test right below)."""
-    names = ["pal_" + str(i) for i in range(16)]  # static_count == 16
-    info = {"ver": "16.0.1", "cpalcount": 1, "umpalcount": 0}
-    data = {i: CUSTOM_A for i in range(6, 16)}  # every builtin id, 6..15
-    data[200] = CUSTOM_B  # one real custom, correctly predicted by cpalcount=1
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        dp = DevicePalettes(names, data, info=info)
-    assert all(dp._pal[i].ptype == "builtin" for i in range(6, 16))
-    assert dp._pal[200].ptype == "custom"
-
-
-def test_device_palettes_unclassified_id_warns_and_falls_back():
-    """A palx id the firmware-reported counts didn't predict (counts and
-    palx data disagreeing) isn't dropped -- it falls back to the
-    version-blind id-range guess and surfaces the anomaly via a warning."""
-    info = {"ver": "16.0.1", "cpalcount": 0, "umpalcount": 0}
-    with pytest.warns(RuntimeWarning, match="wasn't predicted"):
-        dp = DevicePalettes([], {200: CUSTOM_A}, info=info)
-    assert dp._pal[200].ptype == "custom"
-    assert dp._pal[200].name == "custom_0"

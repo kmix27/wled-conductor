@@ -89,7 +89,7 @@ class PaletteBuilder:
         *,
         name: str = "",
         targets: Optional[list[str]] = None,
-        sync_id: Optional[int] = None,
+        slot: Optional[int] = None,
     ):
         """Build the widget and draw the initial preview.
 
@@ -97,18 +97,19 @@ class PaletteBuilder:
             installation: The installation to push to.
             stops: Initial `(position, Colors member)` pairs. Defaults to
                 a two-stop black-to-white gradient.
-            name: Initial name for the synced-palette store.
+            name: Initial name for the palette (see
+                `Installation.push_palette()`).
             targets: Controllers `push_palette()` writes to. Defaults to
                 all, per `push_palette()`.
-            sync_id: The custom-palette id to push to. Defaults to
-                `push_palette()`'s auto-picked id.
+            slot: The custom-palette slot to push to. Defaults to
+                `push_palette()`'s choice.
         """
         import ipywidgets as widgets  # optional dependency, lazy import
 
         self._widgets = widgets
         self._installation = installation
         self._targets = targets
-        self._sync_id = sync_id
+        self._slot = slot
         self._last_task: Optional["asyncio.Task"] = None
 
         stops = stops if stops is not None else [(0, Colors.BLACK), (255, Colors.WHITE)]
@@ -206,7 +207,7 @@ class PaletteBuilder:
             return
         try:
             result = await self._installation.push_palette(
-                stops, self.name_box.value, targets=self._targets, sync_id=self._sync_id
+                stops, self.name_box.value, targets=self._targets, slot=self._slot
             )
             with self.output:
                 print(result)

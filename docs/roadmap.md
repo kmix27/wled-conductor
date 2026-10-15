@@ -50,30 +50,6 @@ place.
 
 ## Planned features
 
-- **Palette values, merged from `Device` to `Installation` like
-  effects.** `Device.palettes` already names every palette a controller
-  has; give it the effects' shape: built-in palettes as generated,
-  checked-in definitions (they're fixed per firmware release, like
-  effects), with each controller's live data deciding what's offered
-  and at which id. A palette value names the
-  palette, not its id: `inst.palettes.Lava`, `inst.palettes["Red &
-  Blue"]`, or a synced custom palette by its store name. `pal()` and
-  `seg(pal=...)` take it, and each matched controller resolves it to its
-  own id before anything is queued, failing the call if one lacks it.
-  `Device.palettes` stays per-controller with ids; `Installation.palettes`
-  merges them. Built-ins (0-70) and the state-defined palettes resolve
-  to the same id everywhere, so the payoff is custom palettes: resolving
-  through `SyncedPaletteStore` per controller would let one synced
-  palette sit at different ids on pre-16 and 16+ controllers, which
-  `push_palette()` refuses today, and drift could compare custom `pal`
-  by identity (`DiffContext.palette_identity`). Open: one identifier
-  convention for effects and palettes (`DevicePalettes` attributes are
-  lowercase today; effect classes are PascalCase); whether a palette,
-  having no parameters, wants a class per palette or typed name-keyed
-  values on a generated `Palettes` catalog; names for custom palettes WLED leaves unnamed (store name,
-  else `custom_<id>`); and how this meets matching independently
-  created custom palettes (below), which would let near-duplicates
-  resolve to one value.
 - **Mark boundaries from existing segments.** A new user whose
   controllers already have segments cut at the physical boundaries
   (made in WLED's own UI) shouldn't have to find every boundary again
@@ -102,7 +78,10 @@ place.
   to group more than two controllers. Needs a real-hardware noise-floor
   measurement before a threshold can be chosen, and must not match
   WLED's gray placeholder palettes. `DiffContext.palette_identity` is
-  the hook; cross-device custom palettes are `UNRESOLVED` until then.
+  the hook (it resolves synced palettes by name today); unsynced
+  cross-device custom palettes are `UNRESOLVED` until then. Matched
+  palettes would be recorded in `SyncedPaletteStore` under one name, so
+  they resolve to one palette value.
 - **Preset content drift.** `sync_coverage()` only checks the store's own
   records. The `LOOK` diff kind is the building block for comparing
   preset content across controllers; automated content replay for
@@ -115,8 +94,9 @@ place.
 ## Needs real-hardware confirmation
 
 - `push_palette()`/`propagate_palette()`/`PaletteBuilder`: that the
-  upload lands, the id math matches the device's `/json/palx`, and the
-  terminal stop prevents the fade to white. Use `wled_fleet_probe.py`.
+  upload lands, the slot-to-id math matches the device's `/json/palx`
+  on both pre-16 and 16+ firmware, and the terminal stop prevents the
+  fade to white. Use `wled_fleet_probe.py`.
 - The preset-load refresh in `Device.update()`: WLED's `handlePresets()`
   timing race is unconfirmed, and a running playlist's ongoing changes
   aren't tracked.

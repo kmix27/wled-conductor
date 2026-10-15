@@ -104,7 +104,7 @@ Not every difference is a problem. Each field difference carries a
 | `IGNORE` | Differs, but nothing visible changes | a speed setting on an effect that has no speed |
 | `INFO` | Worth showing, never makes two things unequal | a field the firmware doesn't report |
 | `PER_DEVICE` | Legitimate per-controller tuning | segment brightness |
-| `UNRESOLVED` | Can't tell whether the values mean the same thing | a custom palette compared across controllers |
+| `UNRESOLVED` | Can't tell whether the values mean the same thing | a custom palette compared across controllers, not shared with `push_palette()` |
 | `DRIFT` | Probably changed outside wled-conductor | the grouping edit above |
 | `BLOCK` | Not the same segment at all | its start or stop moved |
 

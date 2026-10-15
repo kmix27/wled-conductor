@@ -28,8 +28,6 @@ from wled_conductor.models import (
     Bus,
     Segment,
     State,
-    Palette,
-    DevicePalettes,
     _classify_mutable_palette_ids,
     _is_v16_plus,
     _parse_wled_version,
@@ -51,7 +49,9 @@ from wled_conductor.effect_defs import Effects
 from wled_conductor._async import _fetch_sequential
 from wled_conductor.const import APIRoutes as API
 from wled_conductor.const import PaletteConstants as PC
-from wled_conductor.palette_sync import _ensure_terminal_stop
+from wled_conductor.palette_defs import Palettes
+from wled_conductor.palette_sync import SyncedPaletteStore, _ensure_terminal_stop
+from wled_conductor.palettes import Palette
 
 
 def _json_response_complete(resp) -> bool:
@@ -120,6 +120,9 @@ class Device:
             device_state_store (optional): Where applied layouts are
                 recorded (see `device_state`). Defaults to `None`, which
                 disables recording.
+            synced_palette_store (optional): The `SyncedPaletteStore`
+                that names this controller's synced custom palettes.
+                Defaults to `None`, which leaves them unnamed.
         """
         self.ip = kwargs["ip"]
         """The controller's IP address or hostname."""
@@ -206,8 +209,19 @@ class Device:
         """Physical outputs from `/json/cfg`; `None` until `fetch_buses()`."""
         self.palette_data: Optional[dict[int, list]] = None
         """`{palette_id: raw_gradient_stops}`; `None` until palettes exist."""
-        self.palettes: Optional[DevicePalettes] = None
-        """This device's palettes; `None` until built (`create()` does it)."""
+        self._synced_palette_store: Optional[SyncedPaletteStore] = kwargs.get("synced_palette_store")
+        self.palettes: Optional[Palettes] = None
+        """This controller's palettes, with ids and gradient stops.
+
+        `d.palettes.Lava` is a palette value for `set_pal()`;
+        `d.palettes[8]` and `d.palettes["Red & Blue"]` look palettes up
+        by id or name, `d.palettes.id_of(...)` resolves a value from any
+        catalog, and `d.palettes.gradient(...)` holds its stops. Custom
+        palettes are named from the synced-palette store. `None` until
+        built (`create()` does it; `update_palettes()` rebuilds it).
+        See `Installation.palettes` for every controller's palettes, and
+        [Effects and palettes](../guides/looks.md#effects-and-palettes).
+        """
 
 
     def __repr__(self) -> str:
@@ -217,31 +231,38 @@ class Device:
     def _keep_last_n(l:list[any],n:int ) -> list[any]:
         return l[:n]
 
-    def _expand_effect(self, kwargs: dict) -> dict:
-        """Replace an effect value under `fx` with this controller's fields.
+    def _resolve_values(self, kwargs: dict) -> dict:
+        """Replace effect and palette values with this controller's fields.
 
         Args:
             kwargs: `Segment` field updates, possibly with an `Effect`
-                as `fx`.
+                as `fx` or a `Palette` as `pal`.
 
         Returns:
-            The updates with `fx` as an id and the effect's parameters
-            as slot keys; `kwargs` unchanged if `fx` isn't an `Effect`.
+            The updates with `fx` and `pal` as this controller's ids and
+            the effect's parameters as slot keys; `kwargs` unchanged if
+            neither holds a value.
 
         Raises:
-            ValueError: If this controller lacks the effect or a set
-                parameter, or a parameter is also given as a slot key.
+            ValueError: If this controller lacks the effect, a set
+                parameter or the palette, or a parameter is also given as
+                a slot key.
         """
-        effect = kwargs.get("fx")
-        if not isinstance(effect, Effect):
-            return kwargs
-        fields = self.fx.seg_fields(effect)
-        clash = sorted((set(fields) - {"fx"}) & set(kwargs))
-        if clash:
-            raise ValueError(
-                f"{clash} set both by {effect!r} and as keywords; set each once"
-            )
-        return {**kwargs, **fields}
+        effect, palette = kwargs.get("fx"), kwargs.get("pal")
+        out = dict(kwargs)
+        if isinstance(palette, Palette):
+            if self.palettes is None:
+                raise ValueError(f"{self.ctrl_name or self.ip}: palettes aren't built yet")
+            out["pal"] = self.palettes.id_of(palette)
+        if isinstance(effect, Effect):
+            fields = self.fx.seg_fields(effect)
+            clash = sorted((set(fields) - {"fx"}) & set(kwargs))
+            if clash:
+                raise ValueError(
+                    f"{clash} set both by {effect!r} and as keywords; set each once"
+                )
+            out.update(fields)
+        return out
 
     @property
     def maxseg(self) -> Optional[int]:
@@ -301,6 +322,9 @@ class Device:
             palette_index_store (optional): A `PaletteIndexStore` for
                 palette caching. Defaults to one at
                 `~/.wled_conductor/palette_index.json`.
+            synced_palette_store (optional): The `SyncedPaletteStore`
+                that names synced custom palettes. Defaults to one at
+                `~/.wled_conductor/synced_palettes.json`.
 
         Returns:
             The connected device.
@@ -329,12 +353,14 @@ class Device:
                 "_json_response_complete()'s docstring."
             )
         store = kwargs.get("device_state_store")
+        synced = kwargs.get("synced_palette_store")
         self = cls(
             ip=ip,
             _base=async_base,
             _fxdata=async_fxdata,
             _presets=async_presets,
             device_state_store=store if store is not None else DeviceStateStore(),
+            synced_palette_store=synced if synced is not None else SyncedPaletteStore(),
         )
         self._seed_applied_layout()
         await self.update_palettes(store=kwargs.get("palette_index_store"))
@@ -522,7 +548,7 @@ class Device:
         """The id this device's custom palettes count down from.
 
         200 on firmware 16.0.0+ (or an unknown version), 255 before --
-        same rule `DevicePalettes`/`_classify_mutable_palette_ids()` use,
+        same rule `_classify_mutable_palette_ids()` uses,
         exposed here so `write_custom_palette()`/`Installation.
         push_palette()` don't have to re-derive it.
         """
@@ -585,7 +611,7 @@ class Device:
         here is never missing the terminal 255 stop WLED's parser
         requires (see `palette_sync.py`). No reboot needed -- firmware
         reloads custom palettes live on upload -- but this device's own
-        `self.palette_data`/`self.palettes`/`self.info["cpalcount"]` are
+        `self.palette_data`/`self.palettes` are
         stale until refreshed; callers (`Installation.push_palette()`)
         follow up with `update_palettes()`.
 
@@ -595,7 +621,7 @@ class Device:
         Args:
             id: The custom palette id to write (e.g. 198).
             raw_stops: Gradient stops, `[[pos, r, g, b], ...]` (the same
-                shape `Palette._raw`/`/json/palx` use).
+                shape `PaletteGradient.stops`/`/json/palx` use).
 
         Raises:
             ValueError: If `id` is past this device's valid custom range
@@ -615,19 +641,19 @@ class Device:
         flat: list[int] = [v for stop in terminated for v in stop]
         body = json.dumps({"palette": flat}).encode("utf-8")
         await self._post_upload(f"palette{n}.json", body)
-        # Keep the local snapshot in step without a round-trip: the write just
-        # established this device's custom block runs id..custom_palette_base.
+        # Keep the local snapshot in step without a round-trip: the custom
+        # block now reaches at least down to id (an overwrite doesn't shrink it).
         if self.info is not None:
-            self.info["cpalcount"] = self.custom_palette_base - id + 1
+            self.info["cpalcount"] = max(self.info.get("cpalcount") or 0, n + 1)
 
-    async def setup_palette_index(self, store: Optional[PaletteIndexStore] = None) -> "DevicePalettes":
+    async def setup_palette_index(self, store: Optional[PaletteIndexStore] = None) -> Palettes:
         """Build palettes with a full `/json/palx` walk and cache the result.
 
         The slow path. Records where the mutable (custom/usermod) block
         starts and persists the static built-in block to a
         `PaletteIndexStore`, so later `update_palettes()` calls can skip
         it. Also builds distance-neighbor data (`top_n=10`), so every
-        palette has `.neighbors` from the first connect.
+        gradient has `.neighbors` from the first connect.
 
         Call this directly to force a full refresh when the cache can't be
         trusted for a reason `update_palettes()` can't detect: a custom
@@ -668,7 +694,7 @@ class Device:
             first_mutable_page = (max_page or 0) + 1
 
         self.palette_data = out
-        self.palettes = DevicePalettes(self.palette_names, self.palette_data, info=self.info)
+        self.palettes = self._build_palettes()
 
         builtin_data = {pid: raw for pid, raw in out.items() if 6 <= pid < static_count}
         store.set_index(
@@ -683,7 +709,7 @@ class Device:
         await self.build_distance_data(store=store, top_n=10)
         return self.palettes
 
-    async def update_palettes(self, store: Optional[PaletteIndexStore] = None) -> "DevicePalettes":
+    async def update_palettes(self, store: Optional[PaletteIndexStore] = None) -> Palettes:
         """Build palettes, reusing the cached built-in block when possible.
 
         The fast path, and what `create()` calls. If the cached static
@@ -694,7 +720,7 @@ class Device:
         falls back to `setup_palette_index()`.
 
         Always ends by rebuilding distance-neighbor data (`top_n=10`), so
-        every palette comes back with `.neighbors` populated. Built-in
+        every gradient comes back with `.neighbors` populated. Built-in
         pairs come from the cache; every pair touching a mutable palette
         is recomputed, since those may have changed.
 
@@ -706,8 +732,8 @@ class Device:
             The rebuilt palettes (also set on `self.palettes`).
 
         Note:
-            On the fast path `palettes.state_defined` may be empty, since
-            ids 0-5 are never re-fetched. Their content is never used.
+            Ids 0-5 are never re-fetched on the fast path: they have no
+            gradient stops.
 
         See Also:
             - [`setup_palette_index()`][setup_palette_index]: a full re-read.
@@ -729,20 +755,38 @@ class Device:
             out[pid] = raw
 
         self.palette_data = out
-        self.palettes = DevicePalettes(self.palette_names, self.palette_data, info=self.info)
+        self.palettes = self._build_palettes()
         await self.build_distance_data(store=store, top_n=10)
         return self.palettes
+
+    def _build_palettes(self) -> Palettes:
+        """Build this controller's palette catalog from `palette_data`.
+
+        Names custom palettes from the synced-palette store, if any.
+        """
+        synced = (
+            self._synced_palette_store.names_for(self.device_identity.key)
+            if self._synced_palette_store is not None
+            else {}
+        )
+        return Palettes.from_device(
+            self.palette_names,
+            self.palette_data or {},
+            info=self.info,
+            synced_names=synced,
+            label=self.ctrl_name or self.ip,
+        )
 
     async def build_distance_data(
         self, store: Optional[PaletteIndexStore] = None, top_n: int = 10
     ) -> None:
         """Build palette blend-neighbor data, reusing cached built-in pairs.
 
-        Wraps `DevicePalettes.build_distance_data()`. Built-in x built-in
+        Wraps `PaletteCatalog.build_distance_data()`. Built-in x built-in
         pairs never change, so they're cached in the `PaletteIndexStore`;
         pairs involving a mutable (custom/usermod) palette are always
         recomputed. Results are stored, not returned: read
-        `palettes.distance_data`, `palettes.nearest()` or each palette's
+        `palettes.distance_data`, `palettes.nearest()` or each gradient's
         `.neighbors`.
 
         Only each built-in's `top_n` nearest built-in neighbors are cached:
@@ -777,7 +821,7 @@ class Device:
 
         if not cache_usable and entry is not None:
             # (Re)cache each built-in's top_n nearest built-ins, never the full matrix.
-            bb_ids = {pid for pid, pal in self.palettes._pal.items() if pal.ptype == "builtin"}
+            bb_ids = {pid for pid, g in self.palettes.gradients.items() if g.ptype == "builtin"}
             bb_distance = {
                 pid: sorted(entries, key=lambda e: e["d"])[:top_n]
                 for pid, entries in self.palettes.distance_data_by_id.items()
@@ -894,6 +938,7 @@ class Device:
             label=self.ctrl_name or self.ip,
             identity=self.device_identity.key,
             mutable_palettes=mutable,
+            palette_identity=self.palettes._identity if self.palettes is not None else None,
         )
 
     async def changes_since(self, snapshot=None) -> StateDiff:
@@ -1051,7 +1096,7 @@ class Device:
         Returns:
             This device, for chaining.
         """
-        self.state.seg_id_update(self._target_seg(seg_id), self._expand_effect(dict(**kwargs)))
+        self.state.seg_id_update(self._target_seg(seg_id), self._resolve_values(dict(**kwargs)))
         return self
 
     def _state_kwargs(self, **kwargs):
@@ -1474,16 +1519,23 @@ class Device:
         """
         return self._seg_kwargs(seg_id, fx=fx)
 
-    def set_pal(self, pal: int, seg_id=None) -> "Device":
+    def set_pal(self, pal: Union[Palette, int], seg_id=None) -> "Device":
         """Queue a palette change.
 
         Args:
-            pal: Palette id (see `Segment.pal`).
+            pal: A palette value (`d.palettes.Lava`), resolved to this
+                controller's id, or a palette id (see `Segment.pal`).
             seg_id: Segment selector (see `Device`). Defaults to all
                 segments.
 
         Returns:
             This device, for chaining.
+
+        Raises:
+            ValueError: If this controller doesn't have the palette.
+
+        See Also:
+            - [`palettes`][palettes]: this controller's palettes.
         """
         return self._seg_kwargs(seg_id, pal=pal)
 
@@ -1525,7 +1577,8 @@ class Device:
                 Defaults to unchanged.
             sx (optional): Effect speed, 0-255. Defaults to unchanged.
             ix (optional): Effect intensity, 0-255. Defaults to unchanged.
-            pal (optional): Palette id. Defaults to unchanged.
+            pal (optional): A palette value (see `palettes`), resolved on
+                this controller, or a palette id. Defaults to unchanged.
             c1 (optional): Custom slider 1, 0-255. Defaults to unchanged.
             c2 (optional): Custom slider 2, 0-255. Defaults to unchanged.
             c3 (optional): Custom slider 3, 0-31. Defaults to unchanged.
