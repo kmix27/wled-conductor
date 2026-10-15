@@ -74,6 +74,20 @@ place.
   else `custom_<id>`); and how this meets matching independently
   created custom palettes (below), which would let near-duplicates
   resolve to one value.
+- **Mark boundaries from existing segments.** A new user whose
+  controllers already have segments cut at the physical boundaries
+  (made in WLED's own UI) shouldn't have to find every boundary again
+  with `ruler_sweep()`/`bisect_boundary()`. A supported import, e.g.
+  `inst.boundaries_from_segments(ctrl_name=None)`, would read each live
+  segment's `start`/`stop`, split segments that cross a bus, and record
+  `<stem>_start`/`<stem>_end` marks through `mark_boundary()`, so
+  `generate_layouts()` can rebuild the same cuts as a named layout.
+  Open: naming. WLED segment names (`n`) are free text, often absent or
+  duplicated across strings, so they need a mapping to stems (snake_case
+  them, ask, or default to `seg<id>`); identical names on different
+  buses are fine, since marks are per bus. Also open: whether the
+  imported cuts become a layout directly (adopting the live segments
+  as-is, no push), and how to handle gaps and overlaps between segments.
 - **Parameter sweep helpers** over effect values: `EffectParam` gives
   each control's slot, range and default. Open: fixed dwell vs.
   wait-for-advance vs. a live widget slider.
