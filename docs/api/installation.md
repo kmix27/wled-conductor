@@ -79,6 +79,7 @@ Queue changes on the segments a selector picks, across every controller. Nothing
       summary: false
       members:
         - seg
+        - fx
         - eff
         - pal
         - speed

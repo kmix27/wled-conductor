@@ -10,6 +10,8 @@ are for looking things up.
 |---|---|
 | Connect, build a look, switch layouts, save presets | [`Installation`](installation.md) |
 | Work with one controller | [`Device`](device.md) |
+| Set an effect and its parameters by name | [Effect classes](effects.md) |
+| Look up an effect's parameters and firmware support | [Effect reference](effect_defs.md) |
 | Know every segment or state field, with ranges | [`Segment` and `State`](models.md) |
 | Pick or define colors | [`Colors`](named_colors.md), [`Color`](colors.md) |
 | Read or edit the config in code | [`InstallationConfig`](config.md) |

@@ -114,10 +114,9 @@ async def first_look(inst: Installation):
     # --8<-- [start:look]
     from wled_conductor import Colors
 
-    glitter = inst.p0.effects.index("Glitter")
     await (
         inst.seg(where_tags="post", col=[Colors.Ivory], fx=0, bri=180)
-        .seg(where_tags="beam", fx=glitter, pal=11, sx=60)
+        .seg(where_tags="beam", fx=inst.fx.Glitter(speed=60), pal=11)
         .offsets("global_stagger", where_tags="beam")
         .seg(where_tags="street & beam", bri=255)
         .sync()

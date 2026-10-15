@@ -16,7 +16,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import warnings
-from typing import Optional
+from typing import Optional, Union
 
 import aiohttp
 from wled import WLED, WLEDInvalidResponseError
@@ -46,6 +46,8 @@ from wled_conductor.segment_diff import (
 from wled_conductor.palette_index import PaletteIndexStore
 from wled_conductor.device_state import AppliedLayout, DeviceStateStore
 from wled_conductor.parse_effect_metadata import parse_effects
+from wled_conductor.effects import Effect
+from wled_conductor.effect_defs import Effects
 from wled_conductor._async import _fetch_sequential
 from wled_conductor.const import APIRoutes as API
 from wled_conductor.const import PaletteConstants as PC
@@ -183,6 +185,22 @@ class Device:
         self.fxdata = kwargs['_fxdata']
         """The raw `/json/fxdata` response (effect parameter metadata)."""
         self._effects_metadata = parse_effects(self.effects, kwargs.get("_fxdata") or [])
+        self.fx: Effects = Effects.lazy(
+            lambda: Effects.from_metadata(
+                self._effects_metadata, self.ctrl_name or self.ip, (self.info or {}).get("ver")
+            )
+        )
+        """This controller's effect classes, generated from its fxdata.
+
+        Holds the effects this controller reports. `d.fx.Rainbow(speed=40)`
+        makes an effect value for `set_effect()`; `d.fx[9]` and
+        `d.fx["Sparkle+"]` look effects up by id or WLED name, and
+        `d.fx.params_of(...)` shows what this firmware has for one.
+        Built on first use.
+        See `Installation.fx` for the same effects across every
+        controller, and
+        [Effects](../guides/looks.md#effects-and-palettes).
+        """
         self._set_presets_values(kwargs['_presets'])
         self.buses: Optional[list[Bus]] = None
         """Physical outputs from `/json/cfg`; `None` until `fetch_buses()`."""
@@ -198,6 +216,32 @@ class Device:
     @staticmethod
     def _keep_last_n(l:list[any],n:int ) -> list[any]:
         return l[:n]
+
+    def _expand_effect(self, kwargs: dict) -> dict:
+        """Replace an effect value under `fx` with this controller's fields.
+
+        Args:
+            kwargs: `Segment` field updates, possibly with an `Effect`
+                as `fx`.
+
+        Returns:
+            The updates with `fx` as an id and the effect's parameters
+            as slot keys; `kwargs` unchanged if `fx` isn't an `Effect`.
+
+        Raises:
+            ValueError: If this controller lacks the effect or a set
+                parameter, or a parameter is also given as a slot key.
+        """
+        effect = kwargs.get("fx")
+        if not isinstance(effect, Effect):
+            return kwargs
+        fields = self.fx.seg_fields(effect)
+        clash = sorted((set(fields) - {"fx"}) & set(kwargs))
+        if clash:
+            raise ValueError(
+                f"{clash} set both by {effect!r} and as keywords; set each once"
+            )
+        return {**kwargs, **fields}
 
     @property
     def maxseg(self) -> Optional[int]:
@@ -1007,7 +1051,7 @@ class Device:
         Returns:
             This device, for chaining.
         """
-        self.state.seg_id_update(self._target_seg(seg_id), dict(**kwargs))
+        self.state.seg_id_update(self._target_seg(seg_id), self._expand_effect(dict(**kwargs)))
         return self
 
     def _state_kwargs(self, **kwargs):
@@ -1409,16 +1453,24 @@ class Device:
         """
         return self._state_kwargs(bri=val)
 
-    def set_effect(self, fx: int, seg_id=None) -> "Device":
-        """Queue an effect change.
+    def set_effect(self, fx: Union[Effect, int], seg_id=None) -> "Device":
+        """Queue an effect change, with its parameters.
 
         Args:
-            fx: Effect id (see `Segment.fx`).
+            fx: An effect value (`d.fx.Rainbow(speed=40)`), which also
+                sets the parameters it carries, or an effect id.
             seg_id: Segment selector (see `Device`). Defaults to all
                 segments.
 
         Returns:
             This device, for chaining.
+
+        Raises:
+            ValueError: If this controller lacks the effect or a
+                parameter the value sets.
+
+        See Also:
+            - [`fx`][fx]: this controller's effect classes.
         """
         return self._seg_kwargs(seg_id, fx=fx)
 
@@ -1469,7 +1521,8 @@ class Device:
                 [0, 0, 0]]`; each slot also accepts a `Color`, a
                 `named_colors.Colors` member, or a hex string. Defaults
                 to unchanged.
-            fx (optional): Effect id. Defaults to unchanged.
+            fx (optional): An effect value (see `fx`) or effect id.
+                Defaults to unchanged.
             sx (optional): Effect speed, 0-255. Defaults to unchanged.
             ix (optional): Effect intensity, 0-255. Defaults to unchanged.
             pal (optional): Palette id. Defaults to unchanged.

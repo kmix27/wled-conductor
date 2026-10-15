@@ -41,6 +41,12 @@ EFFECTS = [
     "Solid", "Blink", "Breathe", "Wipe", "Wipe Random", "Random Colors",
     "Sweep", "Dynamic", "Colorloop", "Rainbow", "Scan", "Scan Dual",
 ] + [f"Effect {i}" for i in range(12, 87)] + ["Glitter"]
+# Their real 16.0.1 fxdata; the placeholders are undeclared.
+FXDATA = [
+    "", "!,Duty cycle;!,!;!;01", "!;!,!;!;01", "!,!;!,!;!", "!;;!", "!,Fade time;;!;01",
+    "!,!;!,!;!", "!,!,,,,Smooth;;!", "!,Saturation;;!;01", "!,Size;;!",
+    "!,# of dots,,,,,Overlay;!,!,!;!", "!,# of dots,,,,,Overlay;!,!,!;!",
+] + [""] * 75 + ["!,!,,,,,Overlay;,,Glitter color;!;;pal=11,m12=0"]
 # The first dozen palettes, with their real WLED ids.
 PALETTES = [
     "Default", "* Random Cycle", "* Color 1", "* Colors 1&2", "* Color Gradient",
@@ -57,7 +63,7 @@ def _demo_blob(ip: str) -> dict:
     blob["info"].update({"ver": "16.0.1", "arch": "esp32", "cpalcount": 0, "umpalcount": 0})
     blob["effects"] = EFFECTS
     blob["palettes"] = PALETTES
-    blob["fxdata"] = [""] * len(EFFECTS)
+    blob["fxdata"] = FXDATA
     return blob
 
 

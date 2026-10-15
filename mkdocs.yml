@@ -131,6 +131,8 @@ nav:
       - Core:
           - Installation: api/installation.md
           - Device: api/device.md
+          - Effects: api/effects.md
+          - Effect reference: api/effect_defs.md
           - Models: api/models.md
           - Colors: api/colors.md
           - Named colors: api/named_colors.md

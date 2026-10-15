@@ -91,10 +91,38 @@ presets.
 
 ## Effects across firmware
 
-Effect ids can differ between firmware versions. Look effects up by
-name on a controller (`inst.p0.effects.index("Breathe")`) rather than
-hard-coding ids, and keep the controllers in one installation on the
-same version if you can.
+Effect ids differ between firmware versions. An effect value
+(`inst.fx.Breathe()`) names the effect instead, and each controller
+resolves it against its own effect list when it's queued: the id, the
+slot each parameter is on, and whether that firmware has the effect
+and parameter at all. A controller that doesn't fails the call before
+anything is queued.
+
+The effect classes are generated from every WLED release from 0.14.0
+(the first with effect metadata) to 16.0.1. Across those releases no
+effect was renamed, so a class means the same effect everywhere. What
+does change:
+
+- **Effects come and go.** 0.15.0 added Rotozoomer; 16.0.0 added the
+  particle-system effects and dropped Police and Meteor Smooth. Each
+  class's description gives its range.
+- **Controls get added.** Many effects gained sliders and checkboxes
+  in 0.15.0 and 16.0.0 (16.0.0 added Smear to a dozen 2D effects). Setting
+  one on a controller whose firmware lacks it raises an error naming
+  the controller and what it takes.
+- **Controls get relabelled.** Where only the label changed (Freqmatrix
+  `sensivity` to `sensitivity`, Rolling Balls `collisions` to
+  `collide`, ...), the class keeps the newer name and older firmware
+  resolves it. Where the control's behavior changed with it (Scanner's
+  `fade_rate` became `trail`, Scrolling Text's `overlay` became
+  `custom_font` on the same slot), the class has both names, each valid
+  only on its own releases.
+
+Effects a controller reports that aren't in the generated classes (a
+usermod, or firmware newer than 16.0.1) still work, through classes
+built from the controller's own metadata; editors just can't show
+their signatures. See
+[Building looks](../guides/looks.md#effects-and-palettes).
 
 ## Related
 

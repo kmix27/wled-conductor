@@ -66,7 +66,7 @@ import random
 import warnings
 from collections import defaultdict
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 
 from wled import WLEDConnectionError, WLEDInvalidResponseError
 
@@ -79,6 +79,8 @@ from wled_conductor.config import InstallationConfig, LayoutEntry, stem_tags
 from wled_conductor.colors import Color
 from wled_conductor.named_colors import Colors
 from wled_conductor.device import Device
+from wled_conductor.effects import Effect
+from wled_conductor.effect_defs import Effects
 from wled_conductor.layout_plan import LayoutPlan
 from wled_conductor.models import Segment, State
 from wled_conductor.segment_diff import (
@@ -160,6 +162,20 @@ class Installation:
         """`{ctrl_name: DeviceIdentity}` for connected controllers."""
         self.ctrl_by_identity_key: dict[str, str] = {}
         """`{DeviceIdentity.key: ctrl_name}`, the reverse of the above."""
+        self.fx: Effects = Effects.lazy(
+            lambda: Effects.merge({c.ctrl_name: c.fx for c in self.ctrl})
+        )
+        """Effect classes for every controller, merged by effect name.
+
+        `inst.fx.Rainbow(speed=40, size=200)` makes an effect value;
+        queue it with `eff()` or `seg(fx=...)`, and each matched
+        controller resolves it to its own effect id and slots. Offers
+        every effect at least one controller reports; each class takes
+        every parameter any supported firmware gives the effect. Built on
+        first use. `Device.fx` has one
+        controller's classes, with ids; see also
+        [Effects](../guides/looks.md#effects-and-palettes).
+        """
         for k, v in self._ctrl.items():
             self.ctrl.append(v)
             setattr(self, k, v)
@@ -2815,7 +2831,8 @@ class Installation:
                 [0, 0, 0]]`; each slot also accepts a `Color`, a
                 `named_colors.Colors` member, or a hex string. Defaults
                 to unchanged.
-            fx (optional): Effect id. Defaults to unchanged.
+            fx (optional): An effect value (see `fx`), resolved on each
+                controller, or an effect id. Defaults to unchanged.
             sx (optional): Effect speed, 0-255. Defaults to unchanged.
             ix (optional): Effect intensity, 0-255. Defaults to unchanged.
             pal (optional): Palette id. Defaults to unchanged.
@@ -2840,7 +2857,9 @@ class Installation:
             This installation, for chaining.
 
         Raises:
-            ValueError: If `tag_mode` is invalid.
+            ValueError: If `tag_mode` is invalid, or a matched controller
+                lacks the effect or a parameter an effect value sets
+                (nothing is queued).
             TagQuerySyntaxError: If `where_tags` doesn't parse.
 
         See Also:
@@ -2851,8 +2870,11 @@ class Installation:
             - [Building looks](../guides/looks.md)
         """
         targets = self._per_ctrl_targets(seg_kwd, seg_id, seg_tags, tag_mode, where_tags, exclude_kwd)
+        # Resolve an effect value on every target first, so a controller
+        # that lacks it fails the call before anything is queued.
+        per_ctrl = {cidx: self.ctrl[cidx]._expand_effect(kwargs) for cidx in targets}
         for cidx, sid in targets.items():
-            self.ctrl[cidx].set_seg_kwargs(sid, **kwargs)
+            self.ctrl[cidx].set_seg_kwargs(sid, **per_ctrl[cidx])
         return self
 
     def state(self, **kwargs) -> "Installation":
@@ -2903,7 +2925,7 @@ class Installation:
 
     def eff(
         self,
-        eff_id: int,
+        effect: Union[Effect, int],
         seg_kwd=None,
         seg_id=None,
         seg_tags=None,
@@ -2911,13 +2933,16 @@ class Installation:
         where_tags=None,
         exclude_kwd=None,
     ) -> "Installation":
-        """Queue an effect change on the selected segments.
+        """Queue an effect, with its parameters, on the selected segments.
 
-        Shorthand for `seg(fx=...)`, with the same selectors.
+        Shorthand for `seg(fx=...)`, with the same selectors. Use it to
+        put an effect in a chain on its own selection; to set it along
+        with other fields on one selection, pass it to `seg()`.
 
         Args:
-            eff_id: Effect id. Ids differ across firmware versions, so
-                check each controller's `effects` list.
+            effect: An effect value (`inst.fx.Rainbow(speed=40)`),
+                resolved on each matched controller, or an effect id.
+                Ids differ across firmware versions; a value doesn't.
             seg_kwd: A name substring, or a list matching any of them.
             seg_id: A per-controller segment selector (see `Device`), used
                 only when no other selector is given. Defaults to all
@@ -2930,10 +2955,15 @@ class Installation:
         Returns:
             This installation, for chaining.
 
+        Raises:
+            ValueError: If a matched controller lacks the effect or a
+                parameter the value sets (nothing is queued).
+
         See Also:
             - [`seg()`][seg]: several fields at once.
+            - [`fx`][fx]: the effect classes.
         """
-        return self.seg(seg_kwd, seg_id, seg_tags, tag_mode, where_tags, exclude_kwd, fx=eff_id)
+        return self.seg(seg_kwd, seg_id, seg_tags, tag_mode, where_tags, exclude_kwd, fx=effect)
 
     def pal(
         self,

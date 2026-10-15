@@ -204,6 +204,9 @@ controllers by tag, and the whole chain is pushed in one go:
   beam's rainbow a little further along than the last, across both
   controllers, so the colors roll the length of the pergola instead of
   every beam showing the same thing.
+- `inst.fx.Glitter(speed=60)` is the Glitter effect with its speed set.
+  Each controller turns it into its own effect id, so it works even if
+  their firmware numbers effects differently.
 - `Colors` holds WLED-ready named colors: the basic primaries plus the
   ~950 names from the xkcd color survey. See
   [Building looks](guides/looks.md).

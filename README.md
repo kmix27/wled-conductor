@@ -17,7 +17,7 @@ from wled_conductor import Colors, Installation
 
 inst = await Installation.load("pergola")
 await inst.set_layout("boundary").sync()
-breathe = inst.p0.effects.index("Breathe")
+breathe = inst.fx.Breathe()
 
 await (
     inst.seg(where_tags="beam", col=[Colors.Amber], fx=breathe)  # every beam, every controller

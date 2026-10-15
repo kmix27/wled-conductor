@@ -14,12 +14,11 @@ async def home():
     # Two controllers, p0 and p1, each wired to four strings of post and beam:
     inst = await Installation.load("pergola")
 
-    glitter = inst.p0.effects.index("Glitter")
     await (
         inst.set_layout("boundary")  # split every string into its post and beam
         # Every beam on both controllers: the Rainbow palette (11)
         # scrolling under white glitter.
-        .seg(where_tags="beam", fx=glitter, pal=11)
+        .seg(where_tags="beam", fx=inst.fx.Glitter(), pal=11)
         .offsets("global_stagger", where_tags="beam")  # each beam a step behind the last
         .seg(where_tags="post & street", bri=255)  # brighter posts by the street
         .sync()  # one concurrent push
@@ -97,12 +96,13 @@ async def find_colors(inst: Installation):
 
 async def effects(inst: Installation):
     # --8<-- [start:effects]
-    rainbow = inst.p0.effects.index("Rainbow")
-    print(rainbow)  # 9
+    rainbow = inst.fx.Rainbow(speed=40, size=200)
+    print(rainbow)  # Rainbow(speed=40, size=200)
+    print(inst.p0.fx.seg_fields(rainbow))  # {'fx': 9, 'sx': 40, 'ix': 200}
 
-    inst.eff(rainbow, where_tags="beam")             # same as seg(fx=rainbow, ...)
-    inst.speed(40, where_tags="beam")                # seg(sx=40, ...)
-    inst.seg(where_tags="beam", ix=200, pal=6)       # intensity and palette
+    inst.eff(rainbow, where_tags="beam")             # every beam, every controller
+    inst.seg(where_tags="post", fx=rainbow, pal=6)   # with other fields, one call
+    inst.speed(80, where_tags="beam")                # one slot on its own: seg(sx=80, ...)
     await inst.sync()
     # --8<-- [end:effects]
 
@@ -137,7 +137,7 @@ async def try_it(inst: Installation):
 
 async def switch(inst: Installation):
     # --8<-- [start:switch]
-    breathe = inst.p0.effects.index("Breathe")
+    breathe = inst.fx.Breathe()
     await inst.set_layout("string").seg(fx=breathe).sync()   # whole strings
     await inst.set_layout("boundary").sync()                 # posts and beams again
     # --8<-- [end:switch]
@@ -151,7 +151,7 @@ async def overlays(inst: Installation):
         inst.set_layout("boundary_string_overlay")
         .seg(where_tags="primary & post", col=[Colors.Ivory], fx=0)
         .seg(where_tags="primary & beam", col=[Colors.Amber], fx=0)
-        .seg(seg_tags=["overlay"], fx=inst.p0.effects.index("Scan"), bm=1)
+        .seg(seg_tags=["overlay"], fx=inst.fx.Scan(), bm=1)
         .sync()
     )
     print(sorted(inst.names_with_tag("overlay"))[:2])

@@ -50,15 +50,33 @@ place.
 
 ## Planned features
 
-- **Effect classes from `/json/fxdata`.** One generated dataclass per
-  effect, per `Device` (effect ids aren't portable across firmware
-  versions), with named, ranged parameters. Open: an identifier
-  convention for names like "2D Firenoise". Selector-aware, which would
-  make `Installation.eff()` unnecessary. An effect with an empty fxdata
-  string is undeclared (WLED's UI shows a default control set), not
-  control-less; `parse_effect_metadata()` flags this.
-- **Parameter sweep helpers,** after effect classes. Open: fixed dwell
-  vs. wait-for-advance vs. a live widget slider.
+- **Palette values, merged from `Device` to `Installation` like
+  effects.** `Device.palettes` already names every palette a controller
+  has; give it the effects' shape: built-in palettes as generated,
+  checked-in definitions (they're fixed per firmware release, like
+  effects), with each controller's live data deciding what's offered
+  and at which id. A palette value names the
+  palette, not its id: `inst.palettes.Lava`, `inst.palettes["Red &
+  Blue"]`, or a synced custom palette by its store name. `pal()` and
+  `seg(pal=...)` take it, and each matched controller resolves it to its
+  own id before anything is queued, failing the call if one lacks it.
+  `Device.palettes` stays per-controller with ids; `Installation.palettes`
+  merges them. Built-ins (0-70) and the state-defined palettes resolve
+  to the same id everywhere, so the payoff is custom palettes: resolving
+  through `SyncedPaletteStore` per controller would let one synced
+  palette sit at different ids on pre-16 and 16+ controllers, which
+  `push_palette()` refuses today, and drift could compare custom `pal`
+  by identity (`DiffContext.palette_identity`). Open: one identifier
+  convention for effects and palettes (`DevicePalettes` attributes are
+  lowercase today; effect classes are PascalCase); whether a palette,
+  having no parameters, wants a class per palette or typed name-keyed
+  values on a generated `Palettes` catalog; names for custom palettes WLED leaves unnamed (store name,
+  else `custom_<id>`); and how this meets matching independently
+  created custom palettes (below), which would let near-duplicates
+  resolve to one value.
+- **Parameter sweep helpers** over effect values: `EffectParam` gives
+  each control's slot, range and default. Open: fixed dwell vs.
+  wait-for-advance vs. a live widget slider.
 - **Cross-controller effect timebase sync.** WLED's `tb` field and UDP
   sync groups need research.
 - **Matching independently created custom palettes.** Detect

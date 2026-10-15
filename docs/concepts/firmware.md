@@ -44,7 +44,7 @@ one is handled according to its own version:
 | New fields in WLED's responses | Fields this package doesn't model yet are dropped with a warning, not an error, so a firmware update doesn't break connecting. |
 | Blend modes (`bm`), blending style (`bs`) | WLED 16.0+. Older controllers don't report them; drift checks show that as information rather than a difference. |
 | Custom palette ids | Count down from 200 on 16.0+, from 255 before. [Palettes and presets](palettes-presets.md#custom-palettes) explains the consequences. |
-| Effect ids | Can change between versions. Look effects up by name per controller. |
+| Effects | Ids, and some controls, change between versions. Effect values (`inst.fx.Rainbow()`) resolve on each controller; see [Effects across firmware](palettes-presets.md#effects-across-firmware). |
 
 ## ESP8266 controllers
 

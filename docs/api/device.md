@@ -44,6 +44,7 @@ Setters queue changes on the local model and return the device, so they chain. `
       members:
         - set_seg_kwargs
         - set_state_kwargs
+        - fx
         - set_effect
         - set_pal
         - set_speed

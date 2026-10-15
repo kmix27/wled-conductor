@@ -36,21 +36,53 @@ every color grouped by hue.
 
 ## Effects and palettes
 
-Effects are numbered, and the numbers can differ between firmware
-versions, so look them up by name on a controller:
+Every WLED effect is a class, with one keyword per control the effect
+shows in WLED's UI. `inst.fx` offers the ones your controllers report,
+and your editor knows each one's signature. Calling one makes an
+effect value; queue it with `eff()`, or pass it to `seg()` as `fx`
+along with other fields:
 
 ```python
 --8<-- "docs/examples/guides.py:effects"
 ```
 
+A value names the effect, not its id. WLED numbers effects differently
+between firmware versions, so each controller resolves the value to its
+own id and parameter slots when it's queued. If a matched controller
+doesn't have the effect, or a parameter you set, the call raises and
+nothing is queued.
+
+- **Effect names** are PascalCase: `"Fireworks 1D"` is `Fireworks1D`,
+  `"Sparkle+"` is `SparklePlus`. `inst.fx["Sparkle+"]` looks one up by
+  its WLED name, and tab completion lists the ones you have.
+- **Parameter names** come from the control's label: `speed`,
+  `intensity`, `duty_cycle`, `num_dots` (`"# of dots"`). The
+  [effect reference](../api/effect_defs.md) lists every effect's
+  parameters with their ranges and defaults, as does
+  `help(inst.fx.Blink)`.
+- **Parameters you leave out stay as they are** on each segment.
+  `inst.fx.Blink.defaults(speed=200)` has each controller set every
+  other parameter to the value its firmware loads when you pick the
+  effect in WLED's UI, so the look doesn't depend on what ran before.
+- **Firmware differences are handled per controller.** The classes
+  cover WLED 0.14.0 to 16.0.1. A parameter only some releases have says
+  which in its description; a control WLED relabelled keeps one name
+  and resolves on either release. See
+  [Effects across firmware](../concepts/palettes-presets.md#effects-across-firmware).
+- **One controller:** `inst.p0.fx` offers that controller's effects,
+  with its ids (`inst.p0.fx[9]`) and parameters
+  (`inst.p0.fx.params_of(inst.fx.Scanner)`), and
+  `inst.p0.fx.from_segment(seg)` reads a segment's running effect back
+  as a value.
+
 | Shorthand | Same as | Sets |
 |---|---|---|
-| `eff(id, ...)` | `seg(fx=id, ...)` | the effect |
-| `speed(n, ...)` | `seg(sx=n, ...)` | effect speed, 0–255 |
+| `eff(effect, ...)` | `seg(fx=effect, ...)` | the effect and its parameters |
+| `speed(n, ...)` | `seg(sx=n, ...)` | effect speed alone, 0–255 |
 | `pal(id, ...)` | `seg(pal=id, ...)` | the palette |
 
-Everything else an effect takes is a `seg()` keyword: `ix` (intensity),
-`c1`–`c3` (custom sliders), `o1`–`o3` (options). Palette names are in
+`seg(fx=...)` also takes a plain effect id, and the slot keys (`sx`,
+`ix`, `c1`–`c3`, `o1`–`o3`) work as `seg()` keywords on their own. Palette names are in
 `inst.p0.palette_names`. For custom palettes shared across controllers,
 see [Presets and palettes](presets-palettes.md#share-a-custom-palette).
 

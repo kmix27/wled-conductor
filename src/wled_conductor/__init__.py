@@ -29,6 +29,7 @@ from .named_colors import Colors
 from .const import (ColorConstants, PaletteConstants, APIRoutes)
 from .device import Device
 from .device_state import AppliedLayout, DeviceStateStore
+from .effects import Effect, EffectCatalog, EffectParam
 from .installation import Installation
 from .models import Segment, State, Palette, StateDefinedPalette, DevicePalettes
 from .segment_diff import (
@@ -56,6 +57,9 @@ __all__ = [
     "Device",
     "AppliedLayout",
     "DeviceStateStore",
+    "Effect",
+    "EffectCatalog",
+    "EffectParam",
     "Installation",
     "InstallationConfig",
     "ControllerConfig",
