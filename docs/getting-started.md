@@ -199,10 +199,11 @@ controllers by tag, and the whole chain is pushed in one go:
 --8<-- "docs/examples/tutorial.py:look"
 ```
 
-- The posts glow ivory, the beams breathe amber over black, and
-  `offsets("global_stagger")` shifts each beam's animation a little more
-  than the last, across both controllers, so the motion rolls the length
-  of the pergola instead of pulsing in unison.
+- The posts glow ivory. Each beam scrolls the Rainbow palette (11)
+  under white glitter, and `offsets("global_stagger")` starts each
+  beam's rainbow a little further along than the last, across both
+  controllers, so the colors roll the length of the pergola instead of
+  every beam showing the same thing.
 - `Colors` holds WLED-ready named colors: the basic primaries plus the
   ~950 names from the xkcd color survey. See
   [Building looks](guides/looks.md).

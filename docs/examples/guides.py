@@ -7,18 +7,27 @@ setup (the pergola, `boundary` layout applied, `street` tags added).
 from wled_conductor import Installation
 
 
-async def home(inst: Installation):
+async def home():
     # --8<-- [start:home]
-    from wled_conductor import Colors
+    from wled_conductor import Installation
 
-    breathe = inst.p0.effects.index("Breathe")
+    # Two controllers, p0 and p1, each wired to four strings of post and beam:
+    inst = await Installation.load("pergola")
+
+    glitter = inst.p0.effects.index("Glitter")
     await (
-        inst.seg(where_tags="beam", col=[Colors.Amber], fx=breathe)  # every beam, both controllers
-        .offsets("global_stagger", where_tags="beam")  # one wave rolling end to end
+        inst.set_layout("boundary")  # split every string into its post and beam
+        # Every beam on both controllers: the Rainbow palette (11)
+        # scrolling under white glitter.
+        .seg(where_tags="beam", fx=glitter, pal=11)
+        .offsets("global_stagger", where_tags="beam")  # each beam a step behind the last
         .seg(where_tags="post & street", bri=255)  # brighter posts by the street
         .sync()  # one concurrent push
     )
-    await inst.sync_save("amber wave")  # the same preset id on every controller
+    await inst.sync_save("rainbow wave", id=10)  # preset 10, on every controller
+
+    # Any time later, even from a new session:
+    await inst.state(ps=10).sync()  # the look, and its layout, on every controller
     # --8<-- [end:home]
 
 

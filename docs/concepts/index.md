@@ -76,7 +76,7 @@ sequenceDiagram
     participant Installation
     participant p0 as WLED p0
     participant p1 as WLED p1
-    You->>Installation: seg(where_tags="beam", fx=2)
+    You->>Installation: seg(where_tags="beam", fx=87)
     You->>Installation: offsets("global_stagger", where_tags="beam")
     You->>Installation: sync()
     par one request each, at once

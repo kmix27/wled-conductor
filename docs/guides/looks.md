@@ -57,8 +57,10 @@ see [Presets and palettes](presets-palettes.md#share-a-custom-palette).
 ## Motion across segments
 
 An effect normally starts at the same point in every segment, so eight
-beams pulse in unison. [`offsets()`][wled_conductor.installation.Installation.offsets]
-shifts each matched segment's start so the motion travels:
+beams running a scrolling effect show the same pattern side by side.
+[`offsets()`][wled_conductor.installation.Installation.offsets] rotates
+each matched segment's pixels by a different amount, so the pattern
+travels from one segment to the next:
 
 ```python
 --8<-- "docs/examples/guides.py:offsets"
@@ -75,6 +77,12 @@ shifts each matched segment's start so the motion travels:
 
 Each offset is computed from the segment's own length, so strings don't
 need to be the same size.
+
+Offsets only show with effects that draw a pattern along the segment,
+such as Glitter scrolling a palette, Rainbow scrolling the color wheel,
+or a chase. An effect
+that lights every pixel alike, such as Breathe or Solid with one color,
+looks the same however its pixels are rotated.
 
 !!! note "Offsets and drift"
     `of` is a structural field, so offsets set here show up in
@@ -109,9 +117,9 @@ reverts even if you interrupt it. To step back after an ordinary
 
 ## Putting it together
 
-The look from the home page, end to end: amber beams breathing in a wave
-across both controllers, and brighter posts by the street, saved as a
-preset:
+The look from the home page, end to end: a rainbow wave rolling along the
+beams of both controllers, and brighter posts by the street, saved as a
+preset and recalled:
 
 ```python
 --8<-- "docs/examples/guides.py:home"

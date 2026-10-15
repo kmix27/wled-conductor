@@ -39,7 +39,7 @@ async def changes(inst: Installation):
     # before -> live (live)
     #   seg 5 (p1_s2_beam):
     #     grp: 1 -> 3 [drift]
-    #     fx: 2 -> 7 [drift] -- Breathe -> Dynamic
+    #     fx: 87 -> 7 [drift] -- Glitter -> Dynamic
     # --8<-- [end:changes_since]
 
 

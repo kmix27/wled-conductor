@@ -36,9 +36,15 @@ EXAMPLES = Path(__file__).resolve().parent.parent / "docs" / "examples"
 DEMO_IPS = {"p0": "192.0.2.10", "p1": "192.0.2.11"}
 STRING_PINS = [16, 17, 18, 19]
 STRING_LEN = 100
+# The first dozen effects, then Glitter, at their real WLED ids.
 EFFECTS = [
     "Solid", "Blink", "Breathe", "Wipe", "Wipe Random", "Random Colors",
     "Sweep", "Dynamic", "Colorloop", "Rainbow", "Scan", "Scan Dual",
+] + [f"Effect {i}" for i in range(12, 87)] + ["Glitter"]
+# The first dozen palettes, with their real WLED ids.
+PALETTES = [
+    "Default", "* Random Cycle", "* Color 1", "* Colors 1&2", "* Color Gradient",
+    "* Colors Only", "Party", "Cloud", "Lava", "Ocean", "Forest", "Rainbow",
 ]
 
 
@@ -49,8 +55,8 @@ def _demo_blob(ip: str) -> dict:
     ]
     blob = make_json_blob(ip, n_seg=1, seg_len=STRING_LEN * len(STRING_PINS), buses=buses)
     blob["info"].update({"ver": "16.0.1", "arch": "esp32", "cpalcount": 0, "umpalcount": 0})
-    # The first dozen effects, with their real WLED ids.
     blob["effects"] = EFFECTS
+    blob["palettes"] = PALETTES
     blob["fxdata"] = [""] * len(EFFECTS)
     return blob
 
@@ -188,8 +194,9 @@ async def test_operations(demo):
 async def test_guides(demo):
     g = _load("guides")
     inst = await _tutorial_installation()
+    await _run(g.home)
     for step in (
-        g.home, g.by_name, g.by_tag, g.tagging, g.per_controller,
+        g.by_name, g.by_tag, g.tagging, g.per_controller,
         g.colors, g.find_colors, g.effects, g.motion, g.brightness, g.try_it,
         g.switch, g.overlays, g.plan, g.mixed,
     ):
