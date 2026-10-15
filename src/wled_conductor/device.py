@@ -164,7 +164,8 @@ class Device:
         self.active_layout_source: Optional[str] = None
         """Where `active_layout` came from.
 
-        `"set_layout"` (staged this session), `"stored"` (seeded from the
+        `"set_layout"` (staged this session), `"preset"` (restored by
+        loading a synced preset), `"stored"` (seeded from the
         device-facts store at `create()`), or `None` (unknown;
         `Installation.layout_drift()` infers it).
         """
@@ -342,6 +343,29 @@ class Device:
                 RuntimeWarning,
                 stacklevel=3,
             )
+
+    def _adopt_preset_layout(
+        self, layout_name: Optional[str], entries: list[dict], tags: dict[str, set[str]]
+    ) -> None:
+        """Take on the layout a just-loaded preset restored.
+
+        Sets the segment names, tags, `active_layout` (source `"preset"`)
+        and `applied_layout` as a `set_layout()` push of `entries` would,
+        and records it in the device-facts store. Nothing is pushed: the
+        preset already restored the geometry.
+
+        Args:
+            layout_name: The layout's name.
+            entries: The layout's entries as `set_layout()` pushed them
+                (`{"id": ..., **fields}`), names in `n`.
+            tags: `{segment_name: tags}` to declare on the named segments.
+        """
+        self.named_seg_index = {e.get("n") or "": e["id"] for e in entries}
+        self.named_tags = {n: set(t) for n, t in tags.items() if t and n in self.named_seg_index}
+        self.n_seg = len(entries)
+        self.active_layout = layout_name
+        self.active_layout_source = "preset"
+        self._record_applied_layout(layout_name, entries)
 
     def _update_state_history(self):
         if self._pre_layout_snapshot is not None:

@@ -339,3 +339,101 @@ async def test_clear_synced_store_range(fake_wled, tmp_path):
     await install.sync_save("b", id=(5, 8), overwrite=True, prepend_layout=False)
     install.clear_synced_store((5, 8))
     assert install._synced_presets.all_ids() == []
+
+
+# --- the layout a synced preset carries ---------------------------------------
+
+TWO_LAYOUTS = {
+    "c0": {
+        "ip": "10.0.2.10",
+        "named_segments": {
+            "main": FAKE_INSTALL["c0"]["named_segments"]["main"],
+            "whole": [("posts", Segment(id=0, start=0, stop=100, rev=False, mi=False), {"posts"})],
+        },
+    },
+    "c1": {
+        "ip": "10.0.2.11",
+        "named_segments": {
+            "main": FAKE_INSTALL["c1"]["named_segments"]["main"],
+            "whole": [("eaves", Segment(id=0, start=0, stop=150, rev=False, mi=False))],
+        },
+    },
+}
+
+
+async def test_sync_save_records_each_controllers_layout(fake_wled, tmp_path):
+    install = await create_installation(
+        TWO_LAYOUTS, layout="whole", synced_preset_store_path=tmp_path / "synced.json"
+    )
+    await install.sync_save("glow", id=10)
+    recorded = install._synced_presets.devices_for(10)
+    c0 = recorded[install.identity_by_ctrl["c0"].key]["layout"]
+    assert c0["layout"] == "whole"
+    assert [(e["n"], e["start"], e["stop"]) for e in c0["entries"]] == [("posts", 0, 100)]
+
+
+async def test_sync_save_without_segment_bounds_records_no_layout(fake_wled, tmp_path):
+    install = await create_installation(
+        TWO_LAYOUTS, layout="whole", synced_preset_store_path=tmp_path / "synced.json"
+    )
+    await install.sync_save("glow", id=10, save_segment_bounds=False)
+    assert all("layout" not in e for e in install._synced_presets.devices_for(10).values())
+
+
+async def test_sync_save_skips_layout_when_live_geometry_drifted(fake_wled, tmp_path):
+    install = await create_installation(
+        TWO_LAYOUTS, layout="whole", synced_preset_store_path=tmp_path / "synced.json"
+    )
+    await install._ctrl["c0"].post_state({"seg": [{"id": 0, "start": 0, "stop": 60}]})
+    with pytest.warns(RuntimeWarning, match="live segments don't match layout 'whole'"):
+        await install.sync_save("glow", id=10)
+    recorded = install._synced_presets.devices_for(10)
+    assert "layout" not in recorded[install.identity_by_ctrl["c0"].key]
+    assert recorded[install.identity_by_ctrl["c1"].key]["layout"]["layout"] == "whole"
+
+
+async def test_loading_a_synced_preset_adopts_its_layout(fake_wled, tmp_path):
+    store = tmp_path / "synced.json"
+    install = await create_installation(
+        TWO_LAYOUTS, layout="whole", synced_preset_store_path=store
+    )
+    await install.sync_save("glow", id=10)
+    await install.set_layout("main").sync()
+
+    # A fresh session: nothing staged, so only the preset can say what's live.
+    fresh = await Installation.create(TWO_LAYOUTS, synced_preset_store_path=store)
+    await fresh.state(ps=10).sync()
+
+    c0 = fresh._ctrl["c0"]
+    assert c0.active_layout == "whole"
+    assert c0.active_layout_source == "preset"
+    assert c0.applied_layout.layout == "whole"
+    assert fresh.curr_layout == "whole"
+    assert set(fresh.seg_idx) == {"posts", "eaves"}
+    assert fresh.tag_idx["posts"] == {"posts"}
+    assert fresh.device_state.applied(c0.device_identity).layout == "whole"
+    reports = await fresh.layout_drift()
+    assert all(r.layout_name == "whole" and r.source == "active" for r in reports.values())
+
+
+async def test_loading_an_unsynced_preset_keeps_the_layout(fake_wled, tmp_path):
+    install = await create_installation(
+        TWO_LAYOUTS, layout="whole", synced_preset_store_path=tmp_path / "synced.json"
+    )
+    await install.state(ps=1).sync()
+    assert install._ctrl["c0"].active_layout_source == "set_layout"
+    assert install.curr_layout == "whole"
+
+
+async def test_loading_a_synced_preset_renamed_on_the_controller_warns(fake_wled, tmp_path):
+    install = await create_installation(
+        TWO_LAYOUTS, layout="whole", synced_preset_store_path=tmp_path / "synced.json"
+    )
+    await install.sync_save("glow", id=10)
+    await install.set_layout("main").sync()
+    install._ctrl["c0"].presets[10].n = "hand edited"
+    with pytest.warns(RuntimeWarning, match="not adopting its recorded layout 'whole'"):
+        await install.state(ps=10).sync()
+    assert install._ctrl["c0"].active_layout == "main"
+    assert install._ctrl["c1"].active_layout == "whole"
+    assert install.curr_layout == "main"  # the controllers disagree

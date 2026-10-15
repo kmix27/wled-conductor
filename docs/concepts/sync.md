@@ -86,6 +86,16 @@ When the chain loads a WLED preset (`state(ps=...)`) or playlist
 applied. wled-conductor knows this and re-reads the controller's state
 after such a push, so the model matches what's lit.
 
+Loading a preset saved by
+[`sync_save()`][wled_conductor.installation.Installation.sync_save] also
+restores which layout is on: each controller takes on the layout
+recorded with the preset, so segment names, tags and
+[drift](drift.md) checks follow it as they would after `set_layout()`.
+Other presets, and playlists, can change segments in ways
+wled-conductor can't see, so they leave the layout as it was;
+[`layout_drift()`][wled_conductor.installation.Installation.layout_drift]
+notices when the live geometry fits a different layout.
+
 ## History
 
 Each controller keeps its last 50 states, newest first, in

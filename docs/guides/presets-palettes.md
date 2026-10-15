@@ -36,6 +36,11 @@ Presets are ordinary WLED presets, so the WLED app, a button, a playlist
 or a schedule can load them too. Because the id is the same everywhere,
 loading it on every controller recalls the whole look.
 
+Recalling it from Python also puts back the layout it was saved on, so
+segment names and tags work straight away, even in a new session with no
+`set_layout()` call. wled-conductor doesn't see a preset loaded from the
+WLED app or a playlist, so the layout isn't updated then.
+
 ## Bring a new controller up to date
 
 When a controller joins later, it has none of the synced presets.

@@ -1709,6 +1709,13 @@ class Installation:
         `seg_idx`, so a controller whose layout push failed and rolled back
         is reflected correctly.
 
+        A controller that loads a synced preset (`state(ps=...)`) saved
+        with segment bounds takes on the layout recorded with it: segment
+        names, tags, `active_layout` and the device-facts store follow, as
+        after `set_layout()`, and `curr_layout` too when every such
+        controller agrees. Other preset and playlist loads leave the layout
+        as it was.
+
         Returns:
             Each controller's `update()` result, in `ctrl` order.
 
@@ -1723,10 +1730,23 @@ class Installation:
             - [`revert()`][revert]: step back.
             - [Queue, sync and history](../concepts/sync.md)
         """
+        preset_loads = {
+            c.ctrl_name: c.state.ps for c in self.ctrl if "ps" in c.state._updated
+        }
         # return_exceptions=True: rebuild seg_idx only after every rollback has finished.
         results = await asyncio.gather(
             *(c.update() for c in self.ctrl), return_exceptions=True
         )
+        loaded = [
+            c for c, r in zip(self.ctrl, results)
+            if c.ctrl_name in preset_loads and not isinstance(r, BaseException)
+        ]
+        adopted = [
+            c.active_layout for c in loaded
+            if self._adopt_preset_layout(c, preset_loads[c.ctrl_name])
+        ]
+        if adopted and len(adopted) == len(loaded) and len(set(adopted)) == 1:
+            self.curr_layout = adopted[0]
         self._rebuild_seg_idx()
         errors = [r for r in results if isinstance(r, BaseException)]
         if errors:
@@ -1740,6 +1760,74 @@ class Installation:
             raise errors[0]
         return results
     
+    def _adopt_preset_layout(self, device: Device, preset_id) -> bool:
+        """Have a device take on the layout a just-loaded synced preset recorded.
+
+        Skipped, with a `RuntimeWarning`, if the device's preset no longer
+        has the recorded name (overwritten outside `sync_save()`).
+
+        Args:
+            device: A device that just loaded `preset_id`.
+            preset_id: The loaded preset id.
+
+        Returns:
+            Whether a layout was adopted.
+        """
+        if not isinstance(preset_id, int):
+            return False
+        rec = self._synced_presets.devices_for(preset_id).get(device.device_identity.key)
+        if not rec or not rec.get("layout"):
+            return False
+        preset = device.presets.get(preset_id)
+        if preset is None or preset.n != rec["name"]:
+            warnings.warn(
+                f"{device!r}: preset {preset_id} was synced as {rec['name']!r} but is now "
+                f"{preset.n if preset else None!r} on the controller -- not adopting its "
+                f"recorded layout {rec['layout'].get('layout')!r}.",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+            return False
+        layout = rec["layout"]
+        layout_name = layout.get("layout")
+        tags = {
+            e[0]: set(e[2])
+            for e in self.layouts.get(device.ctrl_name, {}).get(layout_name, [])
+            if len(e) > 2
+        }
+        device._adopt_preset_layout(layout_name, layout.get("entries") or [], tags)
+        return True
+
+    def _preset_layout_record(self, device: Device) -> Optional[dict]:
+        """Return the layout record a segment-bounds save should carry.
+
+        The device's `applied_layout`, if its live geometry still matches;
+        otherwise `None` (warning on a mismatch), since the preset then
+        holds geometry no known layout describes.
+
+        Args:
+            device: The device just saved to.
+
+        Returns:
+            The `device_state` `"applied"` record, or `None`.
+        """
+        applied = device.applied_layout
+        if applied is None or applied.layout is None:
+            return None
+        diffs, missing, extra = compare_layout(
+            applied.as_layout_entries(), device.state.seg or [], device.diff_context()
+        )
+        if geometry_mismatches(diffs, missing, extra):
+            warnings.warn(
+                f"{device!r}: live segments don't match layout {applied.layout!r} "
+                "(changed outside set_layout()?) -- the preset is saved without a "
+                "recorded layout, so loading it won't restore one.",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+            return None
+        return applied.to_record()
+
     async def sync_save(
         self,
         name: str,
@@ -1757,6 +1845,11 @@ class Installation:
         in the same push, except a staged `ps`/`pl` load, which is pushed
         first on its own so the save doesn't race WLED's asynchronous
         preset apply.
+
+        With `save_segment_bounds`, each controller's record also notes the
+        layout it's on, so a later `state(ps=<id>).sync()` restores that
+        layout's segment names and tags along with its geometry (see
+        `sync()`).
 
         To backfill a newly added controller, rebuild the look targeted at
         it and call `sync_save(name, id=<existing id>, overwrite=True,
@@ -1787,8 +1880,9 @@ class Installation:
 
         Warns:
             RuntimeWarning: If the id is recorded under a different name on
-                controllers this call doesn't target, or a controller's
-                stored name doesn't match after saving.
+                controllers this call doesn't target, a controller's stored
+                name doesn't match after saving, or a controller's live
+                segments don't match its layout (saved without a layout).
 
         See Also:
             - [`sync_coverage()`][sync_coverage]: what's missing where.
@@ -1919,7 +2013,13 @@ class Installation:
                 RuntimeWarning,
             )
 
-        self._synced_presets.mark_synced(_id, full_name, identity_keys)
+        layouts = {}
+        if save_segment_bounds:
+            for n in targets:
+                rec = self._preset_layout_record(self._ctrl[n])
+                if rec is not None:
+                    layouts[self.identity_by_ctrl[n].key] = rec
+        self._synced_presets.mark_synced(_id, full_name, identity_keys, layouts)
 
         print(f"Saved {full_name!r} to preset id {_id} on {len(targets)} controller(s): {targets}")
 

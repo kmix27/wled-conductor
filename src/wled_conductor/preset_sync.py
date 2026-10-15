@@ -8,14 +8,21 @@ only place the distinction lives.
 Keyed by preset id (a cross-device concept), then by
 `DeviceIdentity.key` (not the config's controller name, which can be
 reassigned to different hardware). `Installation.identity_by_ctrl` and
-`ctrl_by_identity_key` translate between the two. Stored at
-`~/.wled_conductor/synced_presets.json`:
+`ctrl_by_identity_key` translate between the two.
+
+A preset saved with segment bounds also records, per device, the layout
+the device was on (`"layout"`, a `device_state` `"applied"` record), so
+loading the preset later tells `Installation.sync()` which layout is live
+again. Stored at `~/.wled_conductor/synced_presets.json`:
 
 ```json
 {
   "23": {
     "mac:aabbccddeeff": {"name": "strings_overlay:shimmer",
-                         "written_at": "2026-08-31T..."},
+                         "written_at": "2026-08-31T...",
+                         "layout": {"layout": "strings_overlay",
+                                    "at": "...", "fingerprint": "3f2a9c...",
+                                    "entries": [{"id": 0, "start": 0, ...}]}},
     "mac:112233445566": {"name": "strings_overlay:shimmer",
                          "written_at": "2026-08-31T..."}
   }
@@ -73,7 +80,8 @@ class SyncedPresetStore:
             preset_id: The preset id.
 
         Returns:
-            `{identity_key: {"name": ..., "written_at": ...}}`, or `{}`.
+            `{identity_key: {"name": ..., "written_at": ..., ["layout": ...]}}`,
+            or `{}`.
         """
         return dict(self._data.get(str(preset_id), {}))
 
@@ -92,7 +100,13 @@ class SyncedPresetStore:
         """
         return bool(self._data.get(str(preset_id)))
 
-    def mark_synced(self, preset_id: int, name: str, identity_keys: list[str]) -> None:
+    def mark_synced(
+        self,
+        preset_id: int,
+        name: str,
+        identity_keys: list[str],
+        layouts: Optional[dict[str, dict]] = None,
+    ) -> None:
         """Record a preset as written to devices, timestamped now.
 
         Args:
@@ -100,11 +114,16 @@ class SyncedPresetStore:
             name: The preset name as written.
             identity_keys: The devices written to. Other devices' records
                 for the id are kept.
+            layouts: `{identity_key: applied record}` for devices whose
+                preset carries a known layout. Devices not in it get no
+                `"layout"`.
         """
         entry = self._data.setdefault(str(preset_id), {})
         written_at = datetime.now(timezone.utc).isoformat()
         for key in identity_keys:
             entry[key] = {"name": name, "written_at": written_at}
+            if layouts and layouts.get(key):
+                entry[key]["layout"] = layouts[key]
         self.save()
 
     def clear(self, ids: list[int]) -> None:

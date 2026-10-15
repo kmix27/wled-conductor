@@ -246,6 +246,11 @@ class FakeWLEDClient:
             self._apply_state_patch(blob["state"], data or {})
             if (data or {}).get("psave") is not None:
                 self._apply_psave(blob, data)
+            # A preset load restores the preset's saved segments, as WLED's
+            # applyPreset() does for one saved with segment bounds.
+            preset = blob["presets"].get(str((data or {}).get("ps")))
+            if preset is not None and "seg" in preset:
+                blob["state"]["seg"] = copy.deepcopy(preset["seg"])
             return copy.deepcopy(blob["state"])
         if uri.startswith("/json/palx") and method == "GET":
             return self._palx_page(blob, uri)

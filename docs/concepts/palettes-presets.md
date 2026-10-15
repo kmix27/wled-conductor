@@ -19,7 +19,9 @@ saves the current look as a preset under **one id on every controller**:
   every targeted controller. Give `id=` for a specific one, or
   `id=(20, 30)` to pick within a range.
 - **What's saved.** Segment bounds are included (`save_segment_bounds`,
-  on by default), so loading the preset also restores the layout.
+  on by default), so loading the preset also restores the layout: WLED
+  puts the segments back, and `sync()` takes on that layout's segment
+  names and tags, even in a new session.
   Brightness is left out by default (`save_brightness`), so a preset
   doesn't override the master brightness.
 - **The name.** The current layout's name is prefixed (`boundary:dusk`)
@@ -31,7 +33,9 @@ saves the current look as a preset under **one id on every controller**:
   racing it.
 
 Every save is recorded locally, by preset id and controller hardware
-identity. That's what lets
+identity, together with the layout each controller was on. That record
+is how loading the preset (`state(ps=...).sync()`) knows which layout is
+live again. It also lets
 [`sync_coverage()`][wled_conductor.installation.Installation.sync_coverage]
 tell you which controllers are missing which synced presets, for example
 after you add a controller.

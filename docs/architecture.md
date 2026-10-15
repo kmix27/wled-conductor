@@ -173,7 +173,9 @@ layout is staged, rolled back on failure, and what `named_seg_index`
 resolves against. `applied_layout` is confirmed: set only after a
 successful push that applied a staged layout. `create()` seeds both
 from the device-facts store (source `"stored"`); that's report-only, and
-`named_seg_index` stays empty until `set_layout()`.
+`named_seg_index` stays empty until `set_layout()` or a synced-preset
+load. `_adopt_preset_layout()` sets all three (source `"preset"`)
+without pushing anything, and records the layout like a push.
 
 **Read-only access.** `fetch_live()` returns a `/json` response without
 touching the model (`status_update()` replaces `state` wholesale, which
@@ -285,7 +287,14 @@ registered layout and the device's declared tags.
 free everywhere), enforces WLED's 32-byte name limit, pushes a staged
 `ps`/`pl` first on its own, and writes through the normal sync path.
 Each write is recorded in `SyncedPresetStore`, keyed by preset id and
-`DeviceIdentity.key`; `sync_coverage()` reads it.
+`DeviceIdentity.key`; `sync_coverage()` reads it. With segment bounds,
+each device's record also carries its `applied_layout` record, but only
+if live geometry still matches it (else it warns and records none).
+`sync()` notes which devices have a `ps` queued; after a successful
+push, a device whose record carries a layout, and whose preset still has
+the recorded name, adopts it. `curr_layout` follows only when every
+loading device adopted the same layout. `pl` is never followed: a
+playlist's steps aren't known.
 
 **Custom palettes.** `push_palette()` places a palette at
 `min(custom_base - cpalcount)` across targets: the busiest target sets
