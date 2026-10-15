@@ -24,12 +24,12 @@ async def recall(inst: Installation):
     # --8<-- [start:recall]
     await inst.state(ps=20).sync()  # load preset 20 on every controller
 
-    # In a new session, the preset also restores which layout is on:
-    inst = await Installation.load("pergola")
-    print(inst.curr_layout)  # None
+    # The preset also restores the layout it was saved on:
+    await inst.set_layout("string").sync()  # whole strings
+    print(inst.curr_layout)  # string
     await inst.state(ps=20).sync()
     print(inst.curr_layout)  # boundary
-    await inst.seg(where_tags="beam", fx=9).sync()  # names work again
+    await inst.seg(where_tags="beam", fx=9).sync()  # boundary's names work again
     # --8<-- [end:recall]
 
 

@@ -136,7 +136,7 @@ async def keep(inst: Installation):
 async def reconnect():
     # --8<-- [start:reconnect]
     inst = await Installation.load("pergola")
-    print(inst.p0.active_layout)  # boundary -- remembered from the last session
-    await inst.set_layout("boundary").sync()
+    print(inst.curr_layout)  # boundary -- remembered, and confirmed live
+    await inst.seg(where_tags="street", bri=255).sync()  # names work straight away
     # --8<-- [end:reconnect]
     return inst

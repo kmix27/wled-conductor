@@ -171,10 +171,17 @@ are ignored.
 **Two layout attributes.** `active_layout` is optimistic: set when a
 layout is staged, rolled back on failure, and what `named_seg_index`
 resolves against. `applied_layout` is confirmed: set only after a
-successful push that applied a staged layout. `create()` seeds both
-from the device-facts store (source `"stored"`); that's report-only, and
-`named_seg_index` stays empty until `set_layout()` or a synced-preset
-load. `_adopt_preset_layout()` sets all three (source `"preset"`)
+successful push that applied a staged layout. `Device.create()` seeds
+both from the device-facts store (source `"stored"`).
+`Installation._verify_stored_layouts()` then checks each against the
+live segments `create()` just fetched: ids and bounds
+(`geometry_mismatches()`) plus each segment's `n`, which `set_layout()`
+always writes, so two layouts with the same bounds can't be confused.
+Structural fields aren't checked, since `offsets()` changes `of` as part
+of a look. A match loads `named_seg_index` and tags (source
+`"verified"`) and sets `curr_layout` if every controller agrees; a
+mismatch stays report-only, names empty, for `layout_drift()` to
+explain. `_adopt_preset_layout()` sets all three (source `"preset"`)
 without pushing anything, and records the layout like a push.
 
 **Read-only access.** `fetch_live()` returns a `/json` response without

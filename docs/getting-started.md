@@ -234,9 +234,13 @@ starts with one line:
 --8<-- "docs/examples/tutorial.py:reconnect"
 ```
 
-Each controller remembers which layout was last applied to it.
-`set_layout()` before addressing segments by name re-registers the names
-for this session (it re-sends the same geometry, which is harmless).
+Each controller remembers which layout was last applied to it. When
+you connect, wled-conductor checks that layout against the controller's
+live segments: if they still have its bounds and names, the names work
+straight away. If something changed them in between (the WLED app, a
+playlist, a preset loaded elsewhere), that controller's names stay empty
+until you call `set_layout()`, and
+[`layout_drift()`](concepts/drift.md) shows what changed.
 
 ## Where to go from here
 

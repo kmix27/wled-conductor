@@ -207,7 +207,7 @@ async def test_bare_device_without_a_store_keeps_it_in_memory(fake_wled, tmp_pat
 # --- read back at create() --------------------------------------------------------
 
 
-async def test_create_seeds_active_layout_from_the_store_without_pushing(fake_wled, tmp_path):
+async def test_create_loads_a_stored_layout_that_is_still_live(fake_wled, tmp_path):
     path = tmp_path / "ds.json"
     first = await Installation.create(CFG, device_state_path=path)
     await first.set_layout("halves").sync()
@@ -215,11 +215,55 @@ async def test_create_seeds_active_layout_from_the_store_without_pushing(fake_wl
     fresh = await Installation.create(CFG, device_state_path=path)
 
     assert fresh.c0.active_layout == "halves"
-    assert fresh.c0.active_layout_source == "stored"
+    assert fresh.c0.active_layout_source == "verified"
     assert fresh.c0.applied_layout.source == "stored"
     assert list(fresh.c0.applied_layout.entries) == ENTRIES
     assert fresh.c0.post_history == []  # nothing pushed at create
-    assert fresh.seg_idx == {}  # and no layout staged/claimed locally either
+    assert set(fresh.seg_idx) == {"left", "right"}
+    assert fresh.curr_layout == "halves"
+
+
+async def test_create_offsets_dont_block_the_stored_layout(fake_wled, tmp_path):
+    path = tmp_path / "ds.json"
+    first = await Installation.create(CFG, device_state_path=path)
+    await first.set_layout("halves").offsets("global_stagger").sync()
+
+    fresh = await Installation.create(CFG, device_state_path=path)
+    assert fresh.c0.active_layout_source == "verified"
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {"seg": [{"id": 0, "start": 0, "stop": 40}]},  # bounds moved
+        {"seg": [{"id": 0, "n": "renamed"}]},  # renamed in the WLED app
+        {"seg": [{"id": 2, "start": 100, "stop": 120}]},  # a segment added
+    ],
+    ids=["bounds", "name", "extra segment"],
+)
+async def test_create_leaves_a_stored_layout_that_isnt_live_report_only(fake_wled, tmp_path, edit):
+    path = tmp_path / "ds.json"
+    first = await Installation.create(CFG, device_state_path=path)
+    await first.set_layout("halves").sync()
+    await first.c0.post_state(edit)
+
+    fresh = await Installation.create(CFG, device_state_path=path)
+    assert fresh.c0.active_layout == "halves"
+    assert fresh.c0.active_layout_source == "stored"
+    assert fresh.seg_idx == {}
+    assert fresh.curr_layout is None
+
+
+async def test_create_sets_curr_layout_only_when_controllers_agree(fake_wled, tmp_path):
+    cfg = {**CFG, "c1": {"ip": "10.0.2.11", "named_segments": CFG["c0"]["named_segments"]}}
+    path = tmp_path / "ds.json"
+    first = await Installation.create(cfg, device_state_path=path)
+    await first.set_layout("halves", "c0").set_layout("whole", "c1").sync()
+
+    fresh = await Installation.create(cfg, device_state_path=path)
+    assert fresh.c0.active_layout_source == fresh.c1.active_layout_source == "verified"
+    assert set(fresh.seg_idx) == {"left", "right", "all"}
+    assert fresh.curr_layout is None
 
 
 async def test_unreadable_store_warns_and_seeds_nothing(fake_wled, tmp_path):

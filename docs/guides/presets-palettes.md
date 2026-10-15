@@ -37,8 +37,8 @@ or a schedule can load them too. Because the id is the same everywhere,
 loading it on every controller recalls the whole look.
 
 Recalling it from Python also puts back the layout it was saved on, so
-segment names and tags work straight away, even in a new session with no
-`set_layout()` call. wled-conductor doesn't see a preset loaded from the
+segment names and tags follow it straight away, with no `set_layout()`
+call. wled-conductor doesn't see a preset loaded from the
 WLED app or a playlist, so the layout isn't updated then.
 
 ## Bring a new controller up to date

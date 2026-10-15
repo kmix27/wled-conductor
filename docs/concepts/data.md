@@ -105,7 +105,9 @@ exactly which segments were sent, plus a log of the last 20 pushes. It's
 written only after a successful push that applied a layout. This is
 what lets a new session know which layout each controller is on
 (`Device.active_layout`), and what [drift](drift.md) is measured
-against.
+against. When the live segments still match it, a new session also
+loads that layout's segment names, so you can address segments without
+calling `set_layout()` first.
 
 ## Synced presets and palettes
 

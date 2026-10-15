@@ -150,7 +150,12 @@ class Installation:
         `maxseg`).
         """
         self.curr_layout = None
-        """The last layout name passed to `set_layout()`, installation-wide."""
+        """The installation-wide layout name, or `None` if unknown.
+
+        Set by `set_layout()`, by loading a synced preset, and by
+        `create()` when every controller's stored layout is confirmed
+        live. `sync_save()` prefixes preset names with it.
+        """
         self.identity_by_ctrl: dict[str, DeviceIdentity] = {}
         """`{ctrl_name: DeviceIdentity}` for connected controllers."""
         self.ctrl_by_identity_key: dict[str, str] = {}
@@ -243,8 +248,11 @@ class Installation:
 
         Nothing is pushed: each controller keeps its live segments until
         `set_layout()`. Each controller's last applied layout is seeded
-        from the device-facts store (`active_layout`, source `"stored"`),
-        report-only.
+        from the device-facts store. If the live segments still have that
+        layout's ids, bounds and names, its segment names and tags load
+        (source `"verified"`), and `curr_layout` is set when every
+        controller agrees; otherwise it's report-only (source
+        `"stored"`) and names stay empty until `set_layout()`.
 
         Unreachable controllers (`WLEDConnectionError`, including
         timeouts, or a truncated `/json`) are retried; if still down, the
@@ -343,7 +351,56 @@ class Installation:
             inst.layouts[ctr_name] = inst._drop_oversized_layouts(
                 ctrl[ctr_name], layouts_by_name
             )
+        inst._verify_stored_layouts()
         return inst
+
+    def _layout_tags(self, ctrl_name: str, layout_name: Optional[str]) -> dict[str, set[str]]:
+        """Return `{segment_name: tags}` declared by a registered layout.
+
+        Args:
+            ctrl_name: The controller.
+            layout_name: The layout; unregistered names have no tags.
+
+        Returns:
+            The tags of every entry that declares some.
+        """
+        return {
+            e[0]: set(e[2])
+            for e in self.layouts.get(ctrl_name, {}).get(layout_name, [])
+            if len(e) > 2
+        }
+
+    def _verify_stored_layouts(self) -> None:
+        """Load names for each stored layout that's still what's live.
+
+        A controller's stored layout is confirmed when the live segments
+        (from `create()`'s fetch) have its ids, bounds and names.
+        Structural fields such as offsets may differ: they're part of a
+        look, and `layout_drift()` reports them. A confirmed controller
+        gets the layout's names and tags (source `"verified"`); the rest
+        stay report-only. `curr_layout` is set when every controller is
+        confirmed on the same layout.
+        """
+        verified = []
+        for name, device in self._ctrl.items():
+            applied = device.applied_layout
+            if device.active_layout_source != "stored" or applied is None or applied.layout is None:
+                continue
+            live = device.state.seg or []
+            diffs, missing, extra = compare_layout(
+                applied.as_layout_entries(), live, device.diff_context()
+            )
+            live_names = {s.id: s.n for s in live}
+            if geometry_mismatches(diffs, missing, extra) or any(
+                live_names.get(e["id"]) != e.get("n") for e in applied.entries
+            ):
+                continue
+            device._load_layout_names(list(applied.entries), self._layout_tags(name, applied.layout))
+            device.active_layout_source = "verified"
+            verified.append(applied.layout)
+        if verified and len(verified) == len(self._ctrl) and len(set(verified)) == 1:
+            self.curr_layout = verified[0]
+        self._rebuild_seg_idx()
 
     @classmethod
     async def load(
@@ -1790,12 +1847,9 @@ class Installation:
             return False
         layout = rec["layout"]
         layout_name = layout.get("layout")
-        tags = {
-            e[0]: set(e[2])
-            for e in self.layouts.get(device.ctrl_name, {}).get(layout_name, [])
-            if len(e) > 2
-        }
-        device._adopt_preset_layout(layout_name, layout.get("entries") or [], tags)
+        device._adopt_preset_layout(
+            layout_name, layout.get("entries") or [], self._layout_tags(device.ctrl_name, layout_name)
+        )
         return True
 
     def _preset_layout_record(self, device: Device) -> Optional[dict]:

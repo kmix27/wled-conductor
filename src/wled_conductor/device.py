@@ -165,8 +165,10 @@ class Device:
         """Where `active_layout` came from.
 
         `"set_layout"` (staged this session), `"preset"` (restored by
-        loading a synced preset), `"stored"` (seeded from the
-        device-facts store at `create()`), or `None` (unknown;
+        loading a synced preset), `"verified"` (seeded from the
+        device-facts store and confirmed live by
+        `Installation.create()`, so names resolve), `"stored"` (seeded
+        from the store but not confirmed; names stay empty), or `None` (unknown;
         `Installation.layout_drift()` infers it).
         """
         self.applied_layout: Optional[AppliedLayout] = None
@@ -360,12 +362,22 @@ class Device:
                 (`{"id": ..., **fields}`), names in `n`.
             tags: `{segment_name: tags}` to declare on the named segments.
         """
-        self.named_seg_index = {e.get("n") or "": e["id"] for e in entries}
-        self.named_tags = {n: set(t) for n, t in tags.items() if t and n in self.named_seg_index}
-        self.n_seg = len(entries)
+        self._load_layout_names(entries, tags)
         self.active_layout = layout_name
         self.active_layout_source = "preset"
         self._record_applied_layout(layout_name, entries)
+
+    def _load_layout_names(self, entries: list[dict], tags: dict[str, set[str]]) -> None:
+        """Point segment names and tags at a layout that's already live.
+
+        Args:
+            entries: The layout's entries as `set_layout()` pushed them
+                (`{"id": ..., **fields}`), names in `n`.
+            tags: `{segment_name: tags}` to declare on the named segments.
+        """
+        self.named_seg_index = {e.get("n") or "": e["id"] for e in entries}
+        self.named_tags = {n: set(t) for n, t in tags.items() if t and n in self.named_seg_index}
+        self.n_seg = len(entries)
 
     def _update_state_history(self):
         if self._pre_layout_snapshot is not None:

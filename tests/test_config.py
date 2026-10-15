@@ -236,7 +236,9 @@ async def test_load_seeds_the_stored_layout_and_reports_a_stale_one(fake_wled):
     path.write_text(path.read_text().replace('"rev": true', '"rev": false'))
     fresh = await Installation.load("tree")
 
-    assert fresh.c0.active_layout == "halves" and fresh.c0.active_layout_source == "stored"
+    # The live segments are still the applied ones, so the layout loads;
+    # the config edit is a drift-report matter, not a reason to refuse.
+    assert fresh.c0.active_layout == "halves" and fresh.c0.active_layout_source == "verified"
     assert fresh.c0.post_history == []  # nothing pushed
     report = (await fresh.layout_drift("c0"))["c0"]
     assert report.cfg_edited and not report.device_drift
