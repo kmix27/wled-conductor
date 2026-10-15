@@ -7,7 +7,9 @@ hide:
 
 **Turn every WLED controller in an installation into one instrument.**
 
-[WLED](https://kno.wled.ge/) is excellent at running one controller. But
+[WLED](https://kno.wled.ge/) is remarkably capable: rich effects,
+palettes and presets on inexpensive hardware. But it thinks in one
+controller at a time, and
 real installations rarely stay that small. A roofline is split across two
 boards to stay under pixel and current limits, a sculpture's strings
 fan out over several controllers, and even a single controller driving
@@ -17,7 +19,9 @@ is the beam on one board but segment 3 on the other, and you save the same
 preset and upload the same palette device by device, hoping the ids line
 up.
 
-wled-conductor takes care of that bookkeeping. You describe your
+UDP sync can mirror a look from one board to the others, but it doesn't
+give you one place to address the parts of the whole. wled-conductor
+takes care of that bookkeeping. You describe your
 hardware once: which controllers you have, and where each physical part
 starts and ends. From then on you address the *installation* by what
 things are called, not by which board they're wired to.
@@ -26,7 +30,7 @@ things are called, not by which board they're wired to.
 --8<-- "docs/examples/guides.py:home"
 ```
 
-## What it takes off your plate
+## What *wled_conductor* takes off your plate
 
 | Doing it by hand in WLED | With wled-conductor |
 |---|---|
@@ -88,6 +92,11 @@ things are called, not by which board they're wired to.
 
 ## Who it's for
 
+You tune effects until they're just right, and you want them running
+exactly where you put them, on hardware you spent far too long building.
+You've fought the UI, dabbled with the API, and want more out of WLED
+than either has easily given you.
+
 - **Multi-controller builds.** Sculptures, trees, pergolas, building
   facades and rooflines that are wired to more than one board and should
   behave as one piece.
@@ -110,6 +119,10 @@ things are called, not by which board they're wired to.
 - **Not a real-time pixel streamer.** It doesn't push frames over
   DDP/E1.31. It sets segments, effects, palettes and presets, and lets
   each controller render.
+- **Not a sequencer.** There's no timeline and no choreographing frames
+  to music, as in xLights. You build looks that run on the hardware,
+  through precise, dynamic control over its configuration, and recall
+  them by name.
 
 ## Install
 
