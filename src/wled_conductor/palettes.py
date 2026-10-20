@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import dataclasses
 import difflib
+import html
 import keyword
 import re
 import warnings
@@ -190,6 +191,68 @@ class PaletteGradient:
         """Return the mean CIELAB lightness across the gradient stops."""
         return ColorUtils.mean_lab_lum(self._colors)
 
+    def _label(self) -> str:
+        """Return the id and name a preview labels this gradient with."""
+        return f"{self.id} {self.palette.name or self.palette.key}"
+
+    def _css(self) -> str:
+        """Return the stops as a CSS `linear-gradient()`."""
+        stops = [f"rgb({c.red},{c.green},{c.blue}) {c.position / 255:.1%}" for c in self._colors]
+        if len(stops) == 1:
+            stops *= 2
+        return f"linear-gradient(to right, {', '.join(stops) or 'transparent, transparent'})"
+
+    def _rgb_at(self, pos: float) -> tuple[int, int, int]:
+        """Return the color at a 0-255 position, blending the nearest stops."""
+        cs = self._colors
+        if not cs:
+            return (0, 0, 0)
+        hi = next((i for i, c in enumerate(cs) if c.position >= pos), len(cs) - 1)
+        lo = max(hi - 1, 0)
+        a, b = cs[lo], cs[hi]
+        t = 0.0 if b.position == a.position else min(max((pos - a.position) / (b.position - a.position), 0.0), 1.0)
+        return tuple(round(x + (y - x) * t) for x, y in zip((a.red, a.green, a.blue), (b.red, b.green, b.blue)))
+
+    def _ansi(self, width: int = 48) -> str:
+        """Return the gradient as one line of true-color ANSI cells."""
+        cells = []
+        for x in range(width):
+            r, g, b = self._rgb_at(x * 255 / (width - 1))
+            cells.append(f"\033[48;2;{r};{g};{b}m ")
+        return "".join(cells) + "\033[0m"
+
+    def show(self):
+        """Display this gradient as a color strip.
+
+        Use it to see what a palette looks like before you set it. In a
+        Jupyter/IPython context (detected by whether `IPython.display`
+        imports), returns an `IPython.display.HTML` strip -- rendered
+        automatically if this call is a cell's last expression,
+        otherwise pass the result to `IPython.display.display()`.
+        Without IPython installed, prints a true-color ANSI strip to the
+        terminal instead; either way, there's no hard dependency.
+
+        The strip blends linearly between the stops, so it's close to,
+        not exactly, what the LEDs show: WLED resamples a palette to 16
+        colors before drawing it.
+
+        Returns:
+            An `IPython.display.HTML` object, or `None` when it printed
+            to the terminal instead.
+
+        See Also:
+            - [`PaletteCatalog.show()`][wled_conductor.palettes.PaletteCatalog.show]:
+              several palettes at once.
+        """
+        try:
+            from IPython.display import HTML
+        except ImportError:
+            HTML = None
+        if HTML is not None:
+            return HTML(_strip_html([self]))
+        print(f"{self._ansi()} {self._label()}")
+        return None
+
     def distance(self, other: "PaletteGradient") -> dict[str, dict]:
         """Compute how well this palette blends into another, 4 ways.
 
@@ -232,6 +295,18 @@ _ORIENTATIONS = {
     "rev_ab": ("a_start->b_end", True, True),
 }
 _ORIENTATION_BY_MERGE = {merge: o for o, (merge, _, _) in _ORIENTATIONS.items()}
+
+
+def _strip_html(gradients: list[PaletteGradient]) -> str:
+    """Return labeled HTML color strips, one row per gradient."""
+    rows = "".join(
+        '<div style="display:flex;align-items:center;gap:10px;margin:3px 0;">'
+        f'<div style="width:320px;height:22px;flex:none;background:{g._css()};'
+        'border-radius:4px;border:1px solid rgba(0,0,0,.25);"></div>'
+        f'<span style="font:13px monospace;">{html.escape(g._label())}</span></div>'
+        for g in gradients
+    )
+    return f"<div>{rows}</div>"
 
 
 def _join(a_name: str, b_name: str, orientation: str, d: float) -> dict:
@@ -607,6 +682,55 @@ class PaletteCatalog:
         if pid not in self.gradients:
             raise ValueError(f"{self.label}: palette {pid} has no gradient stops")
         return self.gradients[pid]
+
+    def show(self, *palettes: Union[PaletteLike, int]):
+        """Display palettes as labeled color strips, one per row.
+
+        Use it to browse what a controller offers, or to compare a few
+        palettes side by side; for one palette's gradient you already
+        have, `PaletteGradient.show()` does the same. Renders like
+        `PaletteGradient.show()`: HTML in a Jupyter/IPython context, else
+        true-color ANSI strips printed to the terminal.
+
+        Args:
+            *palettes: Values, names or identifiers, or ids to show, in
+                that order. Defaults to every palette with a gradient,
+                in id order.
+
+        Returns:
+            An `IPython.display.HTML` object, or `None` when it printed
+            to the terminal instead.
+
+        Raises:
+            ValueError: If this controller doesn't have a palette, or it
+                has no gradient (ids 0-5).
+            TypeError: On an installation-wide catalog.
+
+        Example:
+            ```python
+            inst.p0.palettes.show()                                    # all of them
+            inst.p0.palettes.show(inst.palettes.Lava, "Red & Blue")    # just these
+            ```
+        """
+        self._ensure()
+        if not self._device:
+            raise TypeError(
+                "an installation-wide palette resolves per controller; "
+                "use a device's catalog (inst.p0.palettes.show(...))"
+            )
+        if palettes:
+            gradients = [self.gradient(p) for p in palettes]
+        else:
+            gradients = [self.gradients[pid] for pid in sorted(self.gradients)]
+        try:
+            from IPython.display import HTML
+        except ImportError:
+            HTML = None
+        if HTML is not None:
+            return HTML(_strip_html(gradients))
+        for g in gradients:
+            print(f"{g._ansi()} {g._label()}")
+        return None
 
     def _identity(self, pid: int) -> Optional[str]:
         """Return a synced custom palette's cross-controller identity.

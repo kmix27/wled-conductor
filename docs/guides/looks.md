@@ -97,6 +97,10 @@ as `pal`:
   (`inst.p0.palettes[16]`, `id_of(...)`) and gradient stops
   (`gradient(...)`), and suggests palettes that blend into each other
   across adjacent segments (`nearest(...)`).
+- **Previews:** `inst.p0.palettes.show(...)` draws the palettes you name
+  as color strips in a notebook (or the terminal), and `show()` with no
+  arguments draws every palette that controller has. A gradient has its
+  own: `inst.p0.palettes.gradient(inst.palettes.Lava).show()`.
 
 | Shorthand | Same as | Sets |
 |---|---|---|

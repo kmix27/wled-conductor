@@ -50,6 +50,14 @@ FXDATA = [
 ] + [""] * 75 + ["!,!,,,,,Overlay;,,Glitter color;!;;pal=11,m12=0"]
 # Every 16.0.1 palette, at its real WLED id.
 PALETTES = [p.name for p in BUILTIN_PALETTES]
+# Lava's real gradient, as /json/palx reports its 16 colors.
+LAVA = [
+    [i * 17, *bytes.fromhex(c)]
+    for i, c in enumerate(
+        "000000 800000 000000 800000 8b0000 8b0000 800000 8b0000 "
+        "8b0000 8b0000 ff0000 ffa500 ffffff ffa500 ff0000 8b0000".split()
+    )
+]
 
 
 def _demo_blob(ip: str) -> dict:
@@ -62,6 +70,7 @@ def _demo_blob(ip: str) -> dict:
     blob["effects"] = EFFECTS
     blob["palettes"] = PALETTES
     blob["fxdata"] = FXDATA
+    blob["_palx_entries"] = {8: LAVA}
     return blob
 
 

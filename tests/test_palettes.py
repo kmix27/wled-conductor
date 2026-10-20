@@ -1,10 +1,11 @@
 """Palette values, gradients and catalogs: naming, the generated
 built-ins, version-aware custom/usermod classification, lookups, the
-installation-wide merge, and build_distance_data()'s nearest-neighbor
-(not full pairwise) output.
+installation-wide merge, color-strip previews, and
+build_distance_data()'s nearest-neighbor (not full pairwise) output.
 """
 
 import importlib.util
+import sys
 import warnings
 from pathlib import Path
 
@@ -169,6 +170,63 @@ def test_distance_commands_use_palette_values():
         ".seg(seg_tags=[], seg_kwd='', pal=inst.palettes.A, rev=False)"
         ".seg(seg_tags=[], seg_kwd='', pal=inst.palettes.B, rev=True).sync()"
     )
+
+
+# --- previews -------------------------------------------------------------------------
+
+
+def test_gradient_show_returns_a_css_gradient_strip():
+    pytest.importorskip("IPython")
+    g = PaletteGradient(8, BUILTIN_PALETTES[8], CUSTOM_A)
+    html = g.show().data
+    assert "linear-gradient(to right, rgb(255,0,0) 0.0%, rgb(0,255,0) 50.2%, rgb(0,0,255) 100.0%)" in html
+    assert "8 Lava" in html
+
+
+def test_gradient_show_labels_an_unnamed_palette_by_key_and_escapes_names():
+    pytest.importorskip("IPython")
+    assert "200 Custom0" in gradient(200, CUSTOM_A, "Custom0").show().data
+    named = PaletteGradient(200, Palette("<dusk>", "Dusk", "custom"), CUSTOM_A)
+    assert "200 &lt;dusk&gt;" in named.show().data
+
+
+def test_gradient_show_handles_a_single_stop():
+    pytest.importorskip("IPython")
+    html = gradient(200, [[0, 10, 20, 30]]).show().data
+    assert "rgb(10,20,30) 0.0%, rgb(10,20,30) 0.0%" in html
+
+
+def test_gradient_show_falls_back_to_ansi_without_ipython(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "IPython.display", None)
+    assert gradient(200, CUSTOM_B, "B").show() is None
+    out = capsys.readouterr().out
+    # Ends at the last stop's color, blended in between.
+    assert out.startswith("\033[48;2;0;255;0m ")
+    assert "\033[48;2;255;0;0m \033[0m 200 B" in out
+    assert out.count("\033[48;2;") == 48
+
+
+def test_catalog_show_lists_every_gradient_in_id_order():
+    pytest.importorskip("IPython")
+    cat = PaletteCatalog.from_device(NAMES_16, {200: CUSTOM_A, 8: CUSTOM_B}, info=V16)
+    html = cat.show().data
+    assert html.index("8 Lava") < html.index("200 Custom0")
+
+
+def test_catalog_show_takes_palettes_in_the_order_given(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "IPython.display", None)
+    cat = Palettes.from_device(NAMES_16, {200: CUSTOM_A, 8: CUSTOM_B, 9: CUSTOM_A}, info=V16)
+    assert cat.show(200, cat.Lava) is None
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.rsplit("\033[0m ", 1)[1] for line in lines] == ["200 Custom0", "8 Lava"]
+    with pytest.raises(ValueError, match="no gradient stops"):
+        cat.show(3)
+
+
+def test_installation_catalog_show_needs_a_controller():
+    t0 = Palettes.from_device(NAMES_16, {8: CUSTOM_A}, info=V16)
+    with pytest.raises(TypeError, match="resolves per controller"):
+        Palettes.merged(lambda: {"t0": t0}).show()
 
 
 # --- a device's catalog ---------------------------------------------------------------
