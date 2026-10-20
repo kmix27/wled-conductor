@@ -97,10 +97,13 @@ as `pal`:
   (`inst.p0.palettes[16]`, `id_of(...)`) and gradient stops
   (`gradient(...)`), and suggests palettes that blend into each other
   across adjacent segments (`nearest(...)`).
-- **Previews:** `inst.p0.palettes.show(...)` draws the palettes you name
-  as color strips in a notebook (or the terminal), and `show()` with no
-  arguments draws every palette that controller has. A gradient has its
-  own: `inst.p0.palettes.gradient(inst.palettes.Lava).show()`.
+- **Previews:** `inst.palettes.show()` draws every palette as a color
+  strip in a notebook (or the terminal), with its id, name and kind;
+  name some to see just those, or filter with `kind=`. Across
+  controllers, it doubles as a sync report; see
+  [Presets and palettes](presets-palettes.md#check-which-palettes-are-shared).
+  `inst.p0.palettes.show()` covers one controller, and a gradient has
+  its own: `inst.p0.palettes.gradient(inst.palettes.Lava).show()`.
 
 | Shorthand | Same as | Sets |
 |---|---|---|

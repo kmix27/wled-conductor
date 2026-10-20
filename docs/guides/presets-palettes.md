@@ -104,6 +104,36 @@ It needs the `widgets` extra.
 --8<-- "docs/examples/sharing.py:builder"
 ```
 
+## Check which palettes are shared
+
+After p2 joins, it has none of the custom palettes. `show()` on the
+installation's palettes draws each gradient as a color strip, with its
+id, name, kind and sync status, and which controllers have it:
+
+```python
+--8<-- "docs/examples/sharing.py:check_palettes"
+```
+
+Controllers holding the same gradient share a row. Where they agree on
+a value, the row shows it once; where they don't, it shows each
+controller's, like `p0: 199; p1: 254` for a palette in slot 1 on WLED
+16.0 and 0.15. A synced palette's row also shows the name WLED's own UI
+lists it under (`~ Custom 0 ~`).
+
+| Status | Means |
+|---|---|
+| `synced` | Every controller has it, and for a custom palette the [synced-palette store](../concepts/data.md#synced-presets-and-palettes) records it on each. |
+| `partial` | Some controllers lack it, or the store records it on only some. |
+| `unsynced` | A custom palette the store records nowhere, such as one made in WLED's editor. |
+
+A row's note flags a name that reaches a different gradient on another
+controller: two controllers' own `Custom1`s, or a synced palette since
+edited in WLED on one of them. The same gradient made by hand on two
+controllers is one row, ready to sync with
+[`propagate_palette()`][wled_conductor.installation.Installation.propagate_palette].
+`report()` returns the same rows as data, and both take `kind=`,
+`status=` and palettes by name.
+
 ## Related
 
 - [Palettes and presets](../concepts/palettes-presets.md): slots, ids,

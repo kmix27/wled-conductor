@@ -32,7 +32,7 @@ from .device_state import AppliedLayout, DeviceStateStore
 from .effects import Effect, EffectCatalog, EffectParam
 from .installation import Installation
 from .models import Segment, State
-from .palettes import Palette, PaletteCatalog, PaletteGradient
+from .palettes import Palette, PaletteCatalog, PaletteGradient, PaletteRow
 from .segment_diff import (
     DiffContext,
     DiffKind,
@@ -75,6 +75,7 @@ __all__ = [
     "Palette",
     "PaletteCatalog",
     "PaletteGradient",
+    "PaletteRow",
     "PaletteConstants",
     "ColorConstants",
     "DiffContext",

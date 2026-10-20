@@ -229,7 +229,8 @@ async def test_presets_and_palettes(demo):
     await _run(sh.propagate, inst)
     # A third controller joins.
     demo._blobs["192.0.2.12"] = _demo_blob("192.0.2.12")
-    await _run(sh.backfill, inst)
+    inst = await _run(sh.backfill, inst)
+    await _run(sh.check_palettes, inst)
 
 
 async def test_single_controller(demo):

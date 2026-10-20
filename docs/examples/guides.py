@@ -115,7 +115,7 @@ async def palettes(inst: Installation):
 
     print(inst.p0.palettes.id_of(inst.palettes.Lava))  # 8
     print(inst.p0.palettes[16])  # <Palette RedAndBlue (builtin)>
-    inst.p0.palettes.show(inst.palettes.Lava)  # in a notebook: Lava's color strip
+    inst.palettes.show(inst.palettes.Lava)  # in a notebook: Lava's color strip, id and kind
     # --8<-- [end:palettes]
 
 

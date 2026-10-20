@@ -69,6 +69,15 @@ place.
   wait-for-advance vs. a live widget slider.
 - **Cross-controller effect timebase sync.** WLED's `tb` field and UDP
   sync groups need research.
+- **Unsynced custom palettes addressed installation-wide.**
+  `inst.palettes.Custom1` reaches each controller's own slot 1,
+  whatever it holds. Using one should warn when the slot is synced on
+  only some controllers, or holds different gradients, and offer the
+  fix: the `propagate_palette()` call when the gradients match, or a
+  move to a free slot then propagate when they don't. Where it can't do
+  what's expected (synced on p0 and p1, nothing in that slot on p2), it
+  should raise with the propagate command. `PaletteCatalog.report()`'s
+  rows (`synced_on`, `missing`, `clashes`) are the data this needs.
 - **Matching independently created custom palettes.** Detect
   near-duplicate custom palettes made separately on different
   controllers, confirm interactively, then make them identical at one

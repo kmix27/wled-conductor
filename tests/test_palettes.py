@@ -183,11 +183,11 @@ def test_gradient_show_returns_a_css_gradient_strip():
     assert "8 Lava" in html
 
 
-def test_gradient_show_labels_an_unnamed_palette_by_key_and_escapes_names():
+def test_gradient_show_labels_by_identifier():
     pytest.importorskip("IPython")
     assert "200 Custom0" in gradient(200, CUSTOM_A, "Custom0").show().data
-    named = PaletteGradient(200, Palette("<dusk>", "Dusk", "custom"), CUSTOM_A)
-    assert "200 &lt;dusk&gt;" in named.show().data
+    named = PaletteGradient(200, Palette("yel org bands", "YelOrgBands", "custom"), CUSTOM_A)
+    assert "200 YelOrgBands" in named.show().data
 
 
 def test_gradient_show_handles_a_single_stop():
@@ -206,28 +206,164 @@ def test_gradient_show_falls_back_to_ansi_without_ipython(monkeypatch, capsys):
     assert out.count("\033[48;2;") == 48
 
 
-def test_catalog_show_lists_every_gradient_in_id_order():
-    pytest.importorskip("IPython")
-    cat = PaletteCatalog.from_device(NAMES_16, {200: CUSTOM_A, 8: CUSTOM_B}, info=V16)
-    html = cat.show().data
-    assert html.index("8 Lava") < html.index("200 Custom0")
+LAVA_STOPS = [[0, 0, 0, 0], [255, 255, 0, 0]]
+CUSTOM_C = [[0, 9, 9, 9], [255, 1, 1, 1]]
 
 
-def test_catalog_show_takes_palettes_in_the_order_given(monkeypatch, capsys):
-    monkeypatch.setitem(sys.modules, "IPython.display", None)
-    cat = Palettes.from_device(NAMES_16, {200: CUSTOM_A, 8: CUSTOM_B, 9: CUSTOM_A}, info=V16)
-    assert cat.show(200, cat.Lava) is None
-    lines = capsys.readouterr().out.splitlines()
-    assert [line.rsplit("\033[0m ", 1)[1] for line in lines] == ["200 Custom0", "8 Lava"]
+def fleet(**overrides):
+    """p0 and p2 on 16.0.1, p1 on 0.15.3 (custom ids count down from 255).
+
+    Slot 0 is synced as "yel org bands" on p0 and p1 and holds the same
+    gradient, unsynced, on p2. Slot 1 is unsynced on p0 and p1, with
+    different gradients.
+    """
+    spec = {
+        "p0": (NAMES_16, {8: LAVA_STOPS, 71: LAVA_STOPS, 200: CUSTOM_A, 199: CUSTOM_B},
+               {"ver": "16.0.1", "cpalcount": 2}, {0: "yel org bands"}),
+        "p1": (NAMES_15, {8: LAVA_STOPS, 255: CUSTOM_A, 254: CUSTOM_C},
+               {"ver": "0.15.3", "cpalcount": 2}, {0: "yel org bands"}),
+        "p2": (NAMES_16, {8: LAVA_STOPS, 71: LAVA_STOPS, 200: CUSTOM_A},
+               {"ver": "16.0.1", "cpalcount": 1}, {}),
+    }
+    spec.update(overrides)
+    catalogs = {
+        name: Palettes.from_device(names, data, info=info, synced_names=synced, label=name)
+        for name, (names, data, info, synced) in spec.items()
+    }
+    return catalogs, Palettes.merged(lambda: catalogs)
+
+
+def test_report_gives_a_builtin_on_every_controller_one_row():
+    _, pals = fleet()
+    [lava] = pals.report(pals.Lava)
+    assert (lava.keys, lava.ids) == ({c: "Lava" for c in ("p0", "p1", "p2")}, {c: 8 for c in ("p0", "p1", "p2")})
+    assert (lava.status, lava.missing, lava.ui_names, lava.clashes) == ("synced", frozenset(), {}, ())
+
+
+def test_report_marks_a_builtin_some_firmware_lacks_partial():
+    _, pals = fleet()
+    [light] = pals.report("TrafficLight")
+    assert (light.status, light.on, light.missing) == ("partial", {"p0", "p2"}, {"p1"})
+
+
+def test_report_joins_one_gradient_across_names_ids_and_sync_state():
+    """p2 holds the synced palette's gradient unsynced, as Custom0."""
+    _, pals = fleet()
+    [row] = pals.report(pals.YelOrgBands)
+    assert row.keys == {"p0": "YelOrgBands", "p1": "YelOrgBands", "p2": "Custom0"}
+    assert row.ids == {"p0": 200, "p1": 255, "p2": 200}
+    assert (row.status, row.synced_on, row.missing) == ("partial", {"p0", "p1"}, frozenset())
+    assert row.ui_names == {c: "~ Custom 0 ~" for c in ("p0", "p1", "p2")}
+
+
+def test_report_gives_different_gradients_under_one_name_a_row_each():
+    _, pals = fleet()
+    rows = pals.report("Custom1")
+    assert [(r.ids, r.status, r.missing, r.clashes) for r in rows] == [
+        ({"p0": 199}, "unsynced", {"p1", "p2"}, ("Custom1",)),
+        ({"p1": 254}, "unsynced", {"p0", "p2"}, ("Custom1",)),
+    ]
+    assert all(r.ui_names == {} for r in rows)
+
+
+def test_report_marks_a_palette_synced_everywhere_synced():
+    _, pals = fleet(p2=(NAMES_16, {8: LAVA_STOPS, 200: CUSTOM_A}, {"ver": "16.0.1", "cpalcount": 1},
+                        {0: "yel org bands"}))
+    [row] = pals.report(pals.YelOrgBands)
+    assert (row.status, row.synced_on, row.keys["p2"]) == ("synced", {"p0", "p1", "p2"}, "YelOrgBands")
+
+
+def test_report_splits_a_synced_palette_edited_on_one_controller():
+    _, pals = fleet(p1=(NAMES_15, {8: LAVA_STOPS, 255: CUSTOM_C}, {"ver": "0.15.3", "cpalcount": 1},
+                        {0: "yel org bands"}))
+    rows = pals.report(pals.YelOrgBands)
+    assert [(r.on, r.synced_on, r.status, r.clashes) for r in rows] == [
+        ({"p0", "p2"}, {"p0"}, "partial", ("YelOrgBands",)),
+        ({"p1"}, {"p1"}, "partial", ("YelOrgBands",)),
+    ]
+
+
+def test_report_splits_a_builtin_whose_stops_differ_by_firmware():
+    _, pals = fleet(p1=(NAMES_15, {8: CUSTOM_C}, {"ver": "0.15.3", "cpalcount": 0}, {}))
+    rows = pals.report(pals.Lava)
+    assert [(r.on, r.status, r.clashes) for r in rows] == [
+        ({"p0", "p2"}, "partial", ("Lava",)),
+        ({"p1"}, "partial", ("Lava",)),
+    ]
+
+
+def test_report_gives_a_gradient_held_twice_a_row_per_copy():
+    cat = PaletteCatalog.from_device(["Default"], {200: CUSTOM_A, 199: CUSTOM_A}, info={"ver": "16.0.1", "cpalcount": 2})
+    assert [r.ids for r in cat.report()] == [{"?": 200}, {"?": 199}]
+
+
+def test_report_orders_builtins_then_customs_by_slot():
+    _, pals = fleet()
+    assert [r.ids.get("p0", r.ids.get("p1")) for r in pals.report()] == [8, 71, 200, 199, 254]
+
+
+def test_report_filters_by_kind_and_status():
+    _, pals = fleet()
+    assert [r.kind for r in pals.report(kind="custom")] == ["custom"] * 3
+    assert [r.status for r in pals.report(kind="custom", status="partial")] == ["partial"]
+    assert [r.keys for r in pals.report(status="synced")] == [{c: "Lava" for c in ("p0", "p1", "p2")}]
+    with pytest.raises(ValueError, match="kind must be one of"):
+        pals.report(kind="built-in")
+    with pytest.raises(ValueError, match="status must be one of"):
+        pals.report(status="drifted")
+
+
+def test_report_takes_palettes_in_the_order_given():
+    catalogs, pals = fleet()
+    assert [r.kind for r in pals.report("YelOrgBands", "Lava")] == ["custom", "builtin"]
+    assert [r.ids for r in catalogs["p0"].report(199, "Lava")] == [{"p0": 199}, {"p0": 8}]
     with pytest.raises(ValueError, match="no gradient stops"):
-        cat.show(3)
+        catalogs["p0"].report(3)
+    with pytest.raises(ValueError, match="NoSuchPalette"):
+        pals.report("NoSuchPalette")
 
 
-def test_installation_catalog_show_needs_a_controller():
-    t0 = Palettes.from_device(NAMES_16, {8: CUSTOM_A}, info=V16)
-    with pytest.raises(TypeError, match="resolves per controller"):
-        Palettes.merged(lambda: {"t0": t0}).show()
+def test_device_report_covers_that_controller_alone():
+    catalogs, _ = fleet()
+    rows = {r.ids["p0"]: r for r in catalogs["p0"].report(kind="custom")}
+    assert (rows[200].status, rows[200].missing, rows[200].clashes) == ("synced", frozenset(), ())
+    assert rows[199].status == "unsynced"
 
+
+def test_installation_show_merges_cells_controllers_agree_on():
+    pytest.importorskip("IPython")
+    _, pals = fleet()
+    table = pals.show(kind="custom").data
+    assert "p0, p2: 200; p1: 255" in table
+    assert "p0, p1: YelOrgBands; p2: Custom0" in table
+    assert "partial (synced on p0, p1)" in table
+    assert "~ Custom 0 ~" in table
+    assert ">missing<" in table and ">p1, p2<" in table
+    assert "Custom1 is a different gradient on another controller" in table
+
+
+def test_device_show_drops_installation_columns():
+    pytest.importorskip("IPython")
+    catalogs, _ = fleet()
+    table = catalogs["p0"].show().data
+    assert ">YelOrgBands<" in table and ">~ Custom 0 ~<" in table
+    assert ">on<" not in table and ">missing<" not in table and ">note<" not in table
+
+
+def test_show_falls_back_to_ansi_text_without_ipython(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "IPython.display", None)
+    _, pals = fleet()
+    assert pals.show(pals.Lava) is None
+    head, row = capsys.readouterr().out.splitlines()
+    assert head.split() == ["id", "name", "kind", "status", "on"]
+    assert row.count("\033[48;2;") == 24
+    assert row.rsplit("\033[0m", 1)[1].split() == ["8", "Lava", "builtin", "synced", "all"]
+
+
+def test_show_with_no_rows_says_so():
+    pytest.importorskip("IPython")
+    _, pals = fleet()
+    assert "(no palettes)" in pals.show(kind="usermod").data
 
 # --- a device's catalog ---------------------------------------------------------------
 

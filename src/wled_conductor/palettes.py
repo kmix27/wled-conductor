@@ -20,7 +20,9 @@ whichever id each controller uses.
 `palette_defs.Palettes` catalogs: they offer the palettes the
 controllers report, so `inst.palettes.<Tab>` lists what you can use. A
 device's catalog also holds each palette's id and gradient stops, and
-finds palettes that blend into each other (`nearest()`).
+finds palettes that blend into each other (`nearest()`). Either
+catalog's `report()` and `show()` list every gradient with its ids,
+names and sync status per controller.
 
 Names are turned into identifiers like effects' are, with `&` read as
 `And` and an underscore between two numbers: `"Red & Blue"` is
@@ -192,8 +194,8 @@ class PaletteGradient:
         return ColorUtils.mean_lab_lum(self._colors)
 
     def _label(self) -> str:
-        """Return the id and name a preview labels this gradient with."""
-        return f"{self.id} {self.palette.name or self.palette.key}"
+        """Return the id and identifier a preview labels this gradient with."""
+        return f"{self.id} {self.palette.key}"
 
     def _css(self) -> str:
         """Return the stops as a CSS `linear-gradient()`."""
@@ -307,6 +309,228 @@ def _strip_html(gradients: list[PaletteGradient]) -> str:
         for g in gradients
     )
     return f"<div>{rows}</div>"
+
+
+REPORT_STATUSES = ("synced", "partial", "unsynced")
+"""The `PaletteRow.status` values, from most to least unified."""
+
+_REPORT_KINDS = ("builtin", "custom", "usermod")
+
+
+@dataclasses.dataclass
+class PaletteRow:
+    """One gradient in a palette report, and which controllers have it.
+
+    Controllers holding the same gradient share a row: a custom palette
+    by its stops alone, whatever each controller calls it, and a
+    built-in or usermod palette by its identifier and stops. The
+    per-controller fields map each controller holding it to its value
+    there. Get rows from `PaletteCatalog.report()`.
+    """
+
+    kind: str
+    """`"builtin"`, `"custom"` or `"usermod"`."""
+    keys: dict[str, str]
+    """`{controller: identifier}`: how `palettes.<key>` reaches it there."""
+    ids: dict[str, int]
+    """`{controller: id}`."""
+    ui_names: dict[str, str]
+    """`{controller: name}` WLED's UI lists it under.
+
+    Empty unless the name means something other than the identifier
+    somewhere: a synced custom palette is `~ Custom 1 ~` in WLED's UI,
+    while `"Lite Light"` is just `LiteLight` spelled for people.
+    """
+    synced_on: frozenset[str]
+    """Controllers the synced-palette store records it on (custom only)."""
+    missing: frozenset[str]
+    """Controllers in the report without this gradient."""
+    status: str
+    """How uniformly the installation can address it.
+
+    `"synced"`: every controller has it, and for a custom palette the
+    store records it on each. `"partial"`: some controllers lack it, or
+    the store records it on only some. `"unsynced"`: a custom palette
+    the store records nowhere.
+    """
+    clashes: tuple[str, ...]
+    """Identifiers in this row that reach a different gradient elsewhere.
+
+    `Custom0` holding different gradients on two controllers, or a
+    synced palette since edited on one, makes the identifier mean
+    different things per controller.
+    """
+    gradient: PaletteGradient
+    """The gradient, as the first controller holding it reports it."""
+
+    @property
+    def on(self) -> frozenset[str]:
+        """Controllers that have this gradient."""
+        return frozenset(self.ids)
+
+
+def _custom_slot(catalog: "PaletteCatalog", pid: int) -> int:
+    """Return the custom-palette slot a controller's id is."""
+    v16 = _is_v16_plus(_parse_wled_version(catalog.version))
+    return (PC.WLED_CUSTOM_PALETTE_ID_BASE if v16 else PC.WLED_CUSTOM_PALETTE_ID_BASE_LEGACY) - pid
+
+
+def _ui_name(catalog: "PaletteCatalog", gradient: PaletteGradient) -> str:
+    """Return the name WLED's UI lists a palette under (`""` if unknown)."""
+    if gradient.ptype == "custom":
+        return f"~ Custom {_custom_slot(catalog, gradient.id)} ~"
+    # Usermod names come from info.umpalnames, which catalogs don't keep.
+    return gradient.palette.name
+
+
+def _report(catalogs: Mapping[str, "PaletteCatalog"]) -> list[PaletteRow]:
+    """Return every gradient across controllers' catalogs, one row each.
+
+    Args:
+        catalogs: `{controller: catalog}`, each a device's.
+
+    Returns:
+        The rows: built-ins by id, then custom palettes by slot, then
+        usermod palettes.
+    """
+    everyone = frozenset(catalogs)
+    groups: list[dict[str, PaletteGradient]] = []
+    by_match: dict[tuple, list[int]] = {}
+    for ctrl, catalog in catalogs.items():
+        for pid in sorted(catalog.gradients):
+            g = catalog.gradients[pid]
+            stops = tuple(tuple(s) for s in g.stops)
+            match = ("custom", stops) if g.ptype == "custom" else (g.ptype, g.name, stops)
+            # One controller holding a gradient twice gets a row per copy.
+            i = next((i for i in by_match.get(match, []) if ctrl not in groups[i]), None)
+            if i is None:
+                i = len(groups)
+                groups.append({})
+                by_match.setdefault(match, []).append(i)
+            groups[i][ctrl] = g
+
+    rows_by_key: dict[tuple[str, str], set[int]] = {}
+    for i, group in enumerate(groups):
+        for g in group.values():
+            rows_by_key.setdefault((g.ptype, g.name), set()).add(i)
+
+    rows = []
+    for i, group in enumerate(groups):
+        first = next(iter(group.values()))
+        kind = first.ptype
+        keys = {c: g.name for c, g in group.items()}
+        ui = {c: _ui_name(catalogs[c], g) for c, g in group.items()}
+        if all(_palette_key(n) == keys[c] for c, n in ui.items() if n):
+            ui = {}
+        missing = everyone - group.keys()
+        synced_on = frozenset(c for c, g in group.items() if g.id in catalogs[c].synced)
+        if kind != "custom":
+            status = "partial" if missing else "synced"
+        elif synced_on == everyone:
+            status = "synced"
+        else:
+            status = "partial" if synced_on else "unsynced"
+        clashes = tuple(sorted({
+            g.name for g in group.values() if len(rows_by_key[(g.ptype, g.name)]) > 1
+        }))
+        rows.append(PaletteRow(
+            kind=kind,
+            keys=keys,
+            ids={c: g.id for c, g in group.items()},
+            ui_names=ui,
+            synced_on=synced_on,
+            missing=missing,
+            status=status,
+            clashes=clashes,
+            gradient=first,
+        ))
+
+    def order(row: PaletteRow) -> tuple[int, int]:
+        if row.kind == "builtin":
+            return (0, min(row.ids.values()))
+        if row.kind == "custom":
+            return (1, min(_custom_slot(catalogs[c], pid) for c, pid in row.ids.items()))
+        # Usermod ids count down from 255, like WLED's UI lists them.
+        return (2, -max(row.ids.values()))
+
+    return sorted(rows, key=order)
+
+
+def _merge(values: Mapping[str, object]) -> str:
+    """Return one value if every controller agrees, else a per-controller map."""
+    by_value: dict[object, list[str]] = {}
+    for c, v in values.items():
+        by_value.setdefault(v, []).append(c)
+    if len(by_value) == 1:
+        return str(next(iter(by_value)))
+    return "; ".join(f"{', '.join(cs)}: {v}" for v, cs in by_value.items())
+
+
+def _row_cells(row: PaletteRow, n_ctrls: int) -> dict[str, str]:
+    """Return a report row's text cells, keyed by column heading."""
+    status = row.status
+    if row.status == "partial" and row.kind == "custom" and row.synced_on:
+        status += f" (synced on {', '.join(sorted(row.synced_on))})"
+    cells = {
+        "id": _merge(row.ids),
+        "name": _merge(row.keys),
+        "WLED UI": _merge(row.ui_names) if row.ui_names else "",
+        "kind": row.kind,
+        "status": status,
+    }
+    if n_ctrls > 1:
+        cells["on"] = "all" if not row.missing else ", ".join(sorted(row.on))
+        cells["missing"] = ", ".join(sorted(row.missing))
+    cells["note"] = (
+        f"{' and '.join(row.clashes)} is a different gradient on another controller"
+        if row.clashes else ""
+    )
+    return cells
+
+
+def _report_table(rows: list[PaletteRow], n_ctrls: int) -> list[tuple[PaletteGradient, dict[str, str]]]:
+    """Return each row's gradient and cells, dropping columns empty in every row."""
+    table = [(row.gradient, _row_cells(row, n_ctrls)) for row in rows]
+    if table:
+        empty = [h for h in table[0][1] if not any(cells[h] for _, cells in table)]
+        for _, cells in table:
+            for h in empty:
+                del cells[h]
+    return table
+
+
+def _report_html(rows: list[PaletteRow], n_ctrls: int) -> str:
+    """Return report rows as an HTML table led by each row's color strip."""
+    table = _report_table(rows, n_ctrls)
+    if not table:
+        return '<div style="font:13px monospace;">(no palettes)</div>'
+    cell = 'style="padding:2px 10px;text-align:left;white-space:nowrap;"'
+    head = "".join(f"<th {cell}>{html.escape(h)}</th>" for h in table[0][1])
+    body = "".join(
+        "<tr>"
+        f'<td {cell}><div style="width:240px;height:18px;background:{g._css()};'
+        'border-radius:3px;border:1px solid rgba(0,0,0,.25);"></div></td>'
+        + "".join(f"<td {cell}>{html.escape(v)}</td>" for v in cells.values())
+        + "</tr>"
+        for g, cells in table
+    )
+    return (
+        '<table style="font:13px monospace;border-collapse:collapse;">'
+        f"<tr><th {cell}></th>{head}</tr>{body}</table>"
+    )
+
+
+def _report_text(rows: list[PaletteRow], n_ctrls: int, strip: int = 24) -> str:
+    """Return report rows as terminal lines led by each row's ANSI strip."""
+    table = _report_table(rows, n_ctrls)
+    if not table:
+        return "(no palettes)"
+    heads = list(table[0][1])
+    widths = {h: max(len(h), *(len(cells[h]) for _, cells in table)) for h in heads}
+    lines = [" " * strip + "  " + "  ".join(h.ljust(widths[h]) for h in heads).rstrip()]
+    for g, cells in table:
+        lines.append(g._ansi(strip) + "  " + "  ".join(cells[h].ljust(widths[h]) for h in heads).rstrip())
+    return "\n".join(lines)
 
 
 def _join(a_name: str, b_name: str, orientation: str, d: float) -> dict:
@@ -683,53 +907,122 @@ class PaletteCatalog:
             raise ValueError(f"{self.label}: palette {pid} has no gradient stops")
         return self.gradients[pid]
 
-    def show(self, *palettes: Union[PaletteLike, int]):
-        """Display palettes as labeled color strips, one per row.
+    def _catalogs(self) -> dict[str, "PaletteCatalog"]:
+        """Return `{controller: catalog}` for this catalog's controllers."""
+        if self._device:
+            return {self.label: self}
+        source = self.__dict__.get("_source")
+        return {k: v for k, v in (source() if source else {}).items() if v is not None}
 
-        Use it to browse what a controller offers, or to compare a few
-        palettes side by side; for one palette's gradient you already
-        have, `PaletteGradient.show()` does the same. Renders like
-        `PaletteGradient.show()`: HTML in a Jupyter/IPython context, else
-        true-color ANSI strips printed to the terminal.
+    def report(
+        self,
+        *palettes: Union[PaletteLike, int],
+        kind: Optional[str] = None,
+        status: Optional[str] = None,
+    ) -> list[PaletteRow]:
+        """Return each gradient's ids, names and sync status per controller.
+
+        Use it to check what the installation can address as one
+        palette: which custom palettes are synced, where, and which
+        controllers lack one. Controllers holding the same gradient
+        share a row (see `PaletteRow`), so a palette made identically
+        on two controllers is one row even if only one has it synced,
+        and a synced palette later edited on one controller splits into
+        two. `show()` draws the same rows.
+
+        On a device's catalog, the report covers that controller alone.
+        State-defined palettes (ids 0-5) have no gradient and no row.
 
         Args:
-            *palettes: Values, names or identifiers, or ids to show, in
-                that order. Defaults to every palette with a gradient,
-                in id order.
+            *palettes: Only rows for these values, names or identifiers,
+                or ids (a device's catalog only), in that order.
+                Defaults to every row.
+            kind: Only rows of this kind: `"builtin"`, `"custom"` or
+                `"usermod"`. Defaults to every kind.
+            status: Only rows with this `PaletteRow.status`:
+                `"synced"`, `"partial"` or `"unsynced"`. Defaults to
+                every status.
+
+        Returns:
+            The rows: built-ins by id, then custom palettes by slot,
+            then usermod palettes, unless `palettes` gives the order.
+
+        Raises:
+            ValueError: If a palette isn't on any controller or has no
+                gradient (ids 0-5), or `kind` or `status` is unknown.
+        """
+        self._ensure()
+        if kind is not None and kind not in _REPORT_KINDS:
+            raise ValueError(f"kind must be one of {_REPORT_KINDS}, not {kind!r}")
+        if status is not None and status not in REPORT_STATUSES:
+            raise ValueError(f"status must be one of {REPORT_STATUSES}, not {status!r}")
+        rows = _report(self._catalogs())
+        if palettes:
+            picked: list[PaletteRow] = []
+            for palette in palettes:
+                try:
+                    value = self._resolve(palette)
+                except KeyError as e:
+                    raise ValueError(e.args[0]) from None
+                matches = [r for r in rows if r.kind == value.kind and value.key in r.keys.values()]
+                if not matches:
+                    raise ValueError(f"{self.label}: palette {value.key} has no gradient stops")
+                picked += [r for r in matches if not any(r is p for p in picked)]
+            rows = picked
+        return [
+            r for r in rows
+            if (kind is None or r.kind == kind) and (status is None or r.status == status)
+        ]
+
+    def show(
+        self,
+        *palettes: Union[PaletteLike, int],
+        kind: Optional[str] = None,
+        status: Optional[str] = None,
+    ):
+        """Display palettes as a table led by each one's color strip.
+
+        Use it to browse what the controllers offer, or as a visual sync
+        report: each row of `report()` is a gradient with its id, name,
+        WLED UI name (where it means something else), kind and sync
+        status. Where controllers agree on a value, the row shows it
+        once; where they don't, it shows each controller's (`p0: 199,
+        p1: 254`). An installation's table also lists which controllers
+        have each gradient and which lack it. For one gradient you
+        already have, `PaletteGradient.show()` draws just its strip.
+
+        Renders like `PaletteGradient.show()`: HTML in a Jupyter/IPython
+        context, else true-color ANSI strips and text columns printed to
+        the terminal.
+
+        Args:
+            *palettes: Only these, as for `report()`.
+            kind: Only this kind, as for `report()`.
+            status: Only this status, as for `report()`.
 
         Returns:
             An `IPython.display.HTML` object, or `None` when it printed
             to the terminal instead.
 
         Raises:
-            ValueError: If this controller doesn't have a palette, or it
-                has no gradient (ids 0-5).
-            TypeError: On an installation-wide catalog.
+            ValueError: As for `report()`.
 
         Example:
             ```python
-            inst.p0.palettes.show()                                    # all of them
-            inst.p0.palettes.show(inst.palettes.Lava, "Red & Blue")    # just these
+            inst.palettes.show(kind="custom")              # the sync report
+            inst.palettes.show(status="partial")           # what isn't everywhere
+            inst.p0.palettes.show(inst.palettes.Lava, "Red & Blue")
             ```
         """
-        self._ensure()
-        if not self._device:
-            raise TypeError(
-                "an installation-wide palette resolves per controller; "
-                "use a device's catalog (inst.p0.palettes.show(...))"
-            )
-        if palettes:
-            gradients = [self.gradient(p) for p in palettes]
-        else:
-            gradients = [self.gradients[pid] for pid in sorted(self.gradients)]
+        rows = self.report(*palettes, kind=kind, status=status)
+        n_ctrls = len(self._catalogs())
         try:
             from IPython.display import HTML
         except ImportError:
             HTML = None
         if HTML is not None:
-            return HTML(_strip_html(gradients))
-        for g in gradients:
-            print(f"{g._ansi()} {g._label()}")
+            return HTML(_report_html(rows, n_ctrls))
+        print(_report_text(rows, n_ctrls))
         return None
 
     def _identity(self, pid: int) -> Optional[str]:

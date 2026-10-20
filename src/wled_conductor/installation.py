@@ -191,8 +191,10 @@ class Installation:
         own id. Offers every palette at least one controller reports:
         the built-ins, and custom palettes by their synced name (else
         `Custom<slot>`). Stays current as controllers' palettes are
-        re-read. `Device.palettes` has one controller's palettes, with
-        ids and gradient stops; see also
+        re-read. `inst.palettes.show()` (or `report()`) lists every
+        gradient with each controller's id and name and its sync status.
+        `Device.palettes` has one controller's palettes, with ids and
+        gradient stops; see also
         [Effects and palettes](../guides/looks.md#effects-and-palettes).
         """
         for k, v in self._ctrl.items():

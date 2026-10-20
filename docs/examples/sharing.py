@@ -3,7 +3,8 @@
 tests/test_docs_examples.py runs these after the tutorial's setup (which
 already saved "dusk" as preset 3). Before `propagate`, it gives p0 a
 second custom palette at id 199, as if made in WLED's own palette editor;
-before `backfill`, a third controller, p2, is on the network.
+before `backfill`, a third controller, p2, is on the network, and
+`check_palettes` runs on the installation `backfill` loads.
 """
 
 from wled_conductor import Installation
@@ -51,6 +52,17 @@ async def backfill(inst: Installation):
     print(inst.sync_coverage())  # {3: ['p2'], 4: ['p2']}
     # --8<-- [end:backfill]
     return inst
+
+
+async def check_palettes(inst: Installation):
+    # --8<-- [start:check_palettes]
+    inst.palettes.show(kind="custom")  # in a notebook: the table above
+
+    for row in inst.palettes.report(kind="custom"):
+        print(row.keys, row.status, sorted(row.missing))
+    # {'p0': 'DuskSky', 'p1': 'DuskSky'} partial ['p2']
+    # {'p0': 'Ember', 'p1': 'Ember'} partial ['p2']
+    # --8<-- [end:check_palettes]
 
 
 async def push(inst: Installation):
