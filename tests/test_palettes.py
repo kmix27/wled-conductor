@@ -237,7 +237,7 @@ def test_report_gives_a_builtin_on_every_controller_one_row():
     _, pals = fleet()
     [lava] = pals.report(pals.Lava)
     assert (lava.keys, lava.ids) == ({c: "Lava" for c in ("p0", "p1", "p2")}, {c: 8 for c in ("p0", "p1", "p2")})
-    assert (lava.status, lava.missing, lava.ui_names, lava.clashes) == ("synced", frozenset(), {}, ())
+    assert (lava.status, lava.missing, lava.ui_names, lava.clashes) == ("synced", frozenset(), {}, {})
 
 
 def test_report_marks_a_builtin_some_firmware_lacks_partial():
@@ -260,8 +260,8 @@ def test_report_gives_different_gradients_under_one_name_a_row_each():
     _, pals = fleet()
     rows = pals.report("Custom1")
     assert [(r.ids, r.status, r.missing, r.clashes) for r in rows] == [
-        ({"p0": 199}, "unsynced", {"p1", "p2"}, ("Custom1",)),
-        ({"p1": 254}, "unsynced", {"p0", "p2"}, ("Custom1",)),
+        ({"p0": 199}, "unsynced", {"p1", "p2"}, {"Custom1": {"p1"}}),
+        ({"p1": 254}, "unsynced", {"p0", "p2"}, {"Custom1": {"p0"}}),
     ]
     assert all(r.ui_names == {} for r in rows)
 
@@ -278,8 +278,8 @@ def test_report_splits_a_synced_palette_edited_on_one_controller():
                         {0: "yel org bands"}))
     rows = pals.report(pals.YelOrgBands)
     assert [(r.on, r.synced_on, r.status, r.clashes) for r in rows] == [
-        ({"p0", "p2"}, {"p0"}, "partial", ("YelOrgBands",)),
-        ({"p1"}, {"p1"}, "partial", ("YelOrgBands",)),
+        ({"p0", "p2"}, {"p0"}, "partial", {"YelOrgBands": {"p1"}}),
+        ({"p1"}, {"p1"}, "partial", {"YelOrgBands": {"p0"}}),
     ]
 
 
@@ -287,9 +287,30 @@ def test_report_splits_a_builtin_whose_stops_differ_by_firmware():
     _, pals = fleet(p1=(NAMES_15, {8: CUSTOM_C}, {"ver": "0.15.3", "cpalcount": 0}, {}))
     rows = pals.report(pals.Lava)
     assert [(r.on, r.status, r.clashes) for r in rows] == [
-        ({"p0", "p2"}, "partial", ("Lava",)),
-        ({"p1"}, "partial", ("Lava",)),
+        ({"p0", "p2"}, "partial", {"Lava": {"p1"}}),
+        ({"p1"}, "partial", {"Lava": {"p0", "p2"}}),
     ]
+
+
+def test_report_names_each_clashing_identifier_and_where():
+    """p0's synced YelOrgBands is Custom0 by hand on p2; p1's
+    YelOrgBands was edited, and p3's own Custom0 is something else."""
+    def device(label, stops, synced):
+        return Palettes.from_device(NAMES_16, {200: stops}, info={"ver": "16.0.1", "cpalcount": 1},
+                                    synced_names={0: "yel org bands"} if synced else {}, label=label)
+
+    catalogs = {
+        "p0": device("p0", CUSTOM_A, True),
+        "p1": device("p1", CUSTOM_B, True),
+        "p2": device("p2", CUSTOM_A, False),
+        "p3": device("p3", CUSTOM_C, False),
+    }
+    pals = Palettes.merged(lambda: catalogs)
+    [row] = [r for r in pals.report() if "p0" in r.on]
+    assert row.keys == {"p0": "YelOrgBands", "p2": "Custom0"}
+    assert row.clashes == {"Custom0": {"p3"}, "YelOrgBands": {"p1"}}
+    pytest.importorskip("IPython")
+    assert "Custom0 differs on p3; YelOrgBands differs on p1" in pals.show().data
 
 
 def test_report_gives_a_gradient_held_twice_a_row_per_copy():
@@ -326,7 +347,7 @@ def test_report_takes_palettes_in_the_order_given():
 def test_device_report_covers_that_controller_alone():
     catalogs, _ = fleet()
     rows = {r.ids["p0"]: r for r in catalogs["p0"].report(kind="custom")}
-    assert (rows[200].status, rows[200].missing, rows[200].clashes) == ("synced", frozenset(), ())
+    assert (rows[200].status, rows[200].missing, rows[200].clashes) == ("synced", frozenset(), {})
     assert rows[199].status == "unsynced"
 
 
@@ -339,7 +360,7 @@ def test_installation_show_merges_cells_controllers_agree_on():
     assert "partial (synced on p0, p1)" in table
     assert "~ Custom 0 ~" in table
     assert ">missing<" in table and ">p1, p2<" in table
-    assert "Custom1 is a different gradient on another controller" in table
+    assert "Custom1 differs on p1" in table and "Custom1 differs on p0" in table
 
 
 def test_device_show_drops_installation_columns():

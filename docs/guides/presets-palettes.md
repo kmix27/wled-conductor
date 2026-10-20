@@ -127,8 +127,9 @@ lists it under (`~ Custom 0 ~`).
 | `unsynced` | A custom palette the store records nowhere, such as one made in WLED's editor. |
 
 A row's note flags a name that reaches a different gradient on another
-controller: two controllers' own `Custom1`s, or a synced palette since
-edited in WLED on one of them. The same gradient made by hand on two
+controller, and says where (`Custom1 differs on p1`): two controllers'
+own `Custom1`s, or a synced palette since edited in WLED on one of
+them. The same gradient made by hand on two
 controllers is one row, ready to sync with
 [`propagate_palette()`][wled_conductor.installation.Installation.propagate_palette].
 `report()` returns the same rows as data, and both take `kind=`,

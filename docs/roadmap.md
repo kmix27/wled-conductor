@@ -78,6 +78,10 @@ place.
   what's expected (synced on p0 and p1, nothing in that slot on p2), it
   should raise with the propagate command. `PaletteCatalog.report()`'s
   rows (`synced_on`, `missing`, `clashes`) are the data this needs.
+  The same fix-it commands also go in the report's note column
+  (`_row_cells()` in `palettes.py`), after its "`<name>` differs on
+  `<controllers>`" text, so `show()` and the warnings suggest the same
+  fix.
 - **Matching independently created custom palettes.** Detect
   near-duplicate custom palettes made separately on different
   controllers, confirm interactively, then make them identical at one

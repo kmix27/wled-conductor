@@ -353,8 +353,8 @@ class PaletteRow:
     the store records it on only some. `"unsynced"`: a custom palette
     the store records nowhere.
     """
-    clashes: tuple[str, ...]
-    """Identifiers in this row that reach a different gradient elsewhere.
+    clashes: dict[str, frozenset[str]]
+    """`{identifier: controllers}` where this row's identifier is another gradient.
 
     `Custom0` holding different gradients on two controllers, or a
     synced palette since edited on one, makes the identifier mean
@@ -430,9 +430,14 @@ def _report(catalogs: Mapping[str, "PaletteCatalog"]) -> list[PaletteRow]:
             status = "synced"
         else:
             status = "partial" if synced_on else "unsynced"
-        clashes = tuple(sorted({
-            g.name for g in group.values() if len(rows_by_key[(g.ptype, g.name)]) > 1
-        }))
+        clashes = {}
+        for key in sorted({(g.ptype, g.name) for g in group.values()}):
+            elsewhere = frozenset(
+                c for j in rows_by_key[key] if j != i
+                for c, g in groups[j].items() if (g.ptype, g.name) == key
+            )
+            if elsewhere:
+                clashes[key[1]] = elsewhere
         rows.append(PaletteRow(
             kind=kind,
             keys=keys,
@@ -482,8 +487,7 @@ def _row_cells(row: PaletteRow, n_ctrls: int) -> dict[str, str]:
         cells["on"] = "all" if not row.missing else ", ".join(sorted(row.on))
         cells["missing"] = ", ".join(sorted(row.missing))
     cells["note"] = (
-        f"{' and '.join(row.clashes)} is a different gradient on another controller"
-        if row.clashes else ""
+        "; ".join(f"{key} differs on {', '.join(sorted(cs))}" for key, cs in row.clashes.items())
     )
     return cells
 
