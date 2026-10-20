@@ -310,7 +310,7 @@ def test_report_names_each_clashing_identifier_and_where():
     assert row.keys == {"p0": "YelOrgBands", "p2": "Custom0"}
     assert row.clashes == {"Custom0": {"p3"}, "YelOrgBands": {"p1"}}
     pytest.importorskip("IPython")
-    assert "Custom0 differs on p3; YelOrgBands differs on p1" in pals.show().data
+    assert "Custom0 differs on p3<br>YelOrgBands differs on p1" in pals.show().data
 
 
 def test_report_gives_a_gradient_held_twice_a_row_per_copy():
@@ -355,8 +355,8 @@ def test_installation_show_merges_cells_controllers_agree_on():
     pytest.importorskip("IPython")
     _, pals = fleet()
     table = pals.show(kind="custom").data
-    assert "p0, p2: 200; p1: 255" in table
-    assert "p0, p1: YelOrgBands; p2: Custom0" in table
+    assert "p0, p2: 200<br>p1: 255" in table
+    assert "p0, p1: YelOrgBands<br>p2: Custom0" in table
     assert "partial (synced on p0, p1)" in table
     assert "~ Custom 0 ~" in table
     assert ">missing<" in table and ">p1, p2<" in table
@@ -379,6 +379,18 @@ def test_show_falls_back_to_ansi_text_without_ipython(monkeypatch, capsys):
     assert head.split() == ["id", "name", "kind", "status", "on"]
     assert row.count("\033[48;2;") == 24
     assert row.rsplit("\033[0m", 1)[1].split() == ["8", "Lava", "builtin", "synced", "all"]
+
+
+def test_show_text_centers_the_strip_and_single_values_on_mapped_rows(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "IPython.display", None)
+    _, pals = fleet()
+    pals.show(pals.YelOrgBands)
+    head, first, second = capsys.readouterr().out.splitlines()
+    # Two lines tall: the strip and single values sit on the first.
+    assert first.count("\033[48;2;") == 24 and "\033[" not in second
+    assert first.rsplit("\033[0m", 1)[1].split()[:4] == ["p0,", "p2:", "200", "p0,"]
+    assert "custom" in first and "custom" not in second
+    assert second.split() == ["p1:", "255", "p2:", "Custom0"]
 
 
 def test_show_with_no_rows_says_so():

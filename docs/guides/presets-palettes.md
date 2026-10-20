@@ -116,8 +116,9 @@ id, name, kind and sync status, and which controllers have it:
 
 Controllers holding the same gradient share a row. Where they agree on
 a value, the row shows it once; where they don't, it shows each
-controller's, like `p0: 199; p1: 254` for a palette in slot 1 on WLED
-16.0 and 0.15. A synced palette's row also shows the name WLED's own UI
+controller's on its own line, like `p0: 199` over `p1: 254` for a
+palette in slot 1 on WLED 16.0 and 0.15. Controllers that agree share
+a line (`p0, p2: 200`). A synced palette's row also shows the name WLED's own UI
 lists it under (`~ Custom 0 ~`).
 
 | Status | Means |

@@ -461,38 +461,41 @@ def _report(catalogs: Mapping[str, "PaletteCatalog"]) -> list[PaletteRow]:
     return sorted(rows, key=order)
 
 
-def _merge(values: Mapping[str, object]) -> str:
-    """Return one value if every controller agrees, else a per-controller map."""
+def _merge(values: Mapping[str, object]) -> list[str]:
+    """Return one value if every controller agrees, else a line per value.
+
+    Controllers that agree share a line: `["t0, t2: 200", "t1: 255"]`.
+    """
     by_value: dict[object, list[str]] = {}
     for c, v in values.items():
         by_value.setdefault(v, []).append(c)
     if len(by_value) == 1:
-        return str(next(iter(by_value)))
-    return "; ".join(f"{', '.join(cs)}: {v}" for v, cs in by_value.items())
+        return [str(next(iter(by_value)))]
+    return [f"{', '.join(cs)}: {v}" for v, cs in by_value.items()]
 
 
-def _row_cells(row: PaletteRow, n_ctrls: int) -> dict[str, str]:
-    """Return a report row's text cells, keyed by column heading."""
+def _row_cells(row: PaletteRow, n_ctrls: int) -> dict[str, list[str]]:
+    """Return a report row's cells as lines, keyed by column heading."""
     status = row.status
     if row.status == "partial" and row.kind == "custom" and row.synced_on:
         status += f" (synced on {', '.join(sorted(row.synced_on))})"
     cells = {
         "id": _merge(row.ids),
         "name": _merge(row.keys),
-        "WLED UI": _merge(row.ui_names) if row.ui_names else "",
-        "kind": row.kind,
-        "status": status,
+        "WLED UI": _merge(row.ui_names) if row.ui_names else [],
+        "kind": [row.kind],
+        "status": [status],
     }
     if n_ctrls > 1:
-        cells["on"] = "all" if not row.missing else ", ".join(sorted(row.on))
-        cells["missing"] = ", ".join(sorted(row.missing))
-    cells["note"] = (
-        "; ".join(f"{key} differs on {', '.join(sorted(cs))}" for key, cs in row.clashes.items())
-    )
+        cells["on"] = ["all" if not row.missing else ", ".join(sorted(row.on))]
+        cells["missing"] = [", ".join(sorted(row.missing))] if row.missing else []
+    cells["note"] = [f"{key} differs on {', '.join(sorted(cs))}" for key, cs in row.clashes.items()]
     return cells
 
 
-def _report_table(rows: list[PaletteRow], n_ctrls: int) -> list[tuple[PaletteGradient, dict[str, str]]]:
+def _report_table(
+    rows: list[PaletteRow], n_ctrls: int
+) -> list[tuple[PaletteGradient, dict[str, list[str]]]]:
     """Return each row's gradient and cells, dropping columns empty in every row."""
     table = [(row.gradient, _row_cells(row, n_ctrls)) for row in rows]
     if table:
@@ -504,17 +507,22 @@ def _report_table(rows: list[PaletteRow], n_ctrls: int) -> list[tuple[PaletteGra
 
 
 def _report_html(rows: list[PaletteRow], n_ctrls: int) -> str:
-    """Return report rows as an HTML table led by each row's color strip."""
+    """Return report rows as an HTML table led by each row's color strip.
+
+    A cell holding a line per controller makes its row taller; every
+    cell is vertically centered, so the strip and single values sit
+    level with the middle of it.
+    """
     table = _report_table(rows, n_ctrls)
     if not table:
         return '<div style="font:13px monospace;">(no palettes)</div>'
-    cell = 'style="padding:2px 10px;text-align:left;white-space:nowrap;"'
+    cell = 'style="padding:3px 10px;text-align:left;vertical-align:middle;white-space:nowrap;"'
     head = "".join(f"<th {cell}>{html.escape(h)}</th>" for h in table[0][1])
     body = "".join(
         "<tr>"
         f'<td {cell}><div style="width:240px;height:18px;background:{g._css()};'
         'border-radius:3px;border:1px solid rgba(0,0,0,.25);"></div></td>'
-        + "".join(f"<td {cell}>{html.escape(v)}</td>" for v in cells.values())
+        + "".join(f"<td {cell}>{'<br>'.join(html.escape(v) for v in lines)}</td>" for lines in cells.values())
         + "</tr>"
         for g, cells in table
     )
@@ -525,16 +533,28 @@ def _report_html(rows: list[PaletteRow], n_ctrls: int) -> str:
 
 
 def _report_text(rows: list[PaletteRow], n_ctrls: int, strip: int = 24) -> str:
-    """Return report rows as terminal lines led by each row's ANSI strip."""
+    """Return report rows as terminal lines led by each row's ANSI strip.
+
+    A row is as tall as its tallest cell; the strip and shorter cells
+    are vertically centered in it.
+    """
     table = _report_table(rows, n_ctrls)
     if not table:
         return "(no palettes)"
     heads = list(table[0][1])
-    widths = {h: max(len(h), *(len(cells[h]) for _, cells in table)) for h in heads}
-    lines = [" " * strip + "  " + "  ".join(h.ljust(widths[h]) for h in heads).rstrip()]
+    widths = {h: max(len(h), *(len(v) for _, cells in table for v in cells[h])) for h in heads}
+    out = [" " * strip + "  " + "  ".join(h.ljust(widths[h]) for h in heads).rstrip()]
     for g, cells in table:
-        lines.append(g._ansi(strip) + "  " + "  ".join(cells[h].ljust(widths[h]) for h in heads).rstrip())
-    return "\n".join(lines)
+        height = max(1, *(len(cells[h]) for h in heads))
+        for i in range(height):
+            lead = g._ansi(strip) if i == (height - 1) // 2 else " " * strip
+            texts = []
+            for h in heads:
+                lines = cells[h]
+                j = i - (height - len(lines)) // 2
+                texts.append((lines[j] if 0 <= j < len(lines) else "").ljust(widths[h]))
+            out.append(lead + "  " + "  ".join(texts).rstrip())
+    return "\n".join(out)
 
 
 def _join(a_name: str, b_name: str, orientation: str, d: float) -> dict:
@@ -990,10 +1010,12 @@ class PaletteCatalog:
         report: each row of `report()` is a gradient with its id, name,
         WLED UI name (where it means something else), kind and sync
         status. Where controllers agree on a value, the row shows it
-        once; where they don't, it shows each controller's (`p0: 199,
-        p1: 254`). An installation's table also lists which controllers
-        have each gradient and which lack it. For one gradient you
-        already have, `PaletteGradient.show()` draws just its strip.
+        once; where they don't, it shows each controller's on a line of
+        its own (`p0: 199`, then `p1: 254`), with the strip and the
+        other cells centered beside them. An installation's table also
+        lists which controllers have each gradient and which lack it.
+        For one gradient you already have, `PaletteGradient.show()`
+        draws just its strip.
 
         Renders like `PaletteGradient.show()`: HTML in a Jupyter/IPython
         context, else true-color ANSI strips and text columns printed to
