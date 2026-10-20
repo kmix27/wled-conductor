@@ -1,3 +1,5 @@
+import warnings
+
 import pytest
 
 from wled_conductor.device import Device
@@ -290,8 +292,9 @@ async def test_push_palette_esp8266_cap_fails_only_that_device(fake_wled, tmp_pa
 async def test_a_palette_one_controller_lacks_fails_before_anything_is_queued(fake_wled, tmp_path):
     install = await _installation(fake_wled, tmp_path)
     await install.push_palette(STOPS, "dusk", targets=["c0"])
-    with pytest.raises(ValueError, match="c1 \\(WLED 16.0.1\\) has no palette 'Dusk'"):
+    with pytest.raises(ValueError, match="Dusk isn't on c1") as e:
         install.pal(install.palettes.Dusk)
+    assert 'await inst.propagate_palette("c0", 200, targets=["c1"])' in str(e.value)
     assert install.c0.state.tocommand() == {}
 
 
@@ -346,3 +349,124 @@ async def test_propagate_palette_unknown_source_ctrl_raises_keyerror(fake_wled, 
     install = await create_installation(FAKE_INSTALL, tmp_path)
     with pytest.raises(KeyError, match="c9"):
         await install.propagate_palette("c9", 195)
+
+
+# ---------------------------------------------------------------------------
+# Addressing a custom palette installation-wide: raise/warn with a fix
+# ---------------------------------------------------------------------------
+
+OTHER = [[0, 200, 0, 0], [255, 0, 0, 200]]
+
+
+def _with_customs(ip: str, *stops: list, ver: str = "16.0.1") -> dict:
+    """A controller holding these custom palettes, slot 0 first, unsynced."""
+    blob = _blob(ip, ver=ver)
+    base = 200 if ver.startswith("16") else 255
+    blob["info"]["cpalcount"] = len(stops)
+    blob["_palx_entries"] = {base - n: s for n, s in enumerate(stops)}
+    return blob
+
+
+async def _apply(install, steps: list[str]) -> None:
+    """Run a fix's commands, as a user would paste them."""
+    for step in steps:
+        code = step.split("  #")[0].removeprefix("await ")
+        await eval(code, {"inst": install})
+
+
+def _fix_steps(message: str) -> list[str]:
+    return [line.strip() for line in message.splitlines()[1:]]
+
+
+def _assert_one_synced_gradient(install, value) -> None:
+    [row] = install.palettes.report(value)
+    assert (row.status, row.missing, row.clashes, row.fix) == ("synced", frozenset(), {}, [])
+
+
+async def test_a_lacking_controller_raises_with_a_fix_that_works(fake_wled, tmp_path, capsys):
+    install = await _installation(fake_wled, tmp_path)
+    await install.push_palette(STOPS, "dusk", targets=["c0"])
+    with pytest.raises(ValueError, match="Dusk isn't on c1") as e:
+        install.pal(install.palettes.Dusk)
+    steps = _fix_steps(str(e.value))
+    assert steps == ['await inst.propagate_palette("c0", 200, targets=["c1"])']
+    assert install.palettes.report(install.palettes.Dusk)[0].fix == steps
+
+    await _apply(install, steps)
+    install.pal(install.palettes.Dusk)
+    _assert_one_synced_gradient(install, install.palettes.Dusk)
+
+
+async def test_different_gradients_under_one_name_warn_and_the_fix_keeps_both(fake_wled, tmp_path, capsys):
+    install = await _installation(
+        fake_wled, tmp_path, _with_customs("10.0.3.10", STOPS), _with_customs("10.0.3.11", OTHER, ver="0.15.3")
+    )
+    with pytest.warns(RuntimeWarning, match="Custom0 is a different gradient on c1 than on c0") as w:
+        install.pal(install.palettes.Custom0)
+    assert install.c1.state.seg[0].pal == 255  # it still queues
+    steps = _fix_steps(str(w[0].message))
+    assert steps == [
+        'await inst.push_palette(inst.c1.palettes.gradient(255).stops, "", slot=1)'
+        "  # optional: keep c1's own, as Custom1 everywhere",
+        'await inst.propagate_palette("c0", 200, targets=["c1"])',
+    ]
+
+    await _apply(install, steps)
+    _assert_one_synced_gradient(install, install.palettes.Custom0)
+    _assert_one_synced_gradient(install, install.palettes.Custom1)
+    assert install.c0.palettes.gradient(install.palettes.Custom1).stops == OTHER
+
+
+async def test_the_same_gradient_unsynced_warns_with_the_sync_command(fake_wled, tmp_path, capsys):
+    install = await _installation(
+        fake_wled, tmp_path, _with_customs("10.0.3.10", STOPS), _with_customs("10.0.3.11", STOPS)
+    )
+    with pytest.warns(RuntimeWarning, match="same gradient on c1 as on c0, but not synced") as w:
+        install.pal(install.palettes.Custom0)
+    steps = _fix_steps(str(w[0].message))
+    assert steps == ['await inst.propagate_palette("c0", 200, targets=["c1"])']
+    await _apply(install, steps)
+    _assert_one_synced_gradient(install, install.palettes.Custom0)
+
+
+async def test_a_synced_palette_in_the_way_moves_aside_keeping_its_name(fake_wled, tmp_path, capsys):
+    install = await _installation(fake_wled, tmp_path)
+    await install.push_palette(STOPS, "dusk", targets=["c0"])
+    await install.push_palette(OTHER, "ember", targets=["c1"])
+    with pytest.raises(ValueError, match="Dusk isn't on c1") as e:
+        install.pal(install.palettes.Dusk)
+    steps = _fix_steps(str(e.value))
+    assert steps == [
+        'await inst.push_palette(inst.c1.palettes.gradient(200).stops, "ember", targets=["c1"], slot=1)'
+        "  # move c1's Ember out of slot 0",
+        'await inst.propagate_palette("c0", 200, targets=["c1"])',
+    ]
+
+    await _apply(install, steps)
+    _assert_one_synced_gradient(install, install.palettes.Dusk)
+    assert install.c1.palettes.gradient(install.palettes.Ember).stops == OTHER
+
+
+async def test_only_matched_controllers_count(fake_wled, tmp_path, capsys):
+    """A selector matching only c0 (target map {0: ...}) neither raises
+    nor warns about c1."""
+    install = await _installation(
+        fake_wled, tmp_path, _with_customs("10.0.3.10", STOPS), _with_customs("10.0.3.11", OTHER)
+    )
+    await install.push_palette(STOPS, "dusk", targets=["c0"], slot=1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        install._check_palette(install.palettes.Dusk, {0: None})
+        install._check_palette(install.palettes.Custom0, {0: None})
+    with pytest.raises(ValueError, match="Dusk isn't on c1"):
+        install._check_palette(install.palettes.Dusk, {0: None, 1: None})
+
+
+async def test_builtins_and_ids_are_not_checked(fake_wled, tmp_path):
+    install = await _installation(
+        fake_wled, tmp_path, _with_customs("10.0.3.10", STOPS), _with_customs("10.0.3.11", OTHER)
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        install.pal(install.palettes.Lava)
+        install.pal(200)

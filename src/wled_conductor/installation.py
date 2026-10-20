@@ -75,7 +75,7 @@ from wled_conductor.boundary_finder import BoundaryIndexStore, BusIdentity, Devi
 from wled_conductor.preset_sync import SyncedPresetStore
 from wled_conductor.palette_defs import BUILTIN_PALETTES, Palettes
 from wled_conductor.palette_sync import SyncedPaletteStore
-from wled_conductor.palettes import _FALLBACK_KEY, Palette, _palette_key
+from wled_conductor.palettes import _FALLBACK_KEY, Palette, _palette_fix, _palette_key
 from wled_conductor.device_state import DeviceStateStore
 from wled_conductor.config import InstallationConfig, LayoutEntry, stem_tags
 from wled_conductor.colors import Color
@@ -2976,7 +2976,16 @@ class Installation:
             ValueError: If `tag_mode` is invalid, or a matched controller
                 lacks the effect or a parameter an effect value sets, or
                 the palette a palette value names (nothing is queued).
+                For a custom palette, the message gives the commands
+                that copy it there.
             TagQuerySyntaxError: If `where_tags` doesn't parse.
+
+        Warns:
+            RuntimeWarning: If a custom palette value is a different
+                gradient on some matched controllers, or the same one
+                not synced on all of them; it's still queued, and the
+                message gives the commands that make it one synced
+                gradient.
 
         See Also:
             - [`state()`][state]: controller-wide fields.
@@ -2986,12 +2995,44 @@ class Installation:
             - [Building looks](../guides/looks.md)
         """
         targets = self._per_ctrl_targets(seg_kwd, seg_id, seg_tags, tag_mode, where_tags, exclude_kwd)
+        self._check_palette(kwargs.get("pal"), targets)
         # Resolve effect and palette values on every target first, so a
         # controller that lacks one fails the call before anything is queued.
         per_ctrl = {cidx: self.ctrl[cidx]._resolve_values(kwargs) for cidx in targets}
         for cidx, sid in targets.items():
             self.ctrl[cidx].set_seg_kwargs(sid, **per_ctrl[cidx])
         return self
+
+    def _check_palette(self, palette, targets: dict) -> None:
+        """Raise or warn when a custom palette isn't one synced gradient.
+
+        Only the matched controllers count. One lacking the palette
+        raises; one holding a different gradient under its name, or the
+        same gradient unsynced, warns. Either way the message carries
+        the commands that fix it (see `palettes._palette_fix()`).
+
+        Args:
+            palette: The `pal` keyword's value; anything but a custom
+                palette value is ignored.
+            targets: `{ctrl index: segment ids}` the call matched.
+
+        Raises:
+            ValueError: If a matched controller lacks the palette.
+
+        Warns:
+            RuntimeWarning: If matched controllers hold different
+                gradients under its name, or hold it unsynced.
+        """
+        if not isinstance(palette, Palette) or palette.kind != "custom":
+            return
+        catalogs = {c.ctrl_name: c.palettes for c in self.ctrl if c.palettes is not None}
+        matched = [self.ctrl[i].ctrl_name for i in targets if self.ctrl[i].ctrl_name in catalogs]
+        fix = _palette_fix(palette, catalogs, matched)
+        if fix is None:
+            return
+        if fix.missing:
+            raise ValueError(fix.message())
+        warnings.warn(fix.message(), RuntimeWarning, stacklevel=3)
 
     def state(self, **kwargs) -> "Installation":
         """Queue top-level state updates on every controller.
@@ -3113,7 +3154,12 @@ class Installation:
 
         Raises:
             ValueError: If a matched controller doesn't have the palette
-                (nothing is queued).
+                (nothing is queued). For a custom palette, the message
+                gives the commands that copy it there.
+
+        Warns:
+            RuntimeWarning: As for `seg()`, if a custom palette isn't one
+                synced gradient on the matched controllers.
 
         See Also:
             - [`seg()`][seg]: several fields at once.

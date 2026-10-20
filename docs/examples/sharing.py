@@ -4,7 +4,8 @@ tests/test_docs_examples.py runs these after the tutorial's setup (which
 already saved "dusk" as preset 3). Before `propagate`, it gives p0 a
 second custom palette at id 199, as if made in WLED's own palette editor;
 before `backfill`, a third controller, p2, is on the network, and
-`check_palettes` runs on the installation `backfill` loads.
+`check_palettes` and `fix_palettes` run on the installation `backfill`
+loads.
 """
 
 from wled_conductor import Installation
@@ -63,6 +64,21 @@ async def check_palettes(inst: Installation):
     # {'p0': 'DuskSky', 'p1': 'DuskSky'} partial ['p2']
     # {'p0': 'Ember', 'p1': 'Ember'} partial ['p2']
     # --8<-- [end:check_palettes]
+
+
+async def fix_palettes(inst: Installation):
+    # --8<-- [start:fix_palettes]
+    try:
+        inst.pal(inst.palettes.DuskSky)
+    except ValueError as e:
+        print(e)
+    # DuskSky isn't on p2. To fix, copy p0's DuskSky:
+    #     await inst.propagate_palette("p0", 200, targets=["p2"])
+
+    await inst.propagate_palette("p0", 200, targets=["p2"])
+    # prints: Pushed DuskSky to custom palette slot 0 (id 200) on 1 controller(s): ['p2']
+    await inst.pal(inst.palettes.DuskSky).sync()  # every controller now
+    # --8<-- [end:fix_palettes]
 
 
 async def push(inst: Installation):

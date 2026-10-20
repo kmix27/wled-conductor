@@ -14,7 +14,7 @@ and trade-offs. For exact signatures, read the source or the
 | `device.py` | `Device`: one controller's typed state, setters, push, layout staging, palette indexing |
 | `effects.py` | `Effect`/`EffectCatalog`: effect values, resolved per controller from its fxdata |
 | `effect_defs.py` | Generated: a class per WLED effect, 0.14.0 to 16.0.1 (`scripts/gen_effect_defs.py`) |
-| `palettes.py` | `Palette`/`PaletteCatalog`/`PaletteGradient`: palette values, resolved per controller; gradient stops, color-strip previews, the per-controller palette report (`report()`/`show()`) and blend distances |
+| `palettes.py` | `Palette`/`PaletteCatalog`/`PaletteGradient`: palette values, resolved per controller; gradient stops, color-strip previews, the per-controller palette report (`report()`/`show()`) and its fix commands (`_palette_fix()`, also behind `Installation.seg()`'s custom-palette raise/warn) and blend distances |
 | `palette_defs.py` | Generated: a value per WLED built-in palette, 0.14.0 to 16.0.1 (`scripts/gen_palette_defs.py`) |
 | `models.py` | `Segment`, `State`, `Bus`: typed mirrors of WLED's JSON; palette id classification |
 | `segment_diff.py` | Field-by-field diffs with verdicts; `layout_drift()` reports |

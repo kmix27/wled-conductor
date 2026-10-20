@@ -43,6 +43,7 @@ from __future__ import annotations
 import dataclasses
 import difflib
 import html
+import json
 import keyword
 import re
 import warnings
@@ -360,6 +361,14 @@ class PaletteRow:
     synced palette since edited on one, makes the identifier mean
     different things per controller.
     """
+    fix: list[str]
+    """Commands that make this palette one synced gradient everywhere.
+
+    Empty unless it's a custom palette some controllers lack, hold
+    differently or hold unsynced; set on the row whose gradient the
+    commands copy. See [Check which palettes are
+    shared](../guides/presets-palettes.md#check-which-palettes-are-shared).
+    """
     gradient: PaletteGradient
     """The gradient, as the first controller holding it reports it."""
 
@@ -369,10 +378,15 @@ class PaletteRow:
         return frozenset(self.ids)
 
 
+def _custom_base(catalog: "PaletteCatalog") -> int:
+    """Return the id a controller's custom palettes count down from."""
+    v16 = _is_v16_plus(_parse_wled_version(catalog.version))
+    return PC.WLED_CUSTOM_PALETTE_ID_BASE if v16 else PC.WLED_CUSTOM_PALETTE_ID_BASE_LEGACY
+
+
 def _custom_slot(catalog: "PaletteCatalog", pid: int) -> int:
     """Return the custom-palette slot a controller's id is."""
-    v16 = _is_v16_plus(_parse_wled_version(catalog.version))
-    return (PC.WLED_CUSTOM_PALETTE_ID_BASE if v16 else PC.WLED_CUSTOM_PALETTE_ID_BASE_LEGACY) - pid
+    return _custom_base(catalog) - pid
 
 
 def _ui_name(catalog: "PaletteCatalog", gradient: PaletteGradient) -> str:
@@ -447,6 +461,7 @@ def _report(catalogs: Mapping[str, "PaletteCatalog"]) -> list[PaletteRow]:
             missing=missing,
             status=status,
             clashes=clashes,
+            fix=_row_fix(group, catalogs),
             gradient=first,
         ))
 
@@ -459,6 +474,180 @@ def _report(catalogs: Mapping[str, "PaletteCatalog"]) -> list[PaletteRow]:
         return (2, -max(row.ids.values()))
 
     return sorted(rows, key=order)
+
+
+def _q(text: str) -> str:
+    """Return a string as a double-quoted Python literal, for commands."""
+    return json.dumps(text)
+
+
+def _stops_of(gradient: PaletteGradient) -> tuple:
+    """Return a gradient's stops in a comparable, hashable form."""
+    return tuple(tuple(s) for s in gradient.stops)
+
+
+def _is_placeholder(gradient: PaletteGradient) -> bool:
+    """Return whether a gradient is WLED's gray filler for a slot gap.
+
+    WLED fills unused slots below a custom palette with 16 gray stops,
+    and its own UI hides them.
+    """
+    return len(gradient.stops) == 16 and all(tuple(s[1:4]) == (128, 128, 128) for s in gradient.stops)
+
+
+def _next_free_slot(catalog: "PaletteCatalog") -> int:
+    """Return the slot above a controller's highest custom palette."""
+    slots = [_custom_slot(catalog, g.id) for g in catalog.gradients.values() if g.ptype == "custom"]
+    return max(slots, default=-1) + 1
+
+
+@dataclasses.dataclass
+class _PaletteFix:
+    """How a custom palette falls short of one gradient on some controllers.
+
+    Built by `_palette_fix()`; `Installation.seg()` raises or warns
+    with `message()`, and the palette report shows `steps`.
+    """
+
+    key: str
+    """The palette's identifier."""
+    source: str
+    """The controller to copy the gradient from."""
+    source_id: int
+    """The gradient's id on `source`."""
+    missing: list[str]
+    """Controllers where the identifier doesn't resolve at all."""
+    differs: list[str]
+    """Controllers where it resolves to another gradient."""
+    unsynced: list[str]
+    """Controllers holding the same gradient, not recorded as synced."""
+    steps: list[str]
+    """Commands that leave every controller with `source`'s gradient."""
+
+    def message(self) -> str:
+        """Return what's wrong and the commands that fix it."""
+        problems = []
+        if self.missing:
+            problems.append(f"{self.key} isn't on {', '.join(self.missing)}")
+        if self.differs:
+            problems.append(
+                f"{self.key} is a different gradient on {', '.join(self.differs)} than on {self.source}"
+            )
+        if self.unsynced:
+            problems.append(
+                f"{self.key} is the same gradient on {', '.join(self.unsynced)} as on "
+                f"{self.source}, but not synced there"
+            )
+        steps = "\n".join(f"    {s}" for s in self.steps)
+        return f"{'; '.join(problems)}. To fix, copy {self.source}'s {self.key}:\n{steps}"
+
+
+def _palette_fix(
+    value: Palette, catalogs: Mapping[str, "PaletteCatalog"], matched: list[str]
+) -> Optional[_PaletteFix]:
+    """Return how to make a custom palette one gradient on some controllers.
+
+    The gradient to converge on is the one synced on the most `matched`
+    controllers, then held by the most of them, then by the most
+    controllers overall; it's copied from a controller holding it
+    (preferring a synced, matched one) with `propagate_palette()`, into
+    the same slot. A target whose slot holds another palette first has
+    that palette moved out: an unsynced one to the lowest slot free on
+    every controller, so it's kept everywhere, a synced one to a free
+    slot on that controller alone, keeping its name.
+
+    Args:
+        value: The palette.
+        catalogs: `{controller: catalog}`, every controller's.
+        matched: The controllers that should agree, in order.
+
+    Returns:
+        The fix, or `None` when the matched controllers already agree
+        and are synced, the palette isn't custom, or no controller has
+        it other than as WLED's gray gap filler.
+    """
+    if value.kind != "custom":
+        return None
+    entries: dict[str, PaletteGradient] = {}
+    for c, catalog in catalogs.items():
+        pid = catalog._id_by_key.get(value.key)
+        if pid is not None and catalog._by_id[pid] == value and pid in catalog.gradients:
+            entries[c] = catalog.gradients[pid]
+    if not entries:
+        return None
+
+    def synced(c: str) -> bool:
+        return entries[c].id in catalogs[c].synced
+
+    # A gray gap filler is never the gradient to converge on, but a
+    # controller holding one under the name still gets the real one.
+    variants: dict[tuple, list[str]] = {}
+    for c, g in entries.items():
+        if not _is_placeholder(g):
+            variants.setdefault(_stops_of(g), []).append(c)
+    if not variants:
+        return None
+    stops, holders = max(
+        variants.items(),
+        key=lambda kv: (
+            sum(c in matched and synced(c) for c in kv[1]),
+            sum(c in matched for c in kv[1]),
+            len(kv[1]),
+        ),
+    )
+    source = next(
+        (c for c in holders if c in matched and synced(c)),
+        next((c for c in holders if c in matched), holders[0]),
+    )
+    missing = [c for c in matched if c not in entries]
+    differs = [c for c in matched if c in entries and _stops_of(entries[c]) != stops]
+    unsynced = [c for c in matched if c in holders and c != source and not synced(c)]
+    targets = [c for c in matched if c in missing or c in differs or c in unsynced]
+    if not targets:
+        return None
+
+    src = entries[source]
+    slot = _custom_slot(catalogs[source], src.id)
+    free_everywhere = max(_next_free_slot(cat) for cat in catalogs.values())
+    steps = []
+    for t in targets:
+        catalog = catalogs[t]
+        occupant = catalog.gradients.get(_custom_base(catalog) - slot)
+        if occupant is None or _stops_of(occupant) == stops or _is_placeholder(occupant):
+            continue
+        get = f"inst.{t}.palettes.gradient({occupant.id}).stops"
+        if occupant.id in catalog.synced and occupant.palette != value and occupant.palette.name:
+            free = _next_free_slot(catalog)
+            steps.append(
+                f"await inst.push_palette({get}, {_q(occupant.palette.name)}, targets=[{_q(t)}], slot={free})"
+                f"  # move {t}'s {occupant.name} out of slot {slot}"
+            )
+        else:
+            steps.append(
+                f'await inst.push_palette({get}, "", slot={free_everywhere})'
+                f"  # optional: keep {t}'s own, as Custom{free_everywhere} everywhere"
+            )
+            free_everywhere += 1
+    targets_arg = ", ".join(_q(t) for t in targets)
+    steps.append(f"await inst.propagate_palette({_q(source)}, {src.id}, targets=[{targets_arg}])")
+    return _PaletteFix(
+        key=value.key, source=source, source_id=src.id,
+        missing=missing, differs=differs, unsynced=unsynced, steps=steps,
+    )
+
+
+def _row_fix(group: Mapping[str, PaletteGradient], catalogs: Mapping[str, "PaletteCatalog"]) -> list[str]:
+    """Return the fix for a report row's palette, if it copies this row.
+
+    A row holding a synced palette's gradient under several names is
+    fixed by its synced name; the `Custom<n>` names converge with it.
+    """
+    values = [g.palette for g in group.values()]
+    value = next((v for v in values if not _FALLBACK_KEY.fullmatch(v.key)), values[0])
+    fix = _palette_fix(value, catalogs, list(catalogs))
+    if fix is None or group.get(fix.source) is None or group[fix.source].id != fix.source_id:
+        return []
+    return fix.steps
 
 
 def _merge(values: Mapping[str, object]) -> list[str]:
@@ -490,6 +679,7 @@ def _row_cells(row: PaletteRow, n_ctrls: int) -> dict[str, list[str]]:
         cells["on"] = ["all" if not row.missing else ", ".join(sorted(row.on))]
         cells["missing"] = [", ".join(sorted(row.missing))] if row.missing else []
     cells["note"] = [f"{key} differs on {', '.join(sorted(cs))}" for key, cs in row.clashes.items()]
+    cells["fix"] = row.fix
     return cells
 
 

@@ -118,8 +118,8 @@ Controllers holding the same gradient share a row. Where they agree on
 a value, the row shows it once; where they don't, it shows each
 controller's on its own line, like `p0: 199` over `p1: 254` for a
 palette in slot 1 on WLED 16.0 and 0.15. Controllers that agree share
-a line (`p0, p2: 200`). A synced palette's row also shows the name WLED's own UI
-lists it under (`~ Custom 0 ~`).
+a line (`p0, p2: 200`). A synced palette's row also shows the name
+WLED's own UI lists it under (`~ Custom 0 ~`).
 
 | Status | Means |
 |---|---|
@@ -130,11 +130,37 @@ lists it under (`~ Custom 0 ~`).
 A row's note flags a name that reaches a different gradient on another
 controller, and says where (`Custom1 differs on p1`): two controllers'
 own `Custom1`s, or a synced palette since edited in WLED on one of
-them. The same gradient made by hand on two
-controllers is one row, ready to sync with
-[`propagate_palette()`][wled_conductor.installation.Installation.propagate_palette].
+them. The same gradient made by hand on two controllers is one row.
 `report()` returns the same rows as data, and both take `kind=`,
 `status=` and palettes by name.
+
+### Fix one
+
+A custom palette that isn't one synced gradient on every controller you
+select doesn't fail silently. Where a controller lacks it,
+[`seg()`][wled_conductor.installation.Installation.seg] and
+[`pal()`][wled_conductor.installation.Installation.pal] raise, and the
+error carries the commands that fix it; the report's `fix` column
+shows the same commands on the palette's row:
+
+```python
+--8<-- "docs/examples/sharing.py:fix_palettes"
+```
+
+Where every selected controller has the palette but it's a different
+gradient on some, or the same one not synced on all, the call still
+queues it and warns with the fix. Only the controllers the call
+selects count: a palette on just p0 and p1 is fine for a call that
+selects only their segments.
+
+The fix copies the gradient synced on the most controllers, with
+[`propagate_palette()`][wled_conductor.installation.Installation.propagate_palette],
+into its slot on the rest. If a controller's slot holds another
+palette, a step first moves that one out of the way: a palette made in
+WLED's editor goes to the lowest slot free everywhere, so every
+controller gets a copy (that step is optional), and a synced one moves
+to a free slot on that controller, keeping its name. Built-in palettes
+need no fix; a controller whose firmware lacks one just raises.
 
 ## Related
 

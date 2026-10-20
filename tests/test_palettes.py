@@ -726,3 +726,42 @@ def test_classify_mutable_palette_ids_usermod_capped_at_55():
 def test_classify_mutable_palette_ids_unknown_version_defaults_to_v16_layout():
     ids = _classify_mutable_palette_ids(cpalcount=1, umpalcount=1, version=None)
     assert ids == {200: "custom", 255: "usermod"}
+
+
+# --- fixes ----------------------------------------------------------------------------
+
+GRAY = [[i * 17, 128, 128, 128] for i in range(16)]
+
+
+def test_fix_never_converges_on_a_gray_gap_filler():
+    _, pals = fleet(
+        p0=(NAMES_16, {200: GRAY}, {"ver": "16.0.1", "cpalcount": 1}, {}),
+        p1=(NAMES_15, {255: CUSTOM_C}, {"ver": "0.15.3", "cpalcount": 1}, {}),
+        p2=(NAMES_16, {200: GRAY}, {"ver": "16.0.1", "cpalcount": 1}, {}),
+    )
+    rows = {r.on: r for r in pals.report(kind="custom")}
+    assert rows[frozenset({"p1"})].fix == ['await inst.propagate_palette("p1", 255, targets=["p0", "p2"])']
+    assert rows[frozenset({"p0", "p2"})].fix == []
+
+
+def test_fix_is_none_when_only_gray_gap_fillers_hold_it():
+    _, pals = fleet(
+        p0=(NAMES_16, {200: GRAY}, {"ver": "16.0.1", "cpalcount": 1}, {}),
+        p1=(NAMES_15, {}, {"ver": "0.15.3", "cpalcount": 0}, {}),
+        p2=(NAMES_16, {}, {"ver": "16.0.1", "cpalcount": 0}, {}),
+    )
+    assert [r.fix for r in pals.report(kind="custom")] == [[]]
+
+
+def test_fix_shows_on_the_row_it_copies():
+    _, pals = fleet()
+    rows = pals.report(kind="custom")
+    assert [r.fix for r in rows] == [
+        ['await inst.propagate_palette("p0", 200, targets=["p2"])'],
+        [
+            'await inst.push_palette(inst.p1.palettes.gradient(254).stops, "", slot=2)'
+            "  # optional: keep p1's own, as Custom2 everywhere",
+            'await inst.propagate_palette("p0", 199, targets=["p1", "p2"])',
+        ],
+        [],
+    ]
