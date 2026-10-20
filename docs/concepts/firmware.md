@@ -18,8 +18,13 @@ On each controller, in WLED's web UI:
   wled-conductor doesn't change it.
 
 Leave segments, presets and sync groups alone; wled-conductor manages
-those. WLED's own UDP sync isn't needed between controllers in one
-installation, since every controller gets its own push.
+those. 
+
+!!! warning "UDP sync: Keep it off"
+    WLED's own UDP sync isn't needed between controllers in one
+    installation.  
+    Since every controller gets its own push wled_conductor serves the same general goal. Using builtin UDP sync can and often will directly compete with wled_conductor. This can result in unintendid, difficult to debug consequences, so it's recommended you **do not use it** unless you know exactly what you're doing and why.
+
 
 ## Connecting
 

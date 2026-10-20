@@ -64,9 +64,7 @@ skipped with a warning.
     Record the last pixel of one part (`post_end`) *and* the first pixel
     of the next (`beam_start`). A lone marker doesn't make a seam: the
     regions on both sides of it share its pixel and both take its part's
-    name. Segment names are
-`<controller>_s<string>_<region>`, with strings numbered in the order
-they're configured in WLED, not by GPIO pin.
+    name. Segment names are `<controller>_s<string>_<region>`, with **strings numbered in the order they're configured in WLED, not by GPIO pin.**
 
 ## Where layouts come from
 
@@ -137,8 +135,7 @@ An overlay is a segment that covers the same pixels as another one and
 blends on top of it. WLED draws segments in ascending id order, so a
 higher id composites over a lower one, using the top segment's blend
 mode (`bm`, WLED 16.0+). The generated overlay layouts give each overlay
-the id right after what it covers, and tag primaries `primary` and
-overlays `overlay`.
+the id right after what it covers, and tag's primaries (those running the main effect) `primary` and overlays (the blended effect) `overlay`.
 
 Overlay names extend their primary's name (`p0_s0_beam_overlay`), so
 `seg_kwd="beam"` matches both. Use tags to tell them apart:
@@ -155,7 +152,7 @@ reports as `info.leds.maxseg` (typically 16 on ESP8266 and 32 or more on
 ESP32). A layout with more entries than that is kept
 in the config but not registered for `set_layout()`, with a warning.
 `generate_layouts()` skips patterns that don't fit; the densest one,
-`boundary_overlay`, is the usual casualty.
+`boundary_overlay`, is the usual casualty. A custom [`LayoutPlan`][wled_conductor.layout_plan.LayoutPlan] must also keep this ceiling in mind. 
 
 ## Which layout is a controller on?
 
