@@ -57,7 +57,9 @@ markers becomes a region named after the part:
 | (bus start 0), (bus end 99) | `unnamed` 0–99 |
 
 Two markers on neighboring pixels, like 39 and 40, form a seam with no
-region between them. A label that doesn't end in `_start` or `_end` is
+region between them. The same regions, independent of any layout, are
+the [runs](../guides/live-view.md#runs-the-pieces-a-view-is-drawn-from)
+a live view is drawn from. A label that doesn't end in `_start` or `_end` is
 skipped with a warning.
 
 !!! warning "Mark both sides of every seam"

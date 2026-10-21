@@ -34,6 +34,11 @@ output shown are current.
     Drift, undo, trying looks, offline controllers, hand-edited configs
     and hardware swaps.
 
+-   **[Live view](live-view.md)**
+
+    See what every controller shows, laid out the way the LEDs sit,
+    with segment names on top.
+
 -   **[One controller](single-device.md)**
 
     Everything above on a single board, plus driving a `Device`

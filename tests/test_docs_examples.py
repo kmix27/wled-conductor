@@ -239,3 +239,13 @@ async def test_single_controller(demo):
     demo._blobs["192.0.2.20"] = _demo_blob("192.0.2.20")
     await _run(s1.as_installation)
     await _run(s1.as_device)
+
+
+async def test_live_view(demo):
+    import matplotlib.pyplot as plt
+
+    lv = _load("live_view")
+    inst = await _tutorial_installation()
+    for step in (lv.runs, lv.columns, lv.capture, lv.draw):
+        await _run(step, inst)
+    plt.close("all")

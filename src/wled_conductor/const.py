@@ -316,8 +316,14 @@ class APIRoutes:
     """Current LED colors, for a live preview.
 
     Only present in builds with the `WLED_ENABLE_JSONLIVE` flag. Not
-    used -- no live-preview feature exists yet; recorded in case one
-    gets built.
+    used -- the live view reads `WS`'s live feed, which every build has.
+    """
+
+    WS = "/ws"
+    """The WebSocket: state pushes, and the binary live feed.
+
+    `Device.fetch_live_frame()` sends `{"lv": true}` here for one frame
+    of the feed the WLED UI's Peek shows.
     """
 
     EFF = "/json/eff"

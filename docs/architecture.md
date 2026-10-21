@@ -22,6 +22,8 @@ and trade-offs. For exact signatures, read the source or the
 | `layout_plan.py` | `LayoutPlan`: segments declared by span endpoints |
 | `device_state.py` | `DeviceStateStore`: applied layouts |
 | `boundary_finder.py` | `BoundaryIndexStore`, `DeviceIdentity`, `BusIdentity` |
+| `runs.py` | `Run`: a named boundary-to-boundary LED range on one bus |
+| `live_view.py` | `View`/`Stroke` (the drawing), `LiveFrame` (one live-feed frame), `ViewCapture` (frames placed on a view; the plot) |
 | `palette_index.py`, `palette_sync.py`, `preset_sync.py` | Palette cache and synced palette/preset records |
 | `tag_query.py` | The `where_tags` parser |
 | `colors.py`, `named_colors.py`, `xkcd_colors.py` | Colors, the `Colors` enum, survey data |
@@ -389,8 +391,47 @@ with `build_custom_palette_stops()` and previews them with
 `build_preview_strip()`, a linear interpolation of the input rather
 than WLED's own post-upload curve.
 
+## Runs and the live view
+
+**Runs.** `Installation.runs()` partitions each bus with
+`_partition_bus_into_regions()`, the same function behind the
+`"boundary"` layout, and wraps each region as a `Run`. Runs aren't
+stored: they're recomputed from the boundary store on every call, so
+re-marking a boundary changes them at once. Ids are
+`<ctrl>.pin<gpio>.<stem>`, keyed on the bus's pins rather than its
+position (which is how layouts number strings), so reordering outputs
+in WLED doesn't rename them. A name repeated on one bus gets `_2`,
+`_3`, ... in index order.
+
+**Views.** A view is a list of strokes in `InstallationConfig.views`,
+each bound to one run id; `View.from_json()` refuses a run bound twice.
+A run's LEDs sit at the middle of equal shares of its stroke, so
+strokes joined end to end keep even spacing. Nothing about a view
+references segments: `capture_view()` reads the live segments at
+capture time and places their labels and edge ticks by global index,
+which assumes no ledmap (it warns when one is active).
+
+**Capture.** `Device.fetch_live_frame()` opens `/ws`, sends
+`{"lv": true}`, skips the JSON state message WLED sends first, and
+takes the first binary message starting `b"L"`. The stride is
+recomputed per frame as `round(led_count / pixels)`, since the
+firmware's cap differs by build; LEDs between samples are interpolated
+and flagged unsampled. Per controller, the frame and the `/json` read
+run one after the other, never concurrently (see below). Labels use the
+applied layout's names only when that layout was confirmed live
+(`active_layout_source != "stored"`), else WLED's own `n`, else
+`<ctrl> seg <id>`.
+
 ## Third-party behavior
 
 The `wled` client library adds `"v": true` to every state-changing POST,
 so WLED replies with full state. A stray `v` in a logged command comes
 from there, not from this package.
+
+WLED's live feed has one recipient: the last WebSocket client to send
+`{"lv": true}` (an open Peek in the WLED app competes for it). A
+live-feed request sent while an HTTP `/json` request to the same
+controller is in flight gets no frame, so `capture_view()` never
+overlaps the two. Stock
+builds don't serve `/json/live` (`WLED_ENABLE_JSONLIVE`), which is why
+the WebSocket is the source.

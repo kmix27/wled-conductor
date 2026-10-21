@@ -13,6 +13,7 @@ ever names WLED's built-ins.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import warnings
@@ -24,6 +25,7 @@ from yarl import URL
 
 from wled_conductor.boundary_finder import DeviceIdentity
 from wled_conductor.colors import Color, ColorUtils
+from wled_conductor.live_view import LiveFeedTimeout, LiveFrame
 from wled_conductor.models import (
     Bus,
     Segment,
@@ -901,6 +903,75 @@ class Device:
                 "see _json_response_complete()'s docstring."
             )
         return base
+
+    async def fetch_live_frame(self, timeout: float = 3.0) -> LiveFrame:
+        """Fetch one frame of the controller's live feed.
+
+        The frame is what the LEDs show right now, as the WLED UI's Peek
+        shows it: on a big controller only every `stride`-th LED (see
+        `LiveFrame`). Read-only. Usually reached through
+        `Installation.capture_view()`.
+
+        Args:
+            timeout: Seconds to wait for the frame.
+
+        Returns:
+            The frame.
+
+        Raises:
+            LiveFeedTimeout: If no frame arrives within `timeout`.
+            ValueError: If the controller sends something that isn't a
+                live frame.
+        """
+        led_count = ((self.info or {}).get("leds") or {}).get("count")
+        if not led_count:
+            raise ValueError(f"{self.ip}: info.leds.count is unknown; connect with create() first")
+        data = await self._fetch_live_frame_bytes(timeout)
+        return LiveFrame.parse(data, led_count)
+
+    async def _fetch_live_frame_bytes(self, timeout: float) -> bytes:
+        """Read one binary live-feed message from the WebSocket.
+
+        Uses raw `aiohttp`, bypassing the `wled` client. Kept as the single
+        network seam for the live feed, so tests can monkeypatch it.
+
+        Args:
+            timeout: Seconds to wait for the frame.
+
+        Returns:
+            The binary message.
+
+        Raises:
+            LiveFeedTimeout: If no frame arrives within `timeout`.
+        """
+        # python-wled's listen() only handles the WebSocket's JSON messages.
+        url = URL.build(scheme="http", host=self.ip, port=80, path=API.WS)
+        async with aiohttp.ClientSession() as session:
+            async with session.ws_connect(url) as ws:
+                await ws.send_json({"lv": True})
+                try:
+                    async with asyncio.timeout(timeout):
+                        while True:
+                            msg = await ws.receive()
+                            if msg.type == aiohttp.WSMsgType.BINARY and msg.data[:1] == b"L":
+                                break
+                            if msg.type in (
+                                aiohttp.WSMsgType.CLOSE,
+                                aiohttp.WSMsgType.CLOSED,
+                                aiohttp.WSMsgType.ERROR,
+                            ):
+                                raise LiveFeedTimeout(
+                                    f"{self.ip}: the WebSocket closed before a live frame arrived"
+                                )
+                except TimeoutError as e:
+                    if isinstance(e, LiveFeedTimeout):
+                        raise
+                    raise LiveFeedTimeout(
+                        f"{self.ip}: no live frame within {timeout:g}s. WLED feeds "
+                        "one live client at a time; close any WLED UI with Peek open."
+                    ) from None
+                await ws.send_json({"lv": False})
+                return msg.data
 
     def diff_context(self, base: Optional[dict] = None) -> DiffContext:
         """Build a `segment_diff.DiffContext` for this device.

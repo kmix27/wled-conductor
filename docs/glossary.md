@@ -93,6 +93,13 @@ A saved state stored on a controller under an id from 1 to 250.
 `sync_save()` saves one under the same id on every controller. See
 [Presets and palettes](guides/presets-palettes.md).
 
+## Run
+
+One stretch of LEDs between recorded [boundaries](#boundary) on one
+[bus](#bus), named `<controller>.pin<gpio>.<part>`, e.g.
+`p0.pin16.post`. Runs depend only on boundaries, never on a layout.
+See [Live view](guides/live-view.md#runs-the-pieces-a-view-is-drawn-from).
+
 ## Segment
 
 WLED's unit of control: a range of pixels on one controller with its
@@ -132,3 +139,9 @@ A boolean expression over tags, passed as `where_tags`:
 
 What a field difference means in a diff, from `IGNORE` to `BLOCK`. See
 [Drift](concepts/drift.md#verdicts).
+
+## View
+
+A drawing of the installation, kept in its config: one stroke per
+[run](#run), on which a live capture places each LED's current color.
+See [Live view](guides/live-view.md).

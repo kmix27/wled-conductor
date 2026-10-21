@@ -128,6 +128,7 @@ nav:
       - Working with layouts: guides/layouts.md
       - Presets and palettes: guides/presets-palettes.md
       - Day-to-day operation: guides/operations.md
+      - Live view: guides/live-view.md
       - One controller: guides/single-device.md
   - API reference:
       - api/index.md
@@ -138,6 +139,7 @@ nav:
           - Effect reference: api/effect_defs.md
           - Palettes: api/palettes.md
           - Palette reference: api/palette_defs.md
+          - Live view: api/live_view.md
           - Models: api/models.md
           - Colors: api/colors.md
           - Named colors: api/named_colors.md
@@ -147,6 +149,7 @@ nav:
           - Layout plan: api/layout_plan.md
           - Device state: api/device_state.md
           - Boundary index: api/boundary_finder.md
+          - Runs: api/runs.md
           - Palette index: api/palette_index.md
           - Palette sync: api/palette_sync.md
           - Preset sync: api/preset_sync.md

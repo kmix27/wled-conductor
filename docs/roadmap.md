@@ -64,81 +64,58 @@ place.
   buses are fine, since marks are per bus. Also open: whether the
   imported cuts become a layout directly (adopting the live segments
   as-is, no push), and how to handle gaps and overlaps between segments.
-- **Physical runs: a layer under named segments.** Prerequisite for the
-  live spatial view and non-contiguous segments, so settle it first. A
-  *run* is one boundary-to-boundary LED range on one bus, named and
-  keyed like `BoundaryIndexStore` records (controller identity, bus,
-  start and end labels), so it never changes when segments do. Runs are
-  derived from recorded boundaries (`_partition_bus_into_regions()`
-  already computes them, unnamed and transient). Today a `LayoutEntry`
-  keeps only resolved global `start`/`stop`; `LayoutPlan` resolves
-  labels to indices at `materialize()` and the physical meaning is
-  lost. Proposed: an entry may also record the runs it was built from
-  (e.g. `"runs": ["s2.beam", "s4.beam"]`), with `start`/`stop` still
-  the authoritative indices WLED is sent. Then the live view labels by
-  run, a non-contiguous entry is just an ordered run list, and a
+- **Runs on layout entries.** `Installation.runs()` derives named runs
+  (`t0.pin0.trunk`) from the boundary records, read-only, and the live
+  view binds to them. Layout entries don't record runs yet: a
+  `LayoutEntry` keeps only resolved global `start`/`stop`, and
+  `LayoutPlan` resolves labels to indices at `materialize()`, so the
+  physical meaning is lost. Proposed: an entry may also record the runs
+  it was built from (e.g. `"runs": ["p0.pin16.beam", "p0.pin18.beam"]`),
+  with `start`/`stop` still the authoritative indices WLED is sent.
+  Then a non-contiguous entry is just an ordered run list, and a
   re-marked boundary can be detected (the entry's indices no longer
-  match its runs) instead of silently drifting. Open: run naming (the
-  boundary label stems, e.g. `trunk`, are the obvious source), whether
-  runs live in the boundary store or the installation config, and how
-  `generate_layouts()` entries record theirs.
-- **Live spatial view.** An on-screen view of what every controller is
-  showing, laid out the way the LEDs sit physically, with labels that
-  say what each region of pixels is. The source is WLED's WebSocket live feed (the
-  UI's Peek): send `{"lv": true}` on `/ws` and the controller pushes
-  binary frames, `b"L"`, a version byte (1 = 1D; 2 = 2D, followed by
-  width and height), then RGB triplets. No custom firmware: the
-  `/json/live` endpoint (`WLED_ENABLE_JSONLIVE`) carries the same
-  downsampled pixels by polling. Measured on the tree (WLED 16.0.1, 1040
-  LEDs per controller): 520 pixels per frame, stride 2, and frame pixel
-  `k` is LED `2k` -- odd LEDs never appear, so a lone marker on an odd
-  index (e.g. `illuminate_index()`/`boundary_slider()`) is invisible in
-  the view. Compute the stride per frame (LED count / frame pixels),
-  don't assume 2. The firmware serves one live client per controller,
-  so the view and an open WLED UI Peek steal the feed from each other;
-  surface that rather than freezing.
-  - *Geometry is physical, labels are live.* A view places physical
-    runs (see above), never segments, so it survives every layout
-    switch. Each render overlays the active layout's segment boundaries
-    and names, the layout name and each controller's stride. With a
-    ledmap active, segments are in mapped index order while runs are
-    physical; the renderer maps through the active ledmap to place
-    segment labels.
-  - *Strokes.* A view is a set of strokes: a straight line in drawing
-    coordinates bound to one run, with a direction.
-    LEDs are spaced evenly along the stroke and drawn as dots at true
-    positions (a scatter, not a cell grid), so diagonals, corners,
-    gaps and uneven LED density need nothing special. Unsampled LEDs
-    are drawn filled from their neighbors and marked as unsampled.
-    Arcs are a possible later stroke type.
-  - *Authoring by drawing and binding, never typed coordinates.* Draw
-    the strokes in any tool and import its SVG (or draw in a notebook
-    canvas). Then bind with the installation lit: a widget walks each
-    bus from its data-in end, lights the next run with a chase, and
-    the user clicks the matching stroke near
-    the end the chase starts from (one click picks stroke and
-    direction); an unmarked boundary opens `BoundarySlider`. Then
-    validate: every LED on every bus bound, no stroke bound twice, and
-    a playback chase shown on screen and hardware together. A uniform
-    installation (the tree: 16 equal vertical strings) gets its view
-    generated from a layout, e.g. from the `string` layout's tags, with
-    no drawing.
-  - *Phases,* each usable alone: (1) the view model, its config schema
-    (user data next to `named_segments`) and a labeled still render of
-    one frame; (2) SVG import and live binding, about as large as the
-    viewer itself; (3) live streaming into the same renderer, throttled
-    (a full matplotlib redraw per frame is too slow; update the plot
-    data in place); (4) hover readout (controller, LED, segment, effect,
-    RGB, sampled or not) and view generation from layouts. Get the
-    schema right first; the rest builds on it.
+  match its runs) instead of silently drifting. Open: how
+  `generate_layouts()` entries record theirs. Known quirk: when two
+  markers are 2+ apart but not a `_end`/`_start` pair, the region
+  between them includes both marker pixels, so neighboring runs
+  overlap by one LED.
+- **Live spatial view: what's left.** `capture_view()` reads one live
+  frame per controller over the WebSocket feed and plots it on a view
+  (strokes bound to runs, stored under `"views"` in the config), with
+  segment names and edges, the layout and each controller's stride.
+  `generate_view()` lays parallel strings out as columns. Measured on
+  the tree (WLED 16.0.1, 1040 LEDs per controller): 520 pixels per
+  frame, stride 2, about 20 frames/s, so a lone marker on an odd index
+  (`illuminate_index()`/`boundary_slider()`) is invisible in the view.
+  Remaining, each usable alone:
+  - *Authoring by drawing and binding.* Today a non-column view is
+    built in code or typed into the config. Instead: draw the strokes
+    in any tool and import its SVG (or draw in a notebook canvas), then
+    bind with the installation lit: a widget walks each bus from its
+    data-in end, lights the next run with a chase, and the user clicks
+    the matching stroke near the end the chase starts from (one click
+    picks stroke and direction); an unmarked boundary opens
+    `BoundarySlider`. Then validate: every LED on every bus bound, no
+    stroke bound twice, and a playback chase shown on screen and
+    hardware together. About as large as the viewer itself.
+  - *Streaming.* Keep the WebSocket open and update the plot's data in
+    place, throttled (a full matplotlib redraw per frame is too slow).
+    Surface a feed lost to another client (an open Peek) rather than
+    freezing.
+  - *Hover readout* (controller, LED, segment, effect, RGB, sampled or
+    not), and generating views from a layout's tags rather than only
+    as columns.
+  - *Ledmaps.* With a ledmap active, segments are in mapped index order
+    while runs are physical; labels should map through the active
+    ledmap (today `capture_view()` warns instead). Needs hardware
+    confirmation: whether live frames are in physical or ledmap order.
+  - *Arcs* as a second stroke type.
   - *Later, maybe:* camera-based mapping (flash coded patterns, locate
     each LED in photos) replaces drawing with true per-LED positions,
     but is a much larger project. The same view could feed spatial
     selectors, distance-based effects, or generated ledmaps (order runs
     left to right for a sweep; rasterize the view into a 2D ledmap so
     WLED's 2D effects play across the house).
-  - *Needs hardware confirmation:* whether live frames are in physical
-    or ledmap order when a ledmap is active.
 - **Parameter sweep helpers** over effect values: `EffectParam` gives
   each control's slot, range and default. Open: fixed dwell vs.
   wait-for-advance vs. a live widget slider.

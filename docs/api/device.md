@@ -28,6 +28,7 @@ Create a device and read what it reports.
         - create
         - status_update
         - fetch_live
+        - fetch_live_frame
         - fetch_buses
         - bus_for_index
 

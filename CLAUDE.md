@@ -27,7 +27,7 @@ Concepts, Guides, API). Internals: `docs/architecture.md`. Open work:
   run, confirm with `which python` / `which pytest` — both should resolve
   inside `~/projects/wled/.venv`. If not: `pip install -e ".[dev]"` in
   that venv.
-- **Run the real suite: `pytest`.** Baseline: 814 passed, 0 failed,
+- **Run the real suite: `pytest`.** Baseline: 881 passed, 0 failed,
   0 skipped (the widget tests skip without `ipywidgets`/`matplotlib`
   installed), in a few seconds -- `conftest.py` forces matplotlib's
   headless Agg backend.
@@ -119,6 +119,8 @@ wled_conductor/
 │   ├── device.py           # Device — one physical WLED controller
 │   ├── installation.py      # Installation — merges Devices into one namespace
 │   ├── boundary_finder.py    # BoundaryIndexStore/DeviceIdentity/BusIdentity
+│   ├── runs.py               # Run — named boundary-to-boundary LED range on one bus
+│   ├── live_view.py          # View/Stroke/LiveFrame/ViewCapture — live spatial view
 │   ├── boundary_slider.py     # BoundarySlider (ipywidgets, optional dep)
 │   ├── palette_index.py        # PaletteIndexStore
 │   ├── palette_sync.py          # SyncedPaletteStore + gradient-stop helpers

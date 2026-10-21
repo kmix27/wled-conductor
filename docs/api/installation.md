@@ -67,6 +67,21 @@ Build layouts from boundaries, apply them, and check they're still in place. See
         - set_layout
         - layout_drift
 
+## Live view
+
+See what every controller shows, placed on a drawing of the installation. See [Live view](../guides/live-view.md).
+
+::: wled_conductor.installation.Installation
+    options:
+      show_root_heading: false
+      show_root_toc_entry: false
+      heading_level: 3
+      summary: false
+      members:
+        - runs
+        - generate_view
+        - capture_view
+
 ## Build a look
 
 Queue changes on the segments a selector picks, across every controller. Nothing is sent until [`sync()`](#wled_conductor.installation.Installation.sync). See [Building looks](../guides/looks.md) and [Selecting segments](../concepts/selectors.md).

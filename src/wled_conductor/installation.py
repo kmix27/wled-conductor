@@ -84,7 +84,9 @@ from wled_conductor.device import Device
 from wled_conductor.effects import Effect
 from wled_conductor.effect_defs import Effects
 from wled_conductor.layout_plan import LayoutPlan
+from wled_conductor.live_view import View, ViewCapture, check_segment_order
 from wled_conductor.models import Segment, State
+from wled_conductor.runs import Run, runs_for_bus
 from wled_conductor.segment_diff import (
     Category,
     LayoutDriftReport,
@@ -1600,6 +1602,177 @@ class Installation:
                     "set_layout() (e.g. a preset carrying segment geometry)?"
                 )
         return report
+
+    async def runs(
+        self,
+        ctrl_name: Optional[str] = None,
+        *,
+        bus_start_label: str = "bus_start",
+        bus_end_label: str = "bus_end",
+    ) -> list[Run]:
+        """List the physical runs recorded boundaries cut each bus into.
+
+        A run is one boundary-to-boundary stretch of one bus, named after
+        the labels' stem (see `runs`), e.g. `"t0.pin0.trunk"`. The same
+        partition `generate_layouts()` builds its `"boundary"` layout
+        from, but independent of any layout. A bus with no interior
+        boundaries is one `"unnamed"` run. Fetches buses first if
+        needed; never changes a device.
+
+        Args:
+            ctrl_name: This controller only. Defaults to every connected
+                controller.
+            bus_start_label: The label treated as each bus's start.
+            bus_end_label: The label treated as each bus's end.
+
+        Returns:
+            The runs, by controller in config order, then by bus start,
+            then by index.
+
+        Raises:
+            KeyError: If `ctrl_name` isn't a connected controller.
+
+        Warns:
+            RuntimeWarning: For boundary labels that can't be turned into
+                runs.
+
+        See Also:
+            - [`generate_view()`][generate_view]: a view from the runs.
+            - [Live view](../guides/live-view.md)
+        """
+        if ctrl_name is not None and ctrl_name not in self._ctrl:
+            raise KeyError(
+                f"{ctrl_name!r} is not a connected controller in this "
+                f"Installation (have: {list(self._ctrl)})."
+            )
+        targets = [ctrl_name] if ctrl_name is not None else list(self._ctrl)
+        out: list[Run] = []
+        for name in targets:
+            device = self._ctrl[name]
+            if device.buses is None:
+                await device.fetch_buses()
+            all_boundaries = self.boundaries.get_all_buses(self._identity_for(name))
+            for bus in sorted(device.buses, key=lambda b: b.start):
+                bus_id = BusIdentity.from_bus(bus)
+                regions = self._partition_bus_into_regions(
+                    bus, all_boundaries.get(bus_id.key, {}), bus_start_label, bus_end_label
+                )
+                out.extend(runs_for_bus(name, bus_id, bus.start, regions))
+        return out
+
+    async def generate_view(
+        self, name: str = "columns", *, spacing: float = 8.0, overwrite: bool = False
+    ) -> View:
+        """Generate a column view of every run into the config.
+
+        Each bus becomes a vertical column split into its runs (see
+        `View.columns()`), every connected controller side by side. Use it
+        for parallel strings, where columns are the true picture; it
+        needs no drawing. In-memory only: call `save_cfg()` to persist.
+
+        Args:
+            name: The view's name in `cfg.views`.
+            spacing: The distance between columns, in LEDs.
+            overwrite: Replace an existing view of that name.
+
+        Returns:
+            The view.
+
+        Raises:
+            ValueError: If the view exists and `overwrite` is false.
+
+        Example:
+            ```python
+            await inst.generate_view()
+            inst.save_cfg()
+            (await inst.capture_view("columns")).plot()
+            ```
+
+        See Also:
+            - [`capture_view()`][capture_view]: draw it with live colors.
+            - [Live view](../guides/live-view.md)
+        """
+        if name in self.cfg.views and not overwrite:
+            raise ValueError(f"view {name!r} already exists in the config -- pass overwrite=True to replace it")
+        view = View.columns(await self.runs(), spacing=spacing)
+        self.cfg.views[name] = view
+        return view
+
+    async def capture_view(self, name: str, *, timeout: float = 3.0) -> ViewCapture:
+        """Capture what every controller in a view shows, right now.
+
+        Reads one live frame, then the live segments, from each controller
+        the view's strokes bind (controllers concurrently); read-only.
+        Plot the result with `ViewCapture.plot()`. A controller that isn't
+        connected is left out of the capture. Segments are labeled with
+        the applied layout's names, and only when that layout is known to
+        be live (see `Device.active_layout_source`).
+
+        Args:
+            name: The view's name in `cfg.views`.
+            timeout: Seconds to wait for each controller's frame.
+
+        Returns:
+            The capture.
+
+        Raises:
+            KeyError: If there's no view of that name.
+            ValueError: If a stroke names a run that the recorded
+                boundaries don't produce.
+            LiveFeedTimeout: If a controller sends no frame in time
+                (another client, such as an open Peek, can hold the feed).
+
+        Warns:
+            RuntimeWarning: For a controller in the view that isn't
+                connected, and for one with a ledmap active (segment labels
+                are then placed by mapped index).
+
+        See Also:
+            - [`Device.fetch_live_frame()`][Device.fetch_live_frame]: one
+              controller's frame.
+            - [Live view](../guides/live-view.md)
+        """
+        if name not in self.cfg.views:
+            raise KeyError(f"no view {name!r} in the config (have: {sorted(self.cfg.views)})")
+        view = self.cfg.views[name]
+        wanted = {s.run.split(".", 1)[0] for s in view.strokes}
+        missing = sorted(wanted - set(self._ctrl))
+        if missing:
+            warnings.warn(
+                f"capture_view({name!r}): {missing} not connected; left out of the capture.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        ctrls = [c for c in self._ctrl if c in wanted]
+        runs = {}
+        for c in ctrls:
+            runs.update({r.id: r for r in await self.runs(c)})
+        unknown = sorted(
+            s.run for s in view.strokes if s.run.split(".", 1)[0] in ctrls and s.run not in runs
+        )
+        if unknown:
+            raise ValueError(
+                f"view {name!r} binds run(s) {unknown} that the recorded boundaries don't "
+                f"produce (have: {sorted(runs)})"
+            )
+
+        async def _one(c):
+            device = self._ctrl[c]
+            # One at a time: WLED sends no live frame while a /json request is in flight.
+            frame = await device.fetch_live_frame(timeout)
+            return frame, await device.fetch_live()
+
+        results = await asyncio.gather(*(_one(c) for c in ctrls))
+        frames, segments, layouts, names = {}, {}, {}, {}
+        for c, (frame, base) in zip(ctrls, results):
+            check_segment_order(base["state"], c)
+            frames[c] = frame
+            segments[c] = State.from_json(base["state"]).seg or []
+            device = self._ctrl[c]
+            # A stored layout that create() couldn't confirm live would mislabel the capture.
+            layouts[c] = device.active_layout if device.active_layout_source != "stored" else None
+            names[c] = {sid: n for n, sid in device.named_seg_index.items() if n}
+        return ViewCapture(name, view, runs, frames, segments, layouts, names)
 
     async def ruler_sweep(
         self,

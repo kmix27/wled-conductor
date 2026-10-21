@@ -203,6 +203,43 @@ async def _fake_post_upload(self, filename: str, body: bytes) -> None:
     blob["info"]["cpalcount"] = max(blob["info"].get("cpalcount") or 0, n + 1)
 
 
+def build_live_frame(blob: dict) -> bytes:
+    """Simulated WebSocket live frame for a fake device's current state.
+
+    Each LED shows its segment's first color when the segment and the
+    light are on (an approximation of Solid), else black. Like the
+    firmware, only every n-th LED is sent once the count passes a cap:
+    blob["_live_max"] (default 1024). blob["_live_frame"] overrides the
+    whole message (e.g. a 2D frame, or garbage).
+    """
+    if "_live_frame" in blob:
+        return blob["_live_frame"]
+    state = blob["state"]
+    count = blob["info"]["leds"]["count"]
+    rgb = [(0, 0, 0)] * count
+    if state.get("on", True):
+        for seg in state.get("seg", []):
+            if seg.get("on", True):
+                col = tuple((seg.get("col") or [[0, 0, 0]])[0][:3])
+                for i in range(seg.get("start", 0), min(seg.get("stop", 0), count)):
+                    rgb[i] = col
+    n = (count - 1) // blob.get("_live_max", 1024) + 1
+    return b"L\x01" + bytes(v for i in range(0, count, n) for v in rgb[i])
+
+
+async def _fake_fetch_live_frame_bytes(self, timeout: float) -> bytes:
+    """Monkeypatched over Device._fetch_live_frame_bytes by the fake_wled
+    fixture: the live feed is a raw aiohttp WebSocket, its own seam like
+    _fetch_palx_page. blob["_live_timeout"] = True simulates a feed held
+    by another client."""
+    from wled_conductor.live_view import LiveFeedTimeout
+
+    blob = FakeWLEDClient._blobs[self.ip]
+    if blob.get("_live_timeout"):
+        raise LiveFeedTimeout(f"{self.ip}: no live frame within {timeout:g}s")
+    return build_live_frame(blob)
+
+
 class FakeWLEDClient:
     """Drop-in stand-in for wled.WLED that mutates an in-memory blob instead
     of talking to a real controller over HTTP."""
@@ -387,6 +424,10 @@ def fake_wled(monkeypatch, tmp_path):
     # write_custom_palette()/push_palette() upload via raw aiohttp too -- see
     # _fake_post_upload's docstring for why it needs its own patch point.
     monkeypatch.setattr("wled_conductor.device.Device._post_upload", _fake_post_upload)
+    # The live feed (fetch_live_frame()) is a raw aiohttp WebSocket: its own seam.
+    monkeypatch.setattr(
+        "wled_conductor.device.Device._fetch_live_frame_bytes", _fake_fetch_live_frame_bytes
+    )
     # Device.create() always calls index_mutable_palettes(), which
     # defaults to a PaletteIndexStore at palette_index.DEFAULT_STORE_PATH
     # (~/.wled_conductor/palette_index.json) whenever a test doesn't pass

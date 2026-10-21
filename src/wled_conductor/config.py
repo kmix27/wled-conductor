@@ -31,6 +31,10 @@ as authored, and `tags` (sorted; omitted when empty).
 }
 ```
 
+A top-level `"views"` object holds live views by name (see `live_view`):
+drawings of the installation, bound to physical runs rather than to any
+layout.
+
 The file is hand-editable. Unknown keys on an entry are an error (so a
 typo like `"strat"` can't silently become a missing field); unknown keys
 on a controller or at the top level are preserved. `"enabled": false`
@@ -64,6 +68,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from wled_conductor._jsonfile import DATA_DIR, atomic_write_text, check_schema
+from wled_conductor.live_view import View
 from wled_conductor.models import Segment
 
 DEFAULT_DIR = DATA_DIR / "installations"
@@ -400,6 +405,8 @@ class InstallationConfig:
 
     controllers: dict[str, ControllerConfig] = field(default_factory=dict)
     """Every controller, by name."""
+    views: dict[str, View] = field(default_factory=dict)
+    """Live views, by name (see `Installation.capture_view()`)."""
     extra: dict[str, Any] = field(default_factory=dict)
     """Unknown top-level file keys, preserved as-is."""
     name: Optional[str] = None
@@ -478,13 +485,17 @@ class InstallationConfig:
         """Return the file's JSON object.
 
         Returns:
-            `{"schema": ..., "controllers": {...}, <extra keys>}`.
+            `{"schema": ..., "controllers": {...}, <extra keys>}`, plus
+            `"views"` when there are any.
         """
-        return {
+        out: dict[str, Any] = {
             "schema": SCHEMA_VERSION,
             "controllers": {n: c.to_json() for n, c in self.controllers.items()},
-            **self.extra,
         }
+        if self.views:
+            out["views"] = {n: v.to_json() for n, v in self.views.items()}
+        out.update(self.extra)
+        return out
 
     @classmethod
     def from_json(cls, data: Any, where: str = "<config>") -> "InstallationConfig":
@@ -506,9 +517,17 @@ class InstallationConfig:
         controllers = data.get("controllers")
         if not isinstance(controllers, dict):
             raise ConfigError(f"{where}: \"controllers\" must be an object")
+        raw_views = data.get("views", {})
+        if not isinstance(raw_views, dict):
+            raise ConfigError(f"{where}: \"views\" must be an object")
+        try:
+            views = {n: View.from_json(v, f"{where}: views.{n}") for n, v in raw_views.items()}
+        except ValueError as e:
+            raise ConfigError(str(e)) from None
         return cls(
             {n: ControllerConfig.from_json(n, c, where) for n, c in controllers.items()},
-            extra={k: v for k, v in data.items() if k not in ("schema", "controllers")},
+            views=views,
+            extra={k: v for k, v in data.items() if k not in ("schema", "controllers", "views")},
         )
 
     def dumps(self) -> str:
