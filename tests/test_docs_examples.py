@@ -246,6 +246,6 @@ async def test_live_view(demo):
 
     lv = _load("live_view")
     inst = await _tutorial_installation()
-    for step in (lv.runs, lv.columns, lv.capture, lv.draw):
+    for step in (lv.runs, lv.columns, lv.capture, lv.svg, lv.draw):
         await _run(step, inst)
     plt.close("all")

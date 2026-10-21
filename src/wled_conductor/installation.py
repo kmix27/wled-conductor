@@ -84,7 +84,7 @@ from wled_conductor.device import Device
 from wled_conductor.effects import Effect
 from wled_conductor.effect_defs import Effects
 from wled_conductor.layout_plan import LayoutPlan
-from wled_conductor.live_view import View, ViewCapture, check_segment_order
+from wled_conductor.live_view import Drawing, View, ViewCapture, check_segment_order
 from wled_conductor.models import Segment, State
 from wled_conductor.runs import Run, runs_for_bus
 from wled_conductor.segment_diff import (
@@ -1697,6 +1697,68 @@ class Installation:
         view = View.columns(await self.runs(), spacing=spacing)
         self.cfg.views[name] = view
         return view
+
+    async def bind_view(
+        self,
+        name: str,
+        drawing: Drawing,
+        *,
+        ctrl_name: Optional[str] = None,
+        overwrite: bool = False,
+        chase_hz: float = 12.0,
+    ):
+        """Bind a drawing's lines to runs, with each run lit in turn.
+
+        Returns a notebook widget. It walks every bus from its data-in
+        end, chasing a light along each run on the hardware, and you
+        click the line that lights up, near the end the chase starts
+        from (one click picks the line and the direction). The chase is
+        sent over UDP realtime (`Device.send_realtime()`), so segments
+        and the running look are untouched and come back by themselves.
+        "Save view" writes the view into `cfg.views` and, when the
+        config has a file, saves it. A run that lights two lines means a
+        boundary between them isn't marked yet: mark it (e.g. with
+        `boundary_slider()`) and start again. Requires `ipywidgets` and
+        matplotlib (`pip install wled_conductor[widgets]`); clicking needs
+        the `ipympl` backend (`%matplotlib widget`), and without it you
+        bind by line number.
+
+        Use it for any installation that isn't parallel strings; for
+        those, `generate_view()` needs no drawing.
+
+        Args:
+            name: The view's name in `cfg.views`.
+            drawing: The lines, e.g. from `Drawing.from_svg()`.
+            ctrl_name: Bind this controller's runs only. Defaults to
+                every connected controller.
+            overwrite: Allow replacing an existing view of that name.
+            chase_hz: Chase frames per second.
+
+        Returns:
+            A `ViewBinder`; display it in a notebook cell.
+
+        Raises:
+            ValueError: If the view exists and `overwrite` is false.
+            KeyError: If `ctrl_name` isn't a connected controller.
+
+        Example:
+            ```python
+            %matplotlib widget
+            from wled_conductor import Drawing
+
+            await inst.bind_view("house", Drawing.from_svg("house.svg"))
+            ```
+
+        See Also:
+            - [`generate_view()`][generate_view]: no drawing needed.
+            - [Live view](../guides/live-view.md#draw-and-bind-any-other-shape)
+        """
+        from .view_binder import ViewBinder
+
+        if name in self.cfg.views and not overwrite:
+            raise ValueError(f"view {name!r} already exists in the config -- pass overwrite=True to replace it")
+        runs = await self.runs(ctrl_name)
+        return ViewBinder(self, name, drawing, runs, chase_hz=chase_hz)
 
     async def capture_view(self, name: str, *, timeout: float = 3.0) -> ViewCapture:
         """Capture what every controller in a view shows, right now.

@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import math
 import warnings
 from typing import Optional, Union
 
@@ -54,6 +55,33 @@ from wled_conductor.const import PaletteConstants as PC
 from wled_conductor.palette_defs import Palettes
 from wled_conductor.palette_sync import SyncedPaletteStore, _ensure_terminal_stop
 from wled_conductor.palettes import Palette
+
+
+REALTIME_UDP_PORT = 21324
+"""WLED's UDP realtime port (`send_realtime()`)."""
+_DNRGB = 4
+_DNRGB_MAX_LEDS = 489
+
+
+def _dnrgb_packets(frame: list, timeout: int) -> list[bytes]:
+    """Split a whole-controller frame into WLED DNRGB realtime packets.
+
+    Each packet is the protocol byte, the timeout in seconds, the first
+    LED's index (big-endian), then RGB for up to 489 LEDs.
+
+    Args:
+        frame: One `(r, g, b)` per LED, from LED 0.
+        timeout: Seconds WLED holds the frame; 0 ends realtime at once.
+
+    Returns:
+        The packets, in index order.
+    """
+    out = []
+    for start in range(0, len(frame), _DNRGB_MAX_LEDS):
+        chunk = frame[start : start + _DNRGB_MAX_LEDS]
+        header = bytes([_DNRGB, timeout, start >> 8, start & 0xFF])
+        out.append(header + bytes(v for rgb in chunk for v in rgb))
+    return out
 
 
 def _json_response_complete(resp) -> bool:
@@ -923,9 +951,7 @@ class Device:
             ValueError: If the controller sends something that isn't a
                 live frame.
         """
-        led_count = ((self.info or {}).get("leds") or {}).get("count")
-        if not led_count:
-            raise ValueError(f"{self.ip}: info.leds.count is unknown; connect with create() first")
+        led_count = self._led_count()
         data = await self._fetch_live_frame_bytes(timeout)
         return LiveFrame.parse(data, led_count)
 
@@ -972,6 +998,77 @@ class Device:
                     ) from None
                 await ws.send_json({"lv": False})
                 return msg.data
+
+    async def send_realtime(self, colors: dict, timeout: float = 2.0) -> None:
+        """Light LEDs by global index for a while, without touching state.
+
+        Sends one UDP realtime frame (WLED's DNRGB protocol, port 21324):
+        the listed LEDs take their colors and every other LED goes dark,
+        whatever the segments, effects or on/off state. WLED shows the
+        frame until `timeout` passes without another, then goes back to
+        exactly what it was showing; nothing is recorded and nothing
+        needs restoring. Send frames repeatedly to animate. Needs
+        "Receive UDP realtime" on in WLED's sync settings (the default).
+
+        Use it to point at physical LEDs while a look is running, as
+        `Installation.bind_view()` does. To change what the installation
+        shows, set segments instead.
+
+        Args:
+            colors: `{global_index: color}`, each color a `Color` or an
+                `(r, g, b)` tuple.
+            timeout: Seconds WLED holds the frame, rounded up to whole
+                seconds (1-254).
+
+        Raises:
+            ValueError: If an index is outside the controller's LEDs.
+
+        See Also:
+            - [`release_realtime()`][release_realtime]: hand the LEDs back
+              at once.
+        """
+        count = self._led_count()
+        frame = [(0, 0, 0)] * count
+        for idx, color in colors.items():
+            if not 0 <= idx < count:
+                raise ValueError(f"{self.ip}: LED index {idx} outside 0-{count - 1}")
+            rgb = color.list[:3] if isinstance(color, Color) else color
+            frame[idx] = tuple(int(v) for v in rgb[:3])
+        await self._send_udp(_dnrgb_packets(frame, max(1, min(254, math.ceil(timeout)))))
+
+    async def release_realtime(self) -> None:
+        """End a `send_realtime()` frame now, rather than at its timeout.
+
+        Sends a frame with a zero timeout, so WLED returns to its own
+        state at once.
+        """
+        await self._send_udp(_dnrgb_packets([(0, 0, 0)] * self._led_count(), 0))
+
+    def _led_count(self) -> int:
+        """Return `info.leds.count`; raise `ValueError` if unknown."""
+        led_count = ((self.info or {}).get("leds") or {}).get("count")
+        if not led_count:
+            raise ValueError(f"{self.ip}: info.leds.count is unknown; connect with create() first")
+        return led_count
+
+    async def _send_udp(self, packets: list[bytes]) -> None:
+        """Send UDP realtime packets to the controller.
+
+        Kept as the single network seam for realtime, so tests can
+        monkeypatch it.
+
+        Args:
+            packets: The datagrams, in order.
+        """
+        loop = asyncio.get_running_loop()
+        transport, _ = await loop.create_datagram_endpoint(
+            asyncio.DatagramProtocol, remote_addr=(self.ip, REALTIME_UDP_PORT)
+        )
+        try:
+            for packet in packets:
+                transport.sendto(packet)
+        finally:
+            transport.close()
 
     def diff_context(self, base: Optional[dict] = None) -> DiffContext:
         """Build a `segment_diff.DiffContext` for this device.

@@ -83,21 +83,20 @@ place.
   frame per controller over the WebSocket feed and plots it on a view
   (strokes bound to runs, stored under `"views"` in the config), with
   segment names and edges, the layout and each controller's stride.
-  `generate_view()` lays parallel strings out as columns. Measured on
+  `generate_view()` lays parallel strings out as columns, and
+  `bind_view()` binds a drawing (e.g. SVG) to runs on lit hardware. Measured on
   the tree (WLED 16.0.1, 1040 LEDs per controller): 520 pixels per
   frame, stride 2, about 20 frames/s, so a lone marker on an odd index
   (`illuminate_index()`/`boundary_slider()`) is invisible in the view.
   Remaining, each usable alone:
-  - *Authoring by drawing and binding.* Today a non-column view is
-    built in code or typed into the config. Instead: draw the strokes
-    in any tool and import its SVG (or draw in a notebook canvas), then
-    bind with the installation lit: a widget walks each bus from its
-    data-in end, lights the next run with a chase, and the user clicks
-    the matching stroke near the end the chase starts from (one click
-    picks stroke and direction); an unmarked boundary opens
-    `BoundarySlider`. Then validate: every LED on every bus bound, no
-    stroke bound twice, and a playback chase shown on screen and
-    hardware together. About as large as the viewer itself.
+  - *Binding, what's left.* `Drawing.from_svg()` and `bind_view()`
+    (chase over UDP realtime, click to bind) work, and
+    `ViewBinding.problems()` lists skipped runs and unused lines. Still
+    missing: drawing in a notebook canvas instead of another tool; an
+    unmarked boundary (one run lighting two lines) opening
+    `BoundarySlider` from the binder instead of a restart; and a
+    playback check that chases every bound run on screen and hardware
+    together.
   - *Streaming.* Keep the WebSocket open and update the plot's data in
     place, throttled (a full matplotlib redraw per frame is too slow).
     Surface a feed lost to another client (an open Peek) rather than
@@ -173,6 +172,17 @@ place.
 
 ## Needs real-hardware confirmation
 
+- `bind_view()` end to end. The chase, binding moving it to the next
+  run, and the release are confirmed on the tree (`wled_tree_probe.py
+  chase`); the widget itself is tested only against fakes. Never used
+  in a notebook: `ipympl` click-picking (the 5% tolerance, nearest-end
+  direction), the line-number fallback without `ipympl`, redraw speed,
+  and saving. Needs an installation that isn't parallel strings (the
+  house, once wired): draw it, export SVG, check `Drawing.from_svg()`
+  gets one line per run from that tool's output (Inkscape groups and
+  transforms), bind every run in a notebook, then `capture_view()` the
+  result with a known look and check each segment label sits on its
+  part of the drawing.
 - `push_palette()`/`propagate_palette()`/`PaletteBuilder`: that the
   upload lands, the slot-to-id math matches the device's `/json/palx`
   on both pre-16 and 16+ firmware, and the terminal stop prevents the

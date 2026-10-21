@@ -23,11 +23,11 @@ and trade-offs. For exact signatures, read the source or the
 | `device_state.py` | `DeviceStateStore`: applied layouts |
 | `boundary_finder.py` | `BoundaryIndexStore`, `DeviceIdentity`, `BusIdentity` |
 | `runs.py` | `Run`: a named boundary-to-boundary LED range on one bus |
-| `live_view.py` | `View`/`Stroke` (the drawing), `LiveFrame` (one live-feed frame), `ViewCapture` (frames placed on a view; the plot) |
+| `live_view.py` | `View`/`Stroke` (a bound drawing), `Drawing` (unbound lines, SVG import), `ViewBinding` (binding logic), `LiveFrame` (one live-feed frame), `ViewCapture` (frames placed on a view; the plot) |
 | `palette_index.py`, `palette_sync.py`, `preset_sync.py` | Palette cache and synced palette/preset records |
 | `tag_query.py` | The `where_tags` parser |
 | `colors.py`, `named_colors.py`, `xkcd_colors.py` | Colors, the `Colors` enum, survey data |
-| `boundary_slider.py`, `palette_builder.py` | Notebook widgets (lazy `ipywidgets` import) |
+| `boundary_slider.py`, `palette_builder.py`, `view_binder.py` | Notebook widgets (lazy `ipywidgets` import) |
 | `_async.py`, `_jsonfile.py` | Fan-out/sequential fetch helpers; atomic JSON writes and schema checks |
 
 ## Models
@@ -411,6 +411,26 @@ references segments: `capture_view()` reads the live segments at
 capture time and places their labels and edge ticks by global index,
 which assumes no ledmap (it warns when one is active).
 
+**Binding.** `Drawing.from_svg()` flattens every straight piece of
+`<line>`/`<polyline>`/`<polygon>`/`<rect>`/`<path>` (transforms composed
+down the tree, `<defs>` skipped, y flipped) into a list of lines; curves
+become chords. `ViewBinding` holds the state with no UI: runs in
+`runs()` order (each bus from its data-in end), `bound` as
+`{run_id: (line, start_end)}`, so a stroke's direction comes from which
+end was clicked, not from how the line was drawn. `pick()` takes the
+nearest free line within 5% of the drawing's size. `ViewBinder` drives
+it: one chase task loops while `binding.current` isn't `None`, reading
+the current run each frame, so binding moves the chase with no
+restart; a run on another controller first releases the previous one.
+
+**Pointing at LEDs.** The chase uses UDP realtime (DNRGB, port 21324,
+489 LEDs per packet), not segments: a realtime frame overrides the
+output by global index whatever the segments and on/off state, changes
+no state, and WLED drops it after the packet's timeout. So there's
+nothing to snapshot or restore, and a crashed kernel leaves the lights
+right within 2 seconds. `release_realtime()` sends timeout 0, which
+ends it at once.
+
 **Capture.** `Device.fetch_live_frame()` opens `/ws`, sends
 `{"lv": true}`, skips the JSON state message WLED sends first, and
 takes the first binary message starting `b"L"`. The stride is
@@ -435,3 +455,10 @@ controller is in flight gets no frame, so `capture_view()` never
 overlaps the two. Stock
 builds don't serve `/json/live` (`WLED_ENABLE_JSONLIVE`), which is why
 the WebSocket is the source.
+
+A UDP realtime frame (DNRGB) lights LEDs by global index regardless of
+segments and of `on`, shows in the live feed, leaves `/json/state`
+unchanged (`lor` stays 0; `info.live` is true with `lm` `"UDP"`), and
+is dropped after its timeout byte's seconds, after which WLED shows
+exactly what it showed before. A frame with timeout 0 ends realtime at
+once.

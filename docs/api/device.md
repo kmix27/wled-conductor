@@ -28,7 +28,6 @@ Create a device and read what it reports.
         - create
         - status_update
         - fetch_live
-        - fetch_live_frame
         - fetch_buses
         - bus_for_index
 
@@ -92,6 +91,21 @@ The device half of [`Installation.set_layout()`][wled_conductor.installation.Ins
         - stage_layout
         - changes_since
         - diff_context
+
+## Live view
+
+Read what the LEDs show, and point at LEDs without touching state. See [Live view](../guides/live-view.md).
+
+::: wled_conductor.device.Device
+    options:
+      show_root_heading: false
+      show_root_toc_entry: false
+      heading_level: 3
+      summary: false
+      members:
+        - fetch_live_frame
+        - send_realtime
+        - release_realtime
 
 ## Custom palettes
 

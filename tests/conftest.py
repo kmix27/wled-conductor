@@ -240,6 +240,30 @@ async def _fake_fetch_live_frame_bytes(self, timeout: float) -> bytes:
     return build_live_frame(blob)
 
 
+async def _fake_send_udp(self, packets: list) -> None:
+    """Monkeypatched over Device._send_udp by the fake_wled fixture.
+
+    Decodes DNRGB realtime packets back into one frame per call and
+    records it as blob["_realtime"]: [(timeout, {index: (r, g, b)} of
+    the non-black LEDs, led_count), ...].
+    """
+    blob = FakeWLEDClient._blobs[self.ip]
+    lit = {}
+    timeout = None
+    count = 0
+    for p in packets:
+        assert p[0] == 4, "not a DNRGB packet"
+        timeout = p[1]
+        start = (p[2] << 8) | p[3]
+        body = p[4:]
+        for k in range(len(body) // 3):
+            rgb = tuple(body[3 * k : 3 * k + 3])
+            if any(rgb):
+                lit[start + k] = rgb
+        count = max(count, start + len(body) // 3)
+    blob.setdefault("_realtime", []).append((timeout, lit, count))
+
+
 class FakeWLEDClient:
     """Drop-in stand-in for wled.WLED that mutates an in-memory blob instead
     of talking to a real controller over HTTP."""
@@ -424,6 +448,8 @@ def fake_wled(monkeypatch, tmp_path):
     # write_custom_palette()/push_palette() upload via raw aiohttp too -- see
     # _fake_post_upload's docstring for why it needs its own patch point.
     monkeypatch.setattr("wled_conductor.device.Device._post_upload", _fake_post_upload)
+    # UDP realtime (send_realtime()/release_realtime()): its own seam.
+    monkeypatch.setattr("wled_conductor.device.Device._send_udp", _fake_send_udp)
     # The live feed (fetch_live_frame()) is a raw aiohttp WebSocket: its own seam.
     monkeypatch.setattr(
         "wled_conductor.device.Device._fetch_live_frame_bytes", _fake_fetch_live_frame_bytes

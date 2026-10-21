@@ -33,9 +33,12 @@ neighbors, and smaller, so they read as not sampled.
 from __future__ import annotations
 
 import math
+import re
 import warnings
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Optional
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Optional, Union
+from xml.etree import ElementTree
 
 import numpy as np
 
@@ -210,6 +213,360 @@ class View:
                 raise ValueError(f"{where}: run {s.run!r} is bound to more than one stroke")
             seen.add(s.run)
         return cls(strokes)
+
+
+# --- drawings ------------------------------------------------------------------
+
+Line = tuple[tuple[float, float], tuple[float, float]]
+
+
+@dataclass
+class Drawing:
+    """Straight lines drawn for a view, not yet bound to runs.
+
+    Draw one line per run, in any tool, from SVG or code; corners, gaps
+    and lengths are up to you. `Installation.bind_view()` then binds
+    each line to the run it shows and makes a `View`. A line's own
+    direction doesn't matter: binding picks which end is the run's start.
+    """
+
+    lines: list[Line] = field(default_factory=list)
+    """The lines, `((x0, y0), (x1, y1))` each, y pointing up."""
+
+    @classmethod
+    def from_svg(cls, source: Union[str, Path]) -> "Drawing":
+        """Read the straight lines out of an SVG file.
+
+        Takes `<line>`, `<polyline>`, `<polygon>`, `<rect>` and `<path>`
+        elements, applying their transforms; every straight piece becomes
+        one line, so a polyline drawn around a corner gives two. A curve
+        in a path becomes the straight line between its ends. Elements
+        under `<defs>` are skipped. The y axis is flipped, so the drawing
+        isn't upside down.
+
+        Args:
+            source: The SVG file's path, or its text.
+
+        Returns:
+            The drawing.
+
+        Raises:
+            ValueError: If the SVG can't be parsed or has no lines.
+
+        Warns:
+            RuntimeWarning: Once per file that has curves, which are
+                straightened.
+        """
+        text = str(source)
+        if not text.lstrip().startswith("<"):
+            text = Path(source).read_text()
+        try:
+            root = ElementTree.fromstring(text)
+        except ElementTree.ParseError as e:
+            raise ValueError(f"not a readable SVG: {e}") from None
+        lines: list[Line] = []
+        curved = _collect_svg_lines(root, _IDENTITY, lines)
+        if not lines:
+            raise ValueError("the SVG has no straight lines to bind")
+        if curved:
+            warnings.warn(
+                f"{curved} curve(s) in the SVG were straightened; a stroke is a "
+                "straight line from its first LED to its last.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        return cls([((a[0], -a[1]), (b[0], -b[1])) for a, b in lines])
+
+
+_IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+_NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+
+
+def _local(tag: str) -> str:
+    """Return an XML tag without its namespace."""
+    return tag.rsplit("}", 1)[-1]
+
+
+def _matmul(m: tuple, n: tuple) -> tuple:
+    """Compose two SVG affine matrices `(a, b, c, d, e, f)`: `m` then `n`."""
+    a, b, c, d, e, f = m
+    a2, b2, c2, d2, e2, f2 = n
+    return (
+        a * a2 + c * b2,
+        b * a2 + d * b2,
+        a * c2 + c * d2,
+        b * c2 + d * d2,
+        a * e2 + c * f2 + e,
+        b * e2 + d * f2 + f,
+    )
+
+
+def _apply(m: tuple, p: tuple) -> tuple[float, float]:
+    """Apply an SVG affine matrix to a point."""
+    a, b, c, d, e, f = m
+    return (a * p[0] + c * p[1] + e, b * p[0] + d * p[1] + f)
+
+
+def _parse_transform(text: Optional[str]) -> tuple:
+    """Parse an SVG `transform` attribute into one matrix."""
+    m = _IDENTITY
+    for name, args in re.findall(r"(\w+)\s*\(([^)]*)\)", text or ""):
+        v = [float(x) for x in _NUMBER.findall(args)]
+        if name == "matrix" and len(v) == 6:
+            t = tuple(v)
+        elif name == "translate" and v:
+            t = (1, 0, 0, 1, v[0], v[1] if len(v) > 1 else 0)
+        elif name == "scale" and v:
+            t = (v[0], 0, 0, v[1] if len(v) > 1 else v[0], 0, 0)
+        elif name == "rotate" and v:
+            r = math.radians(v[0])
+            t = (math.cos(r), math.sin(r), -math.sin(r), math.cos(r), 0, 0)
+            if len(v) == 3:
+                t = _matmul(_matmul((1, 0, 0, 1, v[1], v[2]), t), (1, 0, 0, 1, -v[1], -v[2]))
+        elif name == "skewX" and v:
+            t = (1, 0, math.tan(math.radians(v[0])), 1, 0, 0)
+        elif name == "skewY" and v:
+            t = (1, math.tan(math.radians(v[0])), 0, 1, 0, 0)
+        else:
+            continue
+        m = _matmul(m, t)
+    return m
+
+
+def _collect_svg_lines(el, parent: tuple, out: list) -> int:
+    """Append an element's straight lines, transformed; recurse.
+
+    Returns:
+        The number of curves straightened.
+    """
+    tag = _local(el.tag)
+    if tag in ("defs", "clipPath", "mask", "symbol", "marker", "pattern"):
+        return 0
+    m = _matmul(parent, _parse_transform(el.get("transform")))
+    pieces: list = []
+    curved = 0
+
+    def num(key):
+        return float(_NUMBER.match(el.get(key, "0")).group())
+
+    if tag == "line":
+        pieces = [((num("x1"), num("y1")), (num("x2"), num("y2")))]
+    elif tag in ("polyline", "polygon"):
+        v = [float(x) for x in _NUMBER.findall(el.get("points", ""))]
+        pts = list(zip(v[0::2], v[1::2]))
+        if tag == "polygon" and len(pts) > 2:
+            pts.append(pts[0])
+        pieces = list(zip(pts, pts[1:]))
+    elif tag == "rect":
+        x, y, w, h = num("x"), num("y"), num("width"), num("height")
+        pts = [(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)]
+        pieces = list(zip(pts, pts[1:]))
+    elif tag == "path":
+        pieces, curved = _path_lines(el.get("d", ""))
+    for a, b in pieces:
+        if a != b:
+            out.append((_apply(m, a), _apply(m, b)))
+    for child in el:
+        curved += _collect_svg_lines(child, m, out)
+    return curved
+
+
+# Arguments per SVG path command.
+_PATH_ARGS = {"M": 2, "L": 2, "H": 1, "V": 1, "C": 6, "S": 4, "Q": 4, "T": 2, "A": 7, "Z": 0}
+
+
+def _path_lines(d: str) -> tuple[list, int]:
+    """Return a path's pieces as straight lines, and its curve count."""
+    tokens = re.findall(r"[MmLlHhVvCcSsQqTtAaZz]|" + _NUMBER.pattern, d)
+    pieces = []
+    curved = 0
+    pos = start = (0.0, 0.0)
+    i = 0
+    cmd = None
+    while i < len(tokens):
+        if tokens[i].isalpha():
+            cmd = tokens[i]
+            i += 1
+        if cmd is None:
+            break
+        upper = cmd.upper()
+        n = _PATH_ARGS[upper]
+        if upper == "Z":
+            if pos != start:
+                pieces.append((pos, start))
+            pos = start
+            cmd = None
+            continue
+        args = [float(t) for t in tokens[i : i + n]]
+        if len(args) < n:
+            break
+        i += n
+        rel = cmd.islower()
+        if upper == "H":
+            end = (args[0] + (pos[0] if rel else 0), pos[1])
+        elif upper == "V":
+            end = (pos[0], args[0] + (pos[1] if rel else 0))
+        else:
+            end = (args[-2] + (pos[0] if rel else 0), args[-1] + (pos[1] if rel else 0))
+        if upper == "M":
+            start = end
+            # Further pairs after a moveto are linetos.
+            cmd = "l" if rel else "L"
+        else:
+            pieces.append((pos, end))
+            curved += upper in ("C", "S", "Q", "T", "A")
+        pos = end
+    return pieces, curved
+
+
+# --- binding -------------------------------------------------------------------
+
+
+class ViewBinding:
+    """Bind a drawing's lines to runs, one run at a time.
+
+    The logic behind `Installation.bind_view()`'s widget, usable on its
+    own: `current` is the next run to bind (runs in the order given,
+    normally each bus from its data-in end), `pick()` turns a click into
+    a line and the end the run starts from, and `bind()` records it.
+    """
+
+    def __init__(self, drawing: Drawing, runs: list[Run]):
+        """Start binding.
+
+        Args:
+            drawing: The lines to bind.
+            runs: The runs to bind them to, in binding order.
+        """
+        self.drawing = drawing
+        """The lines being bound."""
+        self.runs = list(runs)
+        """Every run, in binding order."""
+        self.bound: dict[str, tuple[int, int]] = {}
+        """`{run_id: (line_index, start_end)}`, `start_end` 0 or 1: which
+        of the line's two points the run's first LED is at."""
+        self.skipped: set[str] = set()
+        """Run ids passed over with `skip()`."""
+        self._done: list[str] = []
+
+    @property
+    def current(self) -> Optional[Run]:
+        """The next run to bind; `None` once every run is bound or skipped."""
+        for run in self.runs:
+            if run.id not in self.bound and run.id not in self.skipped:
+                return run
+        return None
+
+    @property
+    def free_lines(self) -> list[int]:
+        """Indices of the lines no run is bound to yet."""
+        used = {line for line, _ in self.bound.values()}
+        return [i for i in range(len(self.drawing.lines)) if i not in used]
+
+    def pick(self, x: float, y: float) -> Optional[tuple[int, int]]:
+        """Find the free line nearest a clicked point, and its nearer end.
+
+        Args:
+            x: The click's x, in drawing coordinates.
+            y: The click's y, in drawing coordinates.
+
+        Returns:
+            `(line_index, start_end)`, or `None` if no free line is
+            within 5% of the drawing's size of the point.
+        """
+        lines = self.drawing.lines
+        if not lines:
+            return None
+        pts = np.array([p for line in lines for p in line], dtype=float)
+        tolerance = 0.05 * max(float(np.ptp(pts, axis=0).max()), 1.0)
+        best = None
+        q = np.array([x, y], dtype=float)
+        for i in self.free_lines:
+            a, b = (np.asarray(p, dtype=float) for p in lines[i])
+            ab = b - a
+            t = 0.0 if not ab.any() else float(np.clip(np.dot(q - a, ab) / np.dot(ab, ab), 0, 1))
+            dist = float(np.hypot(*(a + t * ab - q)))
+            if dist <= tolerance and (best is None or dist < best[0]):
+                best = (dist, i, 0 if t <= 0.5 else 1)
+        return None if best is None else (best[1], best[2])
+
+    def bind(self, line: int, start_end: int = 0) -> Stroke:
+        """Bind the current run to a line.
+
+        Args:
+            line: The line's index in the drawing.
+            start_end: Which of the line's points the run's first LED
+                is at: 0 for the first, 1 for the second.
+
+        Returns:
+            The stroke the binding makes.
+
+        Raises:
+            ValueError: If every run is done, the line is taken or out of
+                range, or `start_end` isn't 0 or 1.
+        """
+        run = self.current
+        if run is None:
+            raise ValueError("every run is already bound or skipped")
+        if line not in self.free_lines:
+            raise ValueError(f"line {line} is already bound or doesn't exist")
+        if start_end not in (0, 1):
+            raise ValueError(f"start_end must be 0 or 1, got {start_end!r}")
+        self.bound[run.id] = (line, start_end)
+        self._done.append(run.id)
+        return self._stroke(run.id)
+
+    def skip(self) -> None:
+        """Pass over the current run: it won't be in the view.
+
+        Raises:
+            ValueError: If every run is done.
+        """
+        run = self.current
+        if run is None:
+            raise ValueError("every run is already bound or skipped")
+        self.skipped.add(run.id)
+        self._done.append(run.id)
+
+    def undo(self) -> Optional[str]:
+        """Undo the last bind or skip; that run becomes current again.
+
+        Returns:
+            The run id undone, or `None` if there was nothing to undo.
+        """
+        if not self._done:
+            return None
+        run_id = self._done.pop()
+        self.bound.pop(run_id, None)
+        self.skipped.discard(run_id)
+        return run_id
+
+    def problems(self) -> list[str]:
+        """Return what would leave the view incomplete, in words.
+
+        Returns:
+            One line each for skipped runs, runs still to bind and lines
+            no run is bound to; empty when every run and line is bound.
+        """
+        out = []
+        if self.skipped:
+            out.append(f"skipped, so not in the view: {sorted(self.skipped)}")
+        pending = [r.id for r in self.runs if r.id not in self.bound and r.id not in self.skipped]
+        if pending:
+            out.append(f"not bound yet: {pending}")
+        if self.free_lines:
+            out.append(f"lines with no run: {self.free_lines}")
+        return out
+
+    def view(self) -> View:
+        """Return the view the bindings make so far, in run order."""
+        return View([self._stroke(r.id) for r in self.runs if r.id in self.bound])
+
+    def _stroke(self, run_id: str) -> Stroke:
+        """Return the stroke for a bound run."""
+        line, start_end = self.bound[run_id]
+        a, b = self.drawing.lines[line]
+        return Stroke(run_id, b if start_end else a, a if start_end else b)
 
 
 # --- live frames ---------------------------------------------------------------

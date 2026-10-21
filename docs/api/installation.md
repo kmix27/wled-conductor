@@ -80,6 +80,7 @@ See what every controller shows, placed on a drawing of the installation. See [L
       members:
         - runs
         - generate_view
+        - bind_view
         - capture_view
 
 ## Build a look

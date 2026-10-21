@@ -36,6 +36,29 @@ async def capture(inst: Installation):
     # --8<-- [end:capture]
 
 
+async def svg(inst: Installation):
+    # --8<-- [start:svg]
+    from wled_conductor import Drawing
+
+    # A post and its beam drawn as one polyline: two lines.
+    drawing = Drawing.from_svg(
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<polyline points="0,100 0,60 60,60"/></svg>'
+    )  # or Drawing.from_svg("pergola.svg")
+    print(drawing.lines)
+    # [((0.0, -100.0), (0.0, -60.0)), ((0.0, -60.0), (60.0, -60.0))]
+    # --8<-- [end:svg]
+
+
+async def bind(inst: Installation):  # a notebook widget: compiled, not run
+    # --8<-- [start:bind]
+    # %matplotlib widget   <- in its own cell first, to click on the drawing
+    from wled_conductor import Drawing
+
+    await inst.bind_view("street", Drawing.from_svg("pergola.svg"))
+    # --8<-- [end:bind]
+
+
 async def draw(inst: Installation):
     # --8<-- [start:draw]
     from wled_conductor import Stroke, View

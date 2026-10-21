@@ -159,6 +159,7 @@ nav:
       - Notebook widgets:
           - Boundary slider: api/boundary_slider.md
           - Palette builder: api/palette_builder.md
+          - View binder: api/view_binder.md
       - Utilities:
           - Async helpers: api/async.md
           - Effect metadata: api/parse_effect_metadata.md
