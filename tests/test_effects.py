@@ -126,8 +126,33 @@ def test_generated_classes_record_release_ranges():
 def test_classes_carry_the_wled_docs_descriptions():
     assert "Displays rainbow colors along the whole strip." in effect_defs.Rainbow.__doc__
     assert effect_defs.Rainbow.__doc__.startswith("Rainbow.\n\n    Displays")
-    assert effect_defs.RollingBalls.__doc__.startswith("Rolling Balls.\n\n    Args:")  # not on the page
+    assert effect_defs.RollingBalls.__doc__.startswith("Rolling Balls.\n\n    Flags: ⋮ 1D.")  # not on the page
     assert "Like Chase but leaves trail of rainbow." in effect_defs.ChaseRainbow.__doc__
+
+
+def test_effect_docstrings_carry_flags():
+    assert "rocking to your tunes.\n\n    Flags: ▦ 2D, ♫ audio-reactive (frequency).\n\n    Args:" in (
+        effect_defs.Akemi.__doc__
+    )
+    assert "Flags: ⋮ 1D.\n" in effect_defs.Android.__doc__
+    assert "Flags: ⋮ 1D, ▦ 2D." in effect_defs.Palette.__doc__
+    assert "Flags: ⋮ 1D, ♪ audio-reactive (volume)." in effect_defs.Gravcenter.__doc__
+    assert "Flags: ⋮ 1D.\n" in effect_defs.FlowStripe.__doc__
+
+
+def test_flags_and_defaults_are_read_as_wled_reads_them():
+    meta = parse_effects(
+        ["Android", "Solid", "Flow Stripe"], ["!,Width;!,!;!;;m12=1", "", "Hue speed,Effect speed;;!;pal=11"]
+    )
+    assert [[f["code"] for f in e["flags"]] for e in meta.values()] == [["1"], ["1"], ["1"]]
+    assert meta[2]["defaults"] == {"pal": "11"}  # flags section skipped; defaults follow the last ";"
+    assert effect_defs.Android.flags == frozenset({"1"})
+    assert (effect_defs.FlowStripe.flags, effect_defs.FlowStripe.wled_defaults) == (frozenset({"1"}), {"pal": 11})
+
+
+def test_generator_stops_on_unknown_flag_codes():
+    with pytest.raises(SystemExit, match="unknown flag codes"):
+        GEN.build({"16.0.1": {"FX_MODE_X": "X@!;;!;1z"}})
 
 
 def test_a_stale_description_edit_stops_the_generator(monkeypatch):
@@ -241,11 +266,25 @@ def test_values_compare_and_hash():
 def test_defaults_come_from_each_controllers_firmware():
     value = effect_defs.Scanner.defaults(speed=10)
     assert repr(value) == "Scanner.defaults(speed=10)"
-    assert catalog("0.14.4").seg_fields(value) == {"fx": 6, "sx": 10, "ix": 128}
-    assert catalog("16.0.1").seg_fields(value) == {
-        "fx": 6, "sx": 10, "ix": 128, "c1": 0, "o1": False, "o2": False
+    unset = {"c1": 128, "c2": 128, "c3": 16, "o1": False, "o2": False, "o3": False}
+    assert catalog("0.14.4").seg_fields(value) == {"fx": 6, "sx": 10, "ix": 128, **unset}
+    assert catalog("16.0.1").seg_fields(value) == {"fx": 6, "sx": 10, "ix": 128, **unset, "c1": 0}
+    assert catalog().seg_fields(effect_defs.Aurora.defaults()) == {"fx": 4, "sx": 24, "ix": 128, **unset}
+
+
+def test_defaults_set_the_slots_an_effect_reads_without_declaring():
+    # Fireworks 1D on 16.0.1 declares only sx/ix, but its code reads o3
+    # (blur); WLED's own effect switch resets it, so defaults() must too.
+    fireworks = catalog(names=["Solid", "Fireworks 1D"])
+    assert set(fireworks.params_of(effect_defs.Fireworks1D)) == {"gravity", "firing_side"}
+    assert fireworks.seg_fields(effect_defs.Fireworks1D.defaults())["o3"] is False
+    # PS Fire 1D's fxdata sets undeclared c3/o1/o2.
+    fire = catalog(names=["Solid", "PS Fire 1D"])
+    fields = fire.seg_fields(effect_defs.PSFire1D.defaults(cooling=10))
+    assert {k: fields[k] for k in ("c1", "c3", "o1", "o2", "o3")} == {
+        "c1": 10, "c3": 28, "o1": True, "o2": True, "o3": False
     }
-    assert catalog().seg_fields(effect_defs.Aurora.defaults()) == {"fx": 4, "sx": 24, "ix": 128}
+    assert "pal" not in fields and "m12" not in fields
 
 
 # --- per-controller resolution -------------------------------------------------------

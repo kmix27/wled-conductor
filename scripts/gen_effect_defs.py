@@ -39,7 +39,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from wled_conductor.effects import _class_name, _params_from_metadata  # noqa: E402
-from wled_conductor.parse_effect_metadata import parse_effect_metadata  # noqa: E402
+from wled_conductor.parse_effect_metadata import _FLAG_DESCRIPTIONS, parse_effect_metadata  # noqa: E402
 
 CACHE = ROOT / "scripts" / "wled_effect_sources.json"
 DESCRIPTIONS = ROOT / "scripts" / "wled_effect_descriptions.json"
@@ -192,6 +192,9 @@ def build(releases: dict[str, dict[str, str]], descriptions: dict[str, str] | No
         for v in present:
             vname, _, meta = releases[v][const].partition("@")
             parsed = parse_effect_metadata(vname, 0, meta)
+            unknown = sorted({f["code"] for f in parsed["flags"]} - set(_FLAG_DESCRIPTIONS))
+            if unknown:
+                problems.append(f"{name}: unknown flag codes {unknown} in {v}")
             for pname, p in _params_from_metadata(parsed).items():
                 final = RENAMED.get((name, pname), pname)
                 rec = params.setdefault(final, {"slot": p.slot, "versions": [], "formerly": set()})
@@ -279,6 +282,21 @@ def _param_doc(p: dict, name: str) -> str:
     return f"{text} {note[0].upper()}{note[1:]}."
 
 
+def _flags_doc(flags: list[str]) -> str:
+    """Return the docstring line for an effect's fxdata flags.
+
+    Uses the WLED docs' Flags-column symbols. The single-LED flag `0`
+    isn't shown, as on that page.
+    """
+    kinds = {
+        "1": "⋮ 1D",
+        "2": "▦ 2D",
+        "v": "♪ audio-reactive (volume)",
+        "f": "♫ audio-reactive (frequency)",
+    }
+    return "Flags: " + ", ".join(kinds[f] for f in kinds if f in flags) + "."
+
+
 def render(records: list[dict], versions: list[str]) -> str:
     """Return the source of `effect_defs.py`."""
     first, last = versions[0], versions[-1]
@@ -296,7 +314,10 @@ Use the classes through `Installation.fx` or `Device.fx`, which only
 offer the effects a controller reports.
 
 Effect descriptions are from the WLED documentation's effects page
-({DOCS_PAGE}, MIT license).
+({DOCS_PAGE}, MIT license). Each class's
+Flags line uses that page's symbols, read from the newest release's
+fxdata: ⋮ 1D, ▦ 2D, ♪ audio-reactive (volume), ♫ audio-reactive
+(frequency).
 """
 
 from __future__ import annotations
@@ -315,6 +336,7 @@ FIRMWARE_RANGE = ("{first}", "{last}")
             doc += [""] + textwrap.wrap(r["description"], 75)
         if not r["declared"]:
             doc += ["", "Declares no controls; WLED's UI shows speed and intensity."]
+        doc += ["", _flags_doc(r["flags"])]
         if r["params"]:
             doc += ["", "Args:"]
             for n, p in r["params"].items():

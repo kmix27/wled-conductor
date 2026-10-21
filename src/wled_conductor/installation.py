@@ -3045,10 +3045,10 @@ class Installation:
                 Defaults to unchanged.
             bri (optional): Master brightness, 0-255. Defaults to
                 unchanged.
-            transition (optional): Crossfade time in 100 ms units.
-                Defaults to unchanged.
-            tt (optional): Crossfade time for this call only. Defaults to
-                unchanged.
+            transition (optional): Crossfade time in 100 ms units (5
+                seconds is `5 * 10`). Defaults to unchanged.
+            tt (optional): Crossfade time for this call only, in 100 ms
+                units (5 seconds is `5 * 10`). Defaults to unchanged.
             ps (optional): Preset id to load. Defaults to unchanged.
             pl (optional): Playlist id to start. Defaults to unchanged.
             psave (optional): Save the current state to this preset id.

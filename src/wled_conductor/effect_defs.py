@@ -11,7 +11,10 @@ Use the classes through `Installation.fx` or `Device.fx`, which only
 offer the effects a controller reports.
 
 Effect descriptions are from the WLED documentation's effects page
-(https://kno.wled.ge/features/effects/, MIT license).
+(https://kno.wled.ge/features/effects/, MIT license). Each class's
+Flags line uses that page's symbols, read from the newest release's
+fxdata: ⋮ 1D, ▦ 2D, ♪ audio-reactive (volume), ♫ audio-reactive
+(frequency).
 """
 
 from __future__ import annotations
@@ -30,6 +33,8 @@ class Akemi(Effect):
     """Akemi.
 
     The WLED mascot rocking to your tunes.
+
+    Flags: ▦ 2D, ♫ audio-reactive (frequency).
 
     Args:
         color_speed: Color speed, 0-255 (default 128).
@@ -61,6 +66,8 @@ class Android(Effect):
 
     Section of varying length running.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         width: Width, 0-255 (default 128).
@@ -73,7 +80,7 @@ class Android(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"m12": 1}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -91,6 +98,8 @@ class Aurora(Effect):
 
     Simulation of the Aurora Borealis.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 24).
         intensity: Effect intensity, 0-255 (default 128).
@@ -103,7 +112,7 @@ class Aurora(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "1", 1: "2", 2: "3"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"sx": 24, "pal": 50}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 24),
@@ -120,6 +129,8 @@ class BlackHole(Effect):
     """Black Hole.
 
     Colorful dots orbiting a white black hole.
+
+    Flags: ▦ 2D.
 
     Args:
         fade_rate: Fade rate, 0-255 (default 128).
@@ -171,6 +182,8 @@ class Blends(Effect):
 
     Blends random colors across palette.
 
+    Flags: ⋮ 1D.
+
     Args:
         shift_speed: Shift speed, 0-255 (default 128).
         blend_speed: Blend speed, 0-255 (default 128).
@@ -183,7 +196,7 @@ class Blends(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("shift_speed", "sx", "Shift speed", 128),
@@ -200,6 +213,8 @@ class Blink(Effect):
     """Blink.
 
     Blinks between primary and secondary color.
+
+    Flags: ⋮ 1D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -231,6 +246,8 @@ class BlinkRainbow(Effect):
 
     Same as blink, cycles through the rainbow.
 
+    Flags: ⋮ 1D.
+
     Args:
         frequency: Frequency, 0-255 (default 128).
         blink_duration: Blink duration, 0-255 (default 128).
@@ -260,6 +277,8 @@ class Blobs(Effect):
     """Blobs.
 
     No really, they are blobs.
+
+    Flags: ▦ 2D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -299,6 +318,8 @@ class Blurz(Effect):
 
     Flash an fftResult bin per frame and then blur/fade.
 
+    Flags: ⋮ 1D, ♫ audio-reactive (frequency).
+
     Args:
         fade_rate: Fade rate, 0-255 (default 128).
         blur: Blur, 0-255 (default 128).
@@ -328,6 +349,8 @@ class BouncingBalls(Effect):
     """Bouncing Balls.
 
     Bouncing ball effect.
+
+    Flags: ⋮ 1D.
 
     Args:
         gravity: Gravity, 0-255 (default 128).
@@ -363,6 +386,8 @@ class Bpm(Effect):
 
     Pulses moving back and forth on palette.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 64).
     """
@@ -374,7 +399,7 @@ class Bpm(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"sx": 64}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 64),
@@ -388,6 +413,8 @@ class Breathe(Effect):
     """Breathe.
 
     Fades between primary and secondary color.
+
+    Flags: ⋮ 1D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -414,6 +441,8 @@ class Candle(Effect):
     """Candle.
 
     Flicker resembling a candle flame.
+
+    Flags: ⋮ 1D.
 
     Args:
         speed: Effect speed, 0-255 (default 96).
@@ -445,6 +474,8 @@ class CandleMulti(Effect):
 
     Like candle effect, but each LED has it's own flicker pattern.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 96).
         intensity: Effect intensity, 0-255 (default 224).
@@ -457,7 +488,7 @@ class CandleMulti(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"sx": 96, "ix": 224, "pal": 0}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 96),
@@ -475,6 +506,8 @@ class Chase(Effect):
 
     2 LEDs in primary color running on secondary.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         width: Width, 0-255 (default 128).
@@ -487,7 +520,7 @@ class Chase(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg", 2: "Cs"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -505,6 +538,8 @@ class Chase2(Effect):
 
     Pattern of n LEDs primary and n LEDs secondary moves along the strip.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         width: Width, 0-255 (default 128).
@@ -517,7 +552,7 @@ class Chase2(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -535,6 +570,8 @@ class Chase3(Effect):
 
     Like Chase, but with 3 colors.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         size: Size, 0-255 (default 128).
@@ -547,7 +584,7 @@ class Chase3(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "1", 1: "2", 2: "3"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -566,6 +603,8 @@ class ChaseFlash(Effect):
     2 LEDs flash in secondary color while the rest is lit in primary. The
     flashing LEDs wander from start to end.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
     """
@@ -577,7 +616,7 @@ class ChaseFlash(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Bg", 1: "Fx"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -593,6 +632,8 @@ class ChaseFlashRnd(Effect):
     Like Chase Flash, but the 2 LEDs flash in random colors and leaves a random
     color behind.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
     """
@@ -604,7 +645,7 @@ class ChaseFlashRnd(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -619,6 +660,8 @@ class ChaseRainbow(Effect):
 
     Like Chase but leaves trail of rainbow.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         width: Width, 0-255 (default 128).
@@ -631,7 +674,7 @@ class ChaseRainbow(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -649,6 +692,8 @@ class ChaseRandom(Effect):
 
     Like Chase but leaves trail of random color.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         width: Width, 0-255 (default 128).
@@ -661,7 +706,7 @@ class ChaseRandom(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 2: "Cs"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -679,6 +724,8 @@ class Chunchun(Effect):
 
     Birds flying in a circle formation.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         gap_size: Gap size, 0-255 (default 128).
@@ -691,7 +738,7 @@ class Chunchun(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -709,6 +756,8 @@ class ColorClouds(Effect):
 
     Soft and slow evolving color cloud effect.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 24).
         intensity: Effect intensity, 0-255 (default 32).
@@ -725,7 +774,7 @@ class ColorClouds(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"sx": 24, "ix": 32, "c1": 48, "c2": 64, "c3": 12, "pal": 0}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 24),
@@ -754,6 +803,8 @@ class ColoredBursts(Effect):
     """Colored Bursts.
 
     Rotating rays of color.
+
+    Flags: ▦ 2D.
 
     Args:
         speed: Speed, 0-255 (default 128).
@@ -801,6 +852,8 @@ class Colorful(Effect):
 
     Shifting Red-Amber-Green-Blue pattern.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         saturation: Saturation, 0-255 (default 128).
@@ -813,7 +866,7 @@ class Colorful(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "1", 1: "2", 2: "3"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -830,6 +883,8 @@ class Colorloop(Effect):
     """Colorloop.
 
     Cycle all LEDs through the rainbow colors.
+
+    Flags: ⋮ 1D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -861,6 +916,8 @@ class Colortwinkles(Effect):
 
     LEDs light up randomly in random colors and fade off again.
 
+    Flags: ⋮ 1D.
+
     Args:
         fade_speed: Fade speed, 0-255 (default 128).
         spawn_speed: Spawn speed, 0-255 (default 128).
@@ -873,7 +930,7 @@ class Colortwinkles(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"m12": 0}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("fade_speed", "sx", "Fade speed", 128),
@@ -891,6 +948,8 @@ class Colorwaves(Effect):
 
     Like Pride 2015, but uses palettes.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         hue: Hue, 0-255 (default 128).
@@ -903,7 +962,7 @@ class Colorwaves(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"pal": 26}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -918,6 +977,8 @@ class Colorwaves(Effect):
 @dataclass(frozen=True, kw_only=True, eq=False, repr=False)
 class CopySegment(Effect):
     """Copy Segment (WLED 16.0.0+).
+
+    Flags: ⋮ 1D, ▦ 2D.
 
     Args:
         color_shift: Color shift, 0-255 (default 0).
@@ -966,6 +1027,8 @@ class CrazyBees(Effect):
 
     Bees darting from flower to flower.
 
+    Flags: ▦ 2D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         blur: Blur, 0-255 (default 0).
@@ -1000,6 +1063,8 @@ class DancingShadows(Effect):
 
     Moving spotlights.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         num_shadows: # of shadows, 0-255 (default 128).
@@ -1012,7 +1077,7 @@ class DancingShadows(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -1030,6 +1095,8 @@ class Dissolve(Effect):
 
     Fills LEDs with primary in random order, then off again.
 
+    Flags: ⋮ 1D.
+
     Args:
         repeat_speed: Repeat speed, 0-255 (default 128).
         dissolve_speed: Dissolve speed, 0-255 (default 128).
@@ -1044,7 +1111,7 @@ class Dissolve(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("repeat_speed", "sx", "Repeat speed", 128),
@@ -1068,6 +1135,8 @@ class DissolveRnd(Effect):
 
     Fills LEDs with random colors in random order, then off again.
 
+    Flags: ⋮ 1D.
+
     Args:
         repeat_speed: Repeat speed, 0-255 (default 128).
         dissolve_speed: Dissolve speed, 0-255 (default 128).
@@ -1080,7 +1149,7 @@ class DissolveRnd(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("repeat_speed", "sx", "Repeat speed", 128),
@@ -1097,6 +1166,8 @@ class DistortionWaves(Effect):
     """Distortion Waves.
 
     Distorted sine waves with a psychedelic flair.
+
+    Flags: ▦ 2D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -1140,6 +1211,8 @@ class DJLight(Effect):
 
     An effect emanating from the center to the edges.
 
+    Flags: ⋮ 1D, ♫ audio-reactive (frequency).
+
     Args:
         speed: Speed, 0-255 (default 128).
     """
@@ -1165,6 +1238,8 @@ class DNA(Effect):
     """DNA.
 
     A very cool DNA like pattern.
+
+    Flags: ▦ 2D.
 
     Args:
         scroll_speed: Scroll speed, 0-255 (default 128).
@@ -1199,6 +1274,8 @@ class DNASpiral(Effect):
     """DNA Spiral.
 
     Spiraling DNA pattern.
+
+    Flags: ▦ 2D.
 
     Args:
         scroll_speed: Scroll speed, 0-255 (default 128).
@@ -1238,6 +1315,8 @@ class Drift(Effect):
 
     A rotating kaleidoscope.
 
+    Flags: ▦ 2D.
+
     Args:
         rotation_speed: Rotation speed, 0-255 (default 128).
         blur: Blur, 0-255 (default 0). Formerly `blur_amount`.
@@ -1276,6 +1355,8 @@ class DriftRose(Effect):
 
     Spinning arms that adds and removes nodes as it winds and unwinds.
 
+    Flags: ▦ 2D.
+
     Args:
         fade: Fade, 0-255 (default 128).
         blur: Blur, 0-255 (default 128).
@@ -1310,6 +1391,8 @@ class Drip(Effect):
 
     Water dripping effect.
 
+    Flags: ⋮ 1D.
+
     Args:
         gravity: Gravity, 0-255 (default 128).
         num_drips: # of drips, 0-255 (default 128).
@@ -1323,7 +1406,7 @@ class Drip(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"m12": 1}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("gravity", "sx", "Gravity", 128),
@@ -1344,6 +1427,8 @@ class Dynamic(Effect):
 
     Sets each LED to a random color.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         intensity: Effect intensity, 0-255 (default 128).
@@ -1357,7 +1442,7 @@ class Dynamic(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -1378,6 +1463,8 @@ class DynamicSmooth(Effect):
 
     Like Dynamic, but with smooth palette blends.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         intensity: Effect intensity, 0-255 (default 128).
@@ -1390,7 +1477,7 @@ class DynamicSmooth(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -1407,6 +1494,8 @@ class Fade(Effect):
     """Fade.
 
     Fades smoothly between primary and secondary color.
+
+    Flags: ⋮ 1D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -1434,6 +1523,8 @@ class Fairy(Effect):
 
     Inspired by twinkle style Christmas lights.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         num_flashers: # of flashers, 0-255 (default 128).
@@ -1446,7 +1537,7 @@ class Fairy(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -1464,6 +1555,8 @@ class Fairytwinkle(Effect):
 
     Like Colortwinkle, but starting from all lit.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         intensity: Effect intensity, 0-255 (default 128).
@@ -1476,7 +1569,7 @@ class Fairytwinkle(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"m12": 0}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -1494,6 +1587,8 @@ class FillNoise(Effect):
 
     Noise pattern.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
     """
@@ -1505,7 +1600,7 @@ class FillNoise(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -1519,6 +1614,8 @@ class Fire2012(Effect):
     """Fire 2012.
 
     Simulates flickering fire in red and yellow.
+
+    Flags: ⋮ 1D.
 
     Args:
         cooling: Cooling, 0-255 (default 64).
@@ -1558,6 +1655,8 @@ class FireFlicker(Effect):
 
     LEDs randomly flickering.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         intensity: Effect intensity, 0-255 (default 128).
@@ -1587,6 +1686,8 @@ class Firenoise(Effect):
     """Firenoise.
 
     Using Perlin Noise for fire.
+
+    Flags: ▦ 2D.
 
     Args:
         x_scale: X scale, 0-255 (default 128).
@@ -1622,6 +1723,8 @@ class Fireworks(Effect):
 
     Random color blobs light up, then fade again.
 
+    Flags: ⋮ 1D, ▦ 2D.
+
     Args:
         frequency: Frequency, 0-255 (default 192).
     """
@@ -1647,6 +1750,8 @@ class Fireworks1D(Effect):
     """Fireworks 1D.
 
     one dimension fireworks with flare.
+
+    Flags: ⋮ 1D, ▦ 2D.
 
     Args:
         gravity: Gravity, 0-255 (default 128).
@@ -1682,6 +1787,8 @@ class FireworksStarburst(Effect):
 
     Exploding multicolor fireworks.
 
+    Flags: ⋮ 1D.
+
     Args:
         chance: Chance, 0-255 (default 128).
         fragments: Fragments, 0-255 (default 128).
@@ -1695,7 +1802,7 @@ class FireworksStarburst(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"pal": 11, "m12": 0}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("chance", "sx", "Chance", 128),
@@ -1716,6 +1823,8 @@ class Flow(Effect):
 
     Blend of palette and spot effects.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         zones: Zones, 0-255 (default 128).
@@ -1728,7 +1837,7 @@ class Flow(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"m12": 1}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -1746,6 +1855,8 @@ class FlowStripe(Effect):
 
     Strip with rotating colours.
 
+    Flags: ⋮ 1D.
+
     Args:
         hue_speed: Hue speed, 0-255 (default 128).
         effect_speed: Effect speed, 0-255 (default 128).
@@ -1758,8 +1869,8 @@ class FlowStripe(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {}
-    flags: ClassVar[frozenset[str]] = frozenset(["1", "1", "=", "a", "l", "p"])
-    wled_defaults: ClassVar[Mapping[str, int]] = {}
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
+    wled_defaults: ClassVar[Mapping[str, int]] = {"pal": 11}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("hue_speed", "sx", "Hue speed", 128),
         EffectParam("effect_speed", "ix", "Effect speed", 128),
@@ -1775,6 +1886,8 @@ class Freqmap(Effect):
     """Freqmap.
 
     Map the loudest frequency throughout the length of the LED's.
+
+    Flags: ⋮ 1D, ♫ audio-reactive (frequency).
 
     Args:
         fade_rate: Fade rate, 0-255 (default 128).
@@ -1806,6 +1919,8 @@ class Freqmatrix(Effect):
 
     The temporal tail for this animation starts at the beginning of the Segment
     rather than in the center of the segment.
+
+    Flags: ⋮ 1D, ♫ audio-reactive (frequency).
 
     Args:
         speed: Speed, 0-255 (default 128).
@@ -1849,6 +1964,8 @@ class Freqpixels(Effect):
 
     Random pixels coloured by frequency.
 
+    Flags: ⋮ 1D, ♫ audio-reactive (frequency).
+
     Args:
         fade_rate: Fade rate, 0-255 (default 128).
         starting_color_and_num_pixels: Starting color and # of pixels, 0-255
@@ -1880,6 +1997,8 @@ class Freqwave(Effect):
 
     Maps the major frequencies from the incoming signal to colors in the HSV
     color space.
+
+    Flags: ⋮ 1D, ♫ audio-reactive (frequency).
 
     Args:
         speed: Speed, 0-255 (default 128).
@@ -1923,6 +2042,8 @@ class Frizzles(Effect):
 
     Moving patterns.
 
+    Flags: ▦ 2D.
+
     Args:
         x_frequency: X frequency, 0-255 (default 128).
         y_frequency: Y frequency, 0-255 (default 128).
@@ -1961,6 +2082,8 @@ class FunkyPlank(Effect):
 
     A 2D wall of reactivity running from bottom to top.
 
+    Flags: ▦ 2D, ♫ audio-reactive (frequency).
+
     Args:
         scroll_speed: Scroll speed, 0-255 (default 128).
         num_bands: # of bands, 0-255 (default 128).
@@ -1990,6 +2113,8 @@ class GameOfLife(Effect):
     """Game Of Life.
 
     Scrolling game of life.
+
+    Flags: ▦ 2D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -2024,6 +2149,8 @@ class GEQ(Effect):
     """GEQ.
 
     A 16x16 graphic equalizer.
+
+    Flags: ▦ 2D, ♫ audio-reactive (frequency).
 
     Args:
         fade_speed: Fade speed, 0-255 (default 128).
@@ -2067,6 +2194,8 @@ class GhostRider(Effect):
 
     Color changing ghost riding a kite... in a tornado.
 
+    Flags: ▦ 2D.
+
     Args:
         fade_rate: Fade rate, 0-255 (default 128).
         blur: Blur, 0-255 (default 128).
@@ -2097,6 +2226,8 @@ class Glitter(Effect):
 
     Rainbow with white sparkles.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         intensity: Effect intensity, 0-255 (default 128).
@@ -2110,7 +2241,7 @@ class Glitter(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {2: "Glitter color"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"pal": 11, "m12": 0}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -2131,6 +2262,8 @@ class Gradient(Effect):
 
     Moves a saturation gradient of the primary color along the strip.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         spread: Spread, 0-255 (default 16).
@@ -2143,7 +2276,7 @@ class Gradient(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"ix": 16}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -2160,6 +2293,8 @@ class Gravcenter(Effect):
     """Gravcenter.
 
     Volume reactive vu-meter from center with gravity and perlin noise.
+
+    Flags: ⋮ 1D, ♪ audio-reactive (volume).
 
     Args:
         rate_of_fall: Rate of fall, 0-255 (default 128).
@@ -2192,6 +2327,8 @@ class Gravcentric(Effect):
     Volume reactive vu-meter from center with gravity. Volume provides index to
     (time rotating) palette colour.
 
+    Flags: ⋮ 1D, ♪ audio-reactive (volume).
+
     Args:
         rate_of_fall: Rate of fall, 0-255 (default 128).
         sensitivity: Sensitivity, 0-255 (default 128).
@@ -2221,6 +2358,8 @@ class Gravfreq(Effect):
     """Gravfreq.
 
     VU Meter from center. Log of frequency is index to center colour.
+
+    Flags: ⋮ 1D, ♫ audio-reactive (frequency).
 
     Args:
         rate_of_fall: Rate of fall, 0-255 (default 128).
@@ -2252,6 +2391,8 @@ class Gravimeter(Effect):
 
     Volume reactive vu-meter with gravity and perlin noise.
 
+    Flags: ⋮ 1D, ♪ audio-reactive (volume).
+
     Args:
         rate_of_fall: Rate of fall, 0-255 (default 128).
         sensitivity: Sensitivity, 0-255 (default 128).
@@ -2281,6 +2422,8 @@ class HalloweenEyes(Effect):
     """Halloween Eyes.
 
     One Pair of blinking eyes at random intervals along strip.
+
+    Flags: ⋮ 1D, ▦ 2D.
 
     Args:
         duration: Duration, 0-255 (default 128). Up to WLED 0.14.4.
@@ -2324,6 +2467,8 @@ class Heartbeat(Effect):
 
     led strip pulsing rhythm similar to a heart beat.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         intensity: Effect intensity, 0-255 (default 128).
@@ -2353,6 +2498,8 @@ class Hiphotic(Effect):
     """Hiphotic.
 
     A moving plasma.
+
+    Flags: ▦ 2D.
 
     Args:
         x_scale: X scale, 0-255 (default 128).
@@ -2388,6 +2535,8 @@ class ICU(Effect):
 
     Two "eyes" running on opposite sides of the strip.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         intensity: Effect intensity, 0-255 (default 128).
@@ -2401,7 +2550,7 @@ class ICU(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -2421,6 +2570,8 @@ class Image(Effect):
     """Image (WLED 16.0.0+).
 
     Animated GIF Image.
+
+    Flags: ⋮ 1D, ▦ 2D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -2452,6 +2603,8 @@ class Juggle(Effect):
 
     Eight colored dots running, leaving trails.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 64).
         trail: Trail, 0-255 (default 128).
@@ -2464,7 +2617,7 @@ class Juggle(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"sx": 64, "ix": 128}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 64),
@@ -2481,6 +2634,8 @@ class Juggles(Effect):
     """Juggles.
 
     Juggling balls.
+
+    Flags: ⋮ 1D, ♪ audio-reactive (volume).
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -2511,6 +2666,8 @@ class Julia(Effect):
     """Julia.
 
     Animated Julia set fractal named after mathematician Gaston Julia.
+
+    Flags: ▦ 2D.
 
     Args:
         max_iterations_per_pixel: Max iterations per pixel, 0-255 (default 24).
@@ -2554,6 +2711,8 @@ class Lake(Effect):
 
     Calm palette waving.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
     """
@@ -2565,7 +2724,7 @@ class Lake(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -2580,6 +2739,8 @@ class Lighthouse(Effect):
 
     Dot moves from start to end, leaving behind a fading trail.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         fade_rate: Fade rate, 0-255 (default 128).
@@ -2592,7 +2753,7 @@ class Lighthouse(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -2610,6 +2771,8 @@ class Lightning(Effect):
 
     Short random white strobe similar to a lightning bolt.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         intensity: Effect intensity, 0-255 (default 128).
@@ -2623,7 +2786,7 @@ class Lightning(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -2643,6 +2806,8 @@ class Lissajous(Effect):
     """Lissajous.
 
     A frequency based Lissajous pattern.
+
+    Flags: ▦ 2D.
 
     Args:
         x_frequency: X frequency, 0-255 (default 128).
@@ -2686,6 +2851,8 @@ class Loading(Effect):
 
     Moves a sawtooth pattern along the strip.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         fade: Fade, 0-255 (default 16).
@@ -2698,7 +2865,7 @@ class Loading(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"ix": 16}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -2715,6 +2882,8 @@ class Matripix(Effect):
     """Matripix.
 
     Similar to Matrix.
+
+    Flags: ⋮ 1D, ♪ audio-reactive (volume).
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -2745,6 +2914,8 @@ class Matrix(Effect):
     """Matrix.
 
     The Matrix, on a 2D matrix.
+
+    Flags: ▦ 2D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -2784,6 +2955,8 @@ class Metaballs(Effect):
 
     A cool plasma type effect.
 
+    Flags: ▦ 2D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
     """
@@ -2809,6 +2982,8 @@ class Meteor(Effect):
     """Meteor.
 
     The primary color creates a trail of randomly decaying color.
+
+    Flags: ⋮ 1D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -2848,6 +3023,8 @@ class MeteorSmooth(Effect):
 
     Smoothly animated meteor.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         trail: Trail, 0-255 (default 128).
@@ -2882,6 +3059,8 @@ class Midnoise(Effect):
 
     Perlin noise emanating from center.
 
+    Flags: ⋮ 1D, ♪ audio-reactive (volume).
+
     Args:
         fade_rate: Fade rate, 0-255 (default 128).
         max_length: Max. length, 0-255 (default 128).
@@ -2911,6 +3090,8 @@ class MultiComet(Effect):
     """Multi Comet.
 
     Like Scanner, but creates multiple trails.
+
+    Flags: ⋮ 1D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -2942,6 +3123,8 @@ class Noise1(Effect):
 
     Fast Noise shift pattern.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
     """
@@ -2953,7 +3136,7 @@ class Noise1(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"pal": 20}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -2968,6 +3151,8 @@ class Noise2(Effect):
 
     Fast Noise shift pattern.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
     """
@@ -2979,7 +3164,7 @@ class Noise2(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"pal": 43}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -2991,6 +3176,8 @@ class Noise2(Effect):
 @dataclass(frozen=True, kw_only=True, eq=False, repr=False)
 class Noise2D(Effect):
     """Noise2D.
+
+    Flags: ▦ 2D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -3022,6 +3209,8 @@ class Noise3(Effect):
 
     Noise shift pattern.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
     """
@@ -3033,7 +3222,7 @@ class Noise3(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"pal": 35}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -3048,6 +3237,8 @@ class Noise4(Effect):
 
     Noise sparkle pattern.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
     """
@@ -3059,7 +3250,7 @@ class Noise4(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"pal": 26}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -3073,6 +3264,8 @@ class Noisefire(Effect):
     """Noisefire.
 
     A perlin noise based volume reactive fire routine.
+
+    Flags: ⋮ 1D, ♪ audio-reactive (volume).
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -3104,6 +3297,8 @@ class Noisemeter(Effect):
 
     Volume reactive vu-meter.
 
+    Flags: ⋮ 1D, ♪ audio-reactive (volume).
+
     Args:
         fade_rate: Fade rate, 0-255 (default 128).
         width: Width, 0-255 (default 128).
@@ -3133,6 +3328,8 @@ class Noisemove(Effect):
     """Noisemove.
 
     Using perlin noise as movement for different frequency bins.
+
+    Flags: ⋮ 1D, ♫ audio-reactive (frequency).
 
     Args:
         move_speed: Move speed, 0-255 (default 128). Formerly
@@ -3165,6 +3362,8 @@ class NoisePal(Effect):
 
     Peaceful noise that's slow and with gradually changing palettes.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         scale: Scale, 0-255 (default 128).
@@ -3177,7 +3376,7 @@ class NoisePal(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -3194,6 +3393,8 @@ class Octopus(Effect):
     """Octopus.
 
     A cephalopod stuck in a whirlpool.
+
+    Flags: ▦ 2D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -3240,6 +3441,8 @@ class Oscillate(Effect):
 
     Declares no controls; WLED's UI shows speed and intensity.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         intensity: Effect intensity, 0-255 (default 128).
@@ -3252,7 +3455,7 @@ class Oscillate(Effect):
     declared: ClassVar[bool] = False
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg", 2: "Cs"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -3270,6 +3473,8 @@ class Pacifica(Effect):
 
     Gentle ocean waves.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         angle: Angle, 0-255 (default 128).
@@ -3282,7 +3487,7 @@ class Pacifica(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"pal": 51}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -3299,6 +3504,8 @@ class PacMan(Effect):
     """PacMan (WLED 16.0.0+).
 
     Pixel based Pac-Man.
+
+    Flags: ⋮ 1D.
 
     Args:
         speed: Speed, 0-255 (default 192).
@@ -3354,6 +3561,8 @@ class Palette(Effect):
 
     Running color palette.
 
+    Flags: ⋮ 1D, ▦ 2D.
+
     Args:
         cycle_speed: Cycle speed, 0-255 (default 128). Up to WLED 0.14.4.
         shift: Shift, 0-255 (default 128). WLED 0.15.0+.
@@ -3405,6 +3614,8 @@ class Percent(Effect):
 
     Lights up a percentage of segment.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128). WLED 0.15.2+.
         pct_fill: % of fill, 0-255 (default 128).
@@ -3418,7 +3629,7 @@ class Percent(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128, since="0.15.2"),
@@ -3439,6 +3650,8 @@ class PerlinMove(Effect):
 
     Using Perlin Noise for movement.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         num_pixels: # of pixels, 0-255 (default 128).
@@ -3452,7 +3665,7 @@ class PerlinMove(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -3473,6 +3686,8 @@ class Phased(Effect):
 
     Sine waves (in sourcecode).
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         intensity: Effect intensity, 0-255 (default 128).
@@ -3485,7 +3700,7 @@ class Phased(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -3503,6 +3718,8 @@ class PhasedNoise(Effect):
 
     Noisy sine waves.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         intensity: Effect intensity, 0-255 (default 128).
@@ -3515,7 +3732,7 @@ class PhasedNoise(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -3532,6 +3749,8 @@ class Pixels(Effect):
     """Pixels.
 
     Random pixels.
+
+    Flags: ⋮ 1D, ♪ audio-reactive (volume).
 
     Args:
         fade_rate: Fade rate, 0-255 (default 128).
@@ -3563,6 +3782,8 @@ class Pixelwave(Effect):
 
     Pixels emanating from center.
 
+    Flags: ⋮ 1D, ♪ audio-reactive (volume).
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         sensitivity: Sensitivity, 0-255 (default 64).
@@ -3593,6 +3814,8 @@ class Plasma(Effect):
 
     Plasma lamp.
 
+    Flags: ⋮ 1D.
+
     Args:
         phase: Phase, 0-255 (default 128).
         intensity: Effect intensity, 0-255 (default 128).
@@ -3605,7 +3828,7 @@ class Plasma(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("phase", "sx", "Phase", 128),
@@ -3622,6 +3845,8 @@ class PlasmaBall(Effect):
     """Plasma Ball.
 
     A ball of plasma.
+
+    Flags: ▦ 2D.
 
     Args:
         speed: Speed, 0-255 (default 128).
@@ -3657,6 +3882,8 @@ class Plasmoid(Effect):
 
     Sine wave based plasma.
 
+    Flags: ⋮ 1D, ♪ audio-reactive (volume).
+
     Args:
         phase: Phase, 0-255 (default 128).
         num_pixels: # of pixels, 0-255 (default 128).
@@ -3686,6 +3913,8 @@ class PolarLights(Effect):
     """Polar Lights.
 
     The northern lights.
+
+    Flags: ▦ 2D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -3719,6 +3948,8 @@ class PolarLights(Effect):
 class Police(Effect):
     """Police (up to WLED 0.15.5).
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         width: Width, 0-255 (default 128).
@@ -3731,7 +3962,7 @@ class Police(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = False
     colors: ClassVar[Mapping[int, str]] = {1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -3749,6 +3980,8 @@ class Popcorn(Effect):
 
     popping kernels.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         intensity: Effect intensity, 0-255 (default 128).
@@ -3762,7 +3995,7 @@ class Popcorn(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg", 2: "Cs"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"m12": 1}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -3783,6 +4016,8 @@ class Pride2015(Effect):
 
     Rainbow cycling with brightness variation.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
     """
@@ -3794,7 +4029,7 @@ class Pride2015(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = False
     colors: ClassVar[Mapping[int, str]] = {}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -3808,6 +4043,8 @@ class PS1DBalance(Effect):
     """PS 1D Balance (WLED 16.0.0+).
 
     Particles flowing back and forth as if the LEDs were reacting to tilt.
+
+    Flags: ⋮ 1D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -3863,6 +4100,8 @@ class PSAttractor(Effect):
 
     Particles swirling around a black hole.
 
+    Flags: ▦ 2D.
+
     Args:
         mass: Mass, 0-255 (default 100).
         particles: Particles, 0-255 (default 82).
@@ -3916,6 +4155,8 @@ class PSBallpit(Effect):
     """PS Ballpit (WLED 16.0.0+).
 
     Falling / bouncing balls simulation.
+
+    Flags: ▦ 2D.
 
     Args:
         speed: Speed, 0-255 (default 100).
@@ -3971,6 +4212,8 @@ class PSBlobs(Effect):
 
     Blobs moving around randomly.
 
+    Flags: ▦ 2D, ♪ audio-reactive (volume).
+
     Args:
         speed: Speed, 0-255 (default 30).
         blobs: Blobs, 0-255 (default 64).
@@ -4024,6 +4267,8 @@ class PSBox(Effect):
     """PS Box (WLED 16.0.0+).
 
     Chaotic particles in a box.
+
+    Flags: ▦ 2D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -4079,6 +4324,8 @@ class PSChase(Effect):
 
     Particles chasing along the strip in a regular pattern.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 50).
         density: Density, 0-255 (default 128).
@@ -4128,6 +4375,8 @@ class PSDancingShadows(Effect):
     """PS Dancing Shadows (WLED 16.0.0+).
 
     Shadows rushing across the strip.
+
+    Flags: ⋮ 1D.
 
     Args:
         speed: Speed, 0-255 (default 100).
@@ -4179,6 +4428,8 @@ class PSDripDrop(Effect):
 
     Dripping liquid particle effect, combines the classic "Drip" and "Rain"
     effects with many additional options.
+
+    Flags: ⋮ 1D.
 
     Args:
         speed: Speed, 0-255 (default 150).
@@ -4234,6 +4485,8 @@ class PSFire(Effect):
 
     Versatile and quite realistic fire effect.
 
+    Flags: ▦ 2D.
+
     Args:
         speed: Speed, 0-255 (default 110).
         intensity: Intensity, 0-255 (default 128).
@@ -4288,6 +4541,8 @@ class PSFire1D(Effect):
 
     One-dimensional particle fire effect.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 100).
         intensity: Effect intensity, 0-255 (default 50).
@@ -4325,6 +4580,8 @@ class PSFireworks(Effect):
     """PS Fireworks (WLED 16.0.0+).
 
     Rockets shooting up and exploding in various ways and colors.
+
+    Flags: ▦ 2D.
 
     Args:
         launches: Launches, 0-255 (default 128).
@@ -4380,6 +4637,8 @@ class PSFireworks1D(Effect):
 
     One-dimensional fireworks effect.
 
+    Flags: ⋮ 1D.
+
     Args:
         gravity: Gravity, 0-255 (default 128).
         explosion: Explosion, 0-255 (default 128).
@@ -4433,6 +4692,8 @@ class PSFuzzyNoise(Effect):
     """PS Fuzzy Noise (WLED 16.0.0+).
 
     Organic flowing noise-based particle field.
+
+    Flags: ▦ 2D.
 
     Args:
         speed: Speed, 0-255 (default 50).
@@ -4488,6 +4749,8 @@ class PSGalaxy(Effect):
 
     Rotating galaxy-style star field with "hyper speed" option.
 
+    Flags: ▦ 2D.
+
     Args:
         speed: Effect speed, 0-255 (default 80).
         intensity: Effect intensity, 0-255 (default 128).
@@ -4534,6 +4797,8 @@ class PSGEQ1D(Effect):
 
     One-dimensional audio equalizer.
 
+    Flags: ⋮ 1D, ♫ audio-reactive (frequency).
+
     Args:
         speed: Speed, 0-255 (default 50).
         intensity: Effect intensity, 0-255 (default 200).
@@ -4571,6 +4836,8 @@ class PSGEQ2D(Effect):
     """PS GEQ 2D (WLED 16.0.0+).
 
     Particle based audio-reactive equalizer.
+
+    Flags: ▦ 2D, ♫ audio-reactive (frequency).
 
     Args:
         speed: Speed, 0-255 (default 155).
@@ -4626,6 +4893,8 @@ class PSGEQNova(Effect):
 
     Radial / Rotating audio-reactive equalizer.
 
+    Flags: ▦ 2D, ♫ audio-reactive (frequency).
+
     Args:
         speed: Speed, 0-255 (default 128).
         intensity: Intensity, 0-255 (default 180).
@@ -4671,6 +4940,8 @@ class PSGhostRider(Effect):
     """PS Ghost Rider (WLED 16.0.0+).
 
     Spiraling trail effect like the original with more options.
+
+    Flags: ▦ 2D.
 
     Args:
         speed: Speed, 0-255 (default 70).
@@ -4721,6 +4992,8 @@ class PSHourglass(Effect):
     """PS Hourglass (WLED 16.0.0+).
 
     Particles falling like sand in an hourglass.
+
+    Flags: ⋮ 1D.
 
     Args:
         interval: Interval, 0-255 (default 5).
@@ -4776,6 +5049,8 @@ class PSImpact(Effect):
 
     Colorful meteor shower.
 
+    Flags: ▦ 2D.
+
     Args:
         launches: Launches, 0-255 (default 32).
         intensity: Effect intensity, 0-255 (default 85).
@@ -4829,6 +5104,8 @@ class PSPinball(Effect):
     """PS Pinball (WLED 16.0.0+).
 
     Pinball-style bouncing particles.
+
+    Flags: ⋮ 1D.
 
     Args:
         speed: Speed, 0-255 (default 128).
@@ -4884,6 +5161,8 @@ class PSSonicBoom(Effect):
 
     Audio triggered particle bursts.
 
+    Flags: ⋮ 1D, ♫ audio-reactive (frequency).
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         intensity: Effect intensity, 0-255 (default 128).
@@ -4937,6 +5216,8 @@ class PSSonicStream(Effect):
     """PS Sonic Stream (WLED 16.0.0+).
 
     Flowing audio-reactive stream.
+
+    Flags: ⋮ 1D, ♫ audio-reactive (frequency).
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -4992,6 +5273,8 @@ class PSSparkler(Effect):
 
     Versatile sparkler effect.
 
+    Flags: ⋮ 1D.
+
     Args:
         move: Move, 0-255 (default 255).
         intensity: Effect intensity, 0-255 (default 128).
@@ -5045,6 +5328,8 @@ class PSSpray(Effect):
     """PS Spray (WLED 16.0.0+).
 
     Directional particle spray.
+
+    Flags: ▦ 2D, ♪ audio-reactive (volume).
 
     Args:
         speed: Speed, 0-255 (default 150).
@@ -5100,6 +5385,8 @@ class PSSpray1D(Effect):
 
     Spray emitter: choose your settings.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Speed(+/-), 0-255 (default 200).
         intensity: Effect intensity, 0-255 (default 220).
@@ -5153,6 +5440,8 @@ class PSSpringy(Effect):
     """PS Springy (WLED 16.0.0+).
 
     Particles connected by springs.
+
+    Flags: ⋮ 1D, ♫ audio-reactive (frequency).
 
     Args:
         stiffness: Stiffness, 0-255 (default 128).
@@ -5208,6 +5497,8 @@ class PSStarburst(Effect):
 
     Exploding starburst particles.
 
+    Flags: ⋮ 1D.
+
     Args:
         chance: Chance, 0-255 (default 150).
         fragments: Fragments, 0-255 (default 150).
@@ -5261,6 +5552,8 @@ class PSVolcano(Effect):
     """PS Volcano (WLED 16.0.0+).
 
     Erupting volcano.
+
+    Flags: ▦ 2D.
 
     Args:
         speed: Speed, 0-255 (default 100).
@@ -5316,6 +5609,8 @@ class PSVortex(Effect):
 
     Swirling particle vortex effect.
 
+    Flags: ▦ 2D.
+
     Args:
         rotation_speed: Rotation Speed, 0-255 (default 128).
         particle_speed: Particle Speed, 0-255 (default 128).
@@ -5369,6 +5664,8 @@ class PSWaterfall(Effect):
     """PS Waterfall (WLED 16.0.0+).
 
     Flowing waterfall simulation.
+
+    Flags: ▦ 2D.
 
     Args:
         speed: Speed, 0-255 (default 15).
@@ -5424,6 +5721,8 @@ class Puddlepeak(Effect):
 
     Blast coloured puddles randomly up and down the strand with the 'beat'.
 
+    Flags: ⋮ 1D, ♪ audio-reactive (volume).
+
     Args:
         fade_rate: Fade rate, 0-255 (default 128).
         puddle_size: Puddle size, 0-255 (default 128).
@@ -5462,6 +5761,8 @@ class Puddles(Effect):
 
     Blast coloured puddles based on volume.
 
+    Flags: ⋮ 1D, ♪ audio-reactive (volume).
+
     Args:
         fade_rate: Fade rate, 0-255 (default 128).
         puddle_size: Puddle size, 0-255 (default 128).
@@ -5491,6 +5792,8 @@ class Pulser(Effect):
     """Pulser.
 
     Travelling waves.
+
+    Flags: ▦ 2D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -5523,6 +5826,8 @@ class Railway(Effect):
     Shows primary and secondary color on alternating LEDs. All LEDs fade to
     their opposite color and back again.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         smoothness: Smoothness, 0-255 (default 128).
@@ -5535,7 +5840,7 @@ class Railway(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "1", 1: "2"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"pal": 3}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -5552,6 +5857,8 @@ class Rain(Effect):
     """Rain.
 
     Like Fireworks, but the blobs move.
+
+    Flags: ⋮ 1D, ▦ 2D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -5583,6 +5890,8 @@ class Rainbow(Effect):
 
     Displays rainbow colors along the whole strip.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         size: Size, 0-255 (default 128).
@@ -5595,7 +5904,7 @@ class Rainbow(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -5614,6 +5923,8 @@ class RainbowRunner(Effect):
     Like Chase, but the 2 LEDs light up in rainbow colors and leave a primary
     color trail.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         size: Size, 0-255 (default 128).
@@ -5626,7 +5937,7 @@ class RainbowRunner(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -5643,6 +5954,8 @@ class RandomColors(Effect):
     """Random Colors.
 
     Applies a new random color to all LEDs.
+
+    Flags: ⋮ 1D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -5673,6 +5986,8 @@ class Ripple(Effect):
     """Ripple.
 
     Effect resembling random water ripples.
+
+    Flags: ⋮ 1D, ▦ 2D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -5712,6 +6027,8 @@ class RipplePeak(Effect):
 
     Peak detection triggers ripples.
 
+    Flags: ⋮ 1D, ♪ audio-reactive (volume).
+
     Args:
         fade_rate: Fade rate, 0-255 (default 128).
         max_num_ripples: Max # of ripples, 0-255 (default 128).
@@ -5750,6 +6067,8 @@ class RippleRainbow(Effect):
 
     Like ripple, but with a dimly lit changing background.
 
+    Flags: ⋮ 1D, ▦ 2D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         wave_num: Wave #, 0-255 (default 128).
@@ -5780,6 +6099,8 @@ class Rocktaves(Effect):
 
     Colours the same for each note between octaves, with sine wave going back
     and forth.
+
+    Flags: ⋮ 1D, ♫ audio-reactive (frequency).
     """
 
     wled_name: ClassVar[str] = "Rocktaves"
@@ -5798,6 +6119,8 @@ class Rocktaves(Effect):
 @dataclass(frozen=True, kw_only=True, eq=False, repr=False)
 class RollingBalls(Effect):
     """Rolling Balls.
+
+    Flags: ⋮ 1D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -5839,6 +6162,8 @@ class RollingBalls(Effect):
 class Rotozoomer(Effect):
     """Rotozoomer (WLED 0.15.0+).
 
+    Flags: ▦ 2D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         scale: Scale, 0-255 (default 128).
@@ -5873,6 +6198,8 @@ class Running(Effect):
 
     Sine Waves scrolling.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         wave_width: Wave width, 0-255 (default 128).
@@ -5885,7 +6212,7 @@ class Running(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -5903,6 +6230,8 @@ class RunningDual(Effect):
 
     Sine waves in both directions.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         wave_width: Wave width, 0-255 (default 128).
@@ -5915,7 +6244,7 @@ class RunningDual(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "L", 1: "Bg", 2: "R"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -5933,6 +6262,8 @@ class Saw(Effect):
 
     Sawtooth Waves scrolling.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         width: Width, 0-255 (default 128).
@@ -5945,7 +6276,7 @@ class Saw(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -5963,6 +6294,8 @@ class Scan(Effect):
 
     A single primary colored light wanders between start and end.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         num_dots: # of dots, 0-255 (default 128).
@@ -5976,7 +6309,7 @@ class Scan(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg", 2: "Cs"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -5997,6 +6330,8 @@ class ScanDual(Effect):
 
     Same as Scan but uses two lights starting at both ends.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         num_dots: # of dots, 0-255 (default 128).
@@ -6010,7 +6345,7 @@ class ScanDual(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg", 2: "Cs"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -6031,6 +6366,8 @@ class Scanner(Effect):
 
     Dot moves between ends, leaving behind a fading trail.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         fade_rate: Fade rate, 0-255 (default 128). Up to WLED 0.14.4.
@@ -6047,7 +6384,7 @@ class Scanner(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg", 2: "Cs"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"m12": 0, "c1": 0}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -6077,6 +6414,8 @@ class ScannerDual(Effect):
 
     Like Scanner, but with two dots running on opposite sides.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         fade_rate: Fade rate, 0-255 (default 128). Up to WLED 0.14.4.
@@ -6093,7 +6432,7 @@ class ScannerDual(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg", 2: "Cs"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"m12": 0, "c1": 0}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -6124,6 +6463,8 @@ class ScrollingText(Effect):
     Edit segment name to set text (variables #DATE, #TIME, #DDMM, #MMDD, #HHMM,
     #HH, #MM; suffix with 0 to have leading 0s, i.e. #DATE0). Use segment
     grouping to increase text size on a large matrix.
+
+    Flags: ▦ 2D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -6183,6 +6524,8 @@ class Shimmer(Effect):
 
     A shimmer moving across the strip with optional modulators.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Speed, 0-255 (default 220).
         interval: Interval, 0-255 (default 10).
@@ -6237,6 +6580,8 @@ class Sindots(Effect):
 
     Dots revolving in a circle while the 'camera'.
 
+    Flags: ▦ 2D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         dot_distance: Dot distance, 0-255 (default 128).
@@ -6279,6 +6624,8 @@ class Sine(Effect):
 
     Controllable sine waves.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         scale: Scale, 0-255 (default 128). Formerly `intensity`.
@@ -6291,7 +6638,7 @@ class Sine(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -6309,6 +6656,8 @@ class Sinelon(Effect):
 
     Fastled sinusoidal moving eye.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         trail: Trail, 0-255 (default 128).
@@ -6321,7 +6670,7 @@ class Sinelon(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg", 2: "Cs"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -6339,6 +6688,8 @@ class SinelonDual(Effect):
 
     Sinelon from both directions.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         trail: Trail, 0-255 (default 128).
@@ -6351,7 +6702,7 @@ class SinelonDual(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg", 2: "Cs"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -6369,6 +6720,8 @@ class SinelonRainbow(Effect):
 
     Sinelon in rainbow colours.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         trail: Trail, 0-255 (default 128).
@@ -6381,7 +6734,7 @@ class SinelonRainbow(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {2: "Cs"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -6398,6 +6751,8 @@ class SlowTransition(Effect):
     """Slow Transition (WLED 16.0.0+).
 
     Very slow transitions up to 255 minutes.
+
+    Flags: ⋮ 1D.
 
     Args:
         time_min: Time (min), 0-255 (default 0).
@@ -6428,6 +6783,8 @@ class Soap(Effect):
     """Soap.
 
     Like soap bubbles, but lasts longer.
+
+    Flags: ▦ 2D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -6465,6 +6822,8 @@ class Solid(Effect):
 
     Declares no controls; WLED's UI shows speed and intensity.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         intensity: Effect intensity, 0-255 (default 128).
@@ -6477,7 +6836,7 @@ class Solid(Effect):
     declared: ClassVar[bool] = False
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg", 2: "Cs"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -6495,6 +6854,8 @@ class SolidGlitter(Effect):
 
     Like Glitter, but with solid color background.
 
+    Flags: ⋮ 1D.
+
     Args:
         intensity: Effect intensity, 0-255 (default 128).
     """
@@ -6506,7 +6867,7 @@ class SolidGlitter(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = False
     colors: ClassVar[Mapping[int, str]] = {0: "Bg", 2: "Glitter color"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"m12": 0}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("intensity", "ix", "Effect intensity", 128),
@@ -6521,6 +6882,8 @@ class SolidPattern(Effect):
 
     Speed sets number of LEDs on, intensity sets off.
 
+    Flags: ⋮ 1D.
+
     Args:
         fg_size: Fg size, 0-255 (default 128).
         bg_size: Bg size, 0-255 (default 128).
@@ -6533,7 +6896,7 @@ class SolidPattern(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fg", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"pal": 0}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("fg_size", "sx", "Fg size", 128),
@@ -6551,6 +6914,8 @@ class SolidPatternTri(Effect):
 
     Solid Pattern with three colors.
 
+    Flags: ⋮ 1D.
+
     Args:
         size: Size, 0-255 (default 128).
     """
@@ -6562,7 +6927,7 @@ class SolidPatternTri(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = False
     colors: ClassVar[Mapping[int, str]] = {0: "1", 1: "2", 2: "3"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"pal": 0}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("size", "ix", "Size", 128),
@@ -6576,6 +6941,8 @@ class Spaceships(Effect):
     """Spaceships.
 
     Circling ships with fading trails. Homage to 80s spaceship shooter games.
+
+    Flags: ▦ 2D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -6612,6 +6979,8 @@ class Sparkle(Effect):
     Single random LEDs light up in the primary color for a short time,
     secondary is background.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         overlay: Overlay, True/False (default False).
@@ -6624,7 +6993,7 @@ class Sparkle(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"m12": 0}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -6643,6 +7012,8 @@ class SparkleDark(Effect):
     All LEDs are lit in the primary color, single random LEDs turn off for a
     short time.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         intensity: Effect intensity, 0-255 (default 128).
@@ -6656,7 +7027,7 @@ class SparkleDark(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Bg", 1: "Fx"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"m12": 0}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -6678,6 +7049,8 @@ class SparklePlus(Effect):
     All LEDs are lit in the primary color, multiple random LEDs turn off for a
     short time.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         intensity: Effect intensity, 0-255 (default 128).
@@ -6691,7 +7064,7 @@ class SparklePlus(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Bg", 1: "Fx"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"m12": 0}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -6712,6 +7085,8 @@ class Spots(Effect):
 
     Solid lights with even distance.
 
+    Flags: ⋮ 1D.
+
     Args:
         spread: Spread, 0-255 (default 128).
         width: Width, 0-255 (default 128).
@@ -6725,7 +7100,7 @@ class Spots(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("spread", "sx", "Spread", 128),
@@ -6746,6 +7121,8 @@ class SpotsFade(Effect):
 
     Spots, getting bigger and smaller.
 
+    Flags: ⋮ 1D.
+
     Args:
         spread: Spread, 0-255 (default 128).
         width: Width, 0-255 (default 128).
@@ -6759,7 +7136,7 @@ class SpotsFade(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("spread", "sx", "Spread", 128),
@@ -6779,6 +7156,8 @@ class SquaredSwirl(Effect):
     """Squared Swirl.
 
     Boxes moving around.
+
+    Flags: ▦ 2D.
 
     Args:
         fade: Fade, 0-255 (default 128). WLED 16.0.0+.
@@ -6810,6 +7189,8 @@ class Stream(Effect):
 
     Flush bands random hues along the string.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         zone_size: Zone size, 0-255 (default 128).
@@ -6822,7 +7203,7 @@ class Stream(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -6840,6 +7221,8 @@ class Stream2(Effect):
 
     Flush random hues along the string.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
     """
@@ -6851,7 +7234,7 @@ class Stream2(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = False
     colors: ClassVar[Mapping[int, str]] = {}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -6866,6 +7249,8 @@ class Strobe(Effect):
 
     All LEDs are lit in the secondary color, all LEDs flash in a single short
     burst in primary color.
+
+    Flags: ⋮ 1D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -6893,6 +7278,8 @@ class StrobeMega(Effect):
 
     All LEDs are lit in the secondary color, all LEDs flash in several short
     bursts in primary color.
+
+    Flags: ⋮ 1D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -6924,6 +7311,8 @@ class StrobeRainbow(Effect):
 
     Same as strobe, cycles through the rainbow.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
     """
@@ -6949,6 +7338,8 @@ class SunRadiation(Effect):
     """Sun Radiation.
 
     The sun! Doesn't support segments.
+
+    Flags: ▦ 2D.
 
     Args:
         variance: Variance, 0-255 (default 128).
@@ -6982,6 +7373,8 @@ class Sunrise(Effect):
     sunrise time in minutes,60 - 120: sunset time in minutes - 60, above:
     "breathing" rise and set.
 
+    Flags: ⋮ 1D.
+
     Args:
         time_min: Time [min], 0-255 (default 60).
         width: Width, 0-255 (default 128).
@@ -6994,7 +7387,7 @@ class Sunrise(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"pal": 35, "sx": 60}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("time_min", "sx", "Time [min]", 60),
@@ -7013,6 +7406,8 @@ class Sweep(Effect):
     Switches between primary and secondary, switching LEDs one by one, start to
     end to start.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         intensity: Effect intensity, 0-255 (default 128).
@@ -7025,7 +7420,7 @@ class Sweep(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -7043,6 +7438,8 @@ class SweepRandom(Effect):
 
     Like Sweep, but uses random colors.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
     """
@@ -7054,7 +7451,7 @@ class SweepRandom(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -7068,6 +7465,8 @@ class Swirl(Effect):
     """Swirl.
 
     Several blurred circles. Looks good with pink plasma palette. Supports AGC.
+
+    Flags: ▦ 2D, ♪ audio-reactive (volume).
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -7103,6 +7502,8 @@ class Tartan(Effect):
 
     Plaid pattern of horizontal and vertical bands. Makes a great kilt.
 
+    Flags: ▦ 2D.
+
     Args:
         x_scale: X scale, 0-255 (default 128).
         y_scale: Y scale, 0-255 (default 128).
@@ -7137,6 +7538,8 @@ class Tetrix(Effect):
 
     Falling blocks stack.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 0).
         width: Width, 0-255 (default 0).
@@ -7150,7 +7553,7 @@ class Tetrix(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"sx": 0, "ix": 0, "pal": 11, "m12": 1}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 0),
@@ -7171,6 +7574,8 @@ class Theater(Effect):
 
     Pattern of one lit and two unlit LEDs running.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         gap_size: Gap size, 0-255 (default 128).
@@ -7183,7 +7588,7 @@ class Theater(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -7201,6 +7606,8 @@ class TheaterRainbow(Effect):
 
     Same as Theater but uses colors of the rainbow.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         gap_size: Gap size, 0-255 (default 128).
@@ -7213,7 +7620,7 @@ class TheaterRainbow(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -7231,6 +7638,8 @@ class TrafficLight(Effect):
 
     Emulates a traffic light.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         us_style: US style, 0-255 (default 128).
@@ -7243,7 +7652,7 @@ class TrafficLight(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -7261,6 +7670,8 @@ class TriFade(Effect):
 
     Fades the whole strip from primary color to secondary color to off.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
     """
@@ -7272,7 +7683,7 @@ class TriFade(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "1", 1: "2", 2: "3"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -7287,6 +7698,8 @@ class TriWipe(Effect):
 
     Like Wipe but turns LEDs off as "third color".
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
     """
@@ -7298,7 +7711,7 @@ class TriWipe(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "1", 1: "2", 2: "3"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -7312,6 +7725,8 @@ class TVSimulator(Effect):
     """TV Simulator.
 
     TV light spill simulation.
+
+    Flags: ⋮ 1D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -7343,6 +7758,8 @@ class Twinkle(Effect):
 
     Random LEDs light up in the primary color with secondary as background.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         intensity: Effect intensity, 0-255 (default 128).
@@ -7355,7 +7772,7 @@ class Twinkle(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"m12": 0}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -7373,6 +7790,8 @@ class Twinklecat(Effect):
 
     Twinkling with fast in / slow out.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         twinkle_rate: Twinkle rate, 0-255 (default 128).
@@ -7387,7 +7806,7 @@ class Twinklecat(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -7411,6 +7830,8 @@ class Twinklefox(Effect):
 
     FastLED gentle twinkling with slow fade in/out.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         twinkle_rate: Twinkle rate, 0-255 (default 128).
@@ -7424,7 +7845,7 @@ class Twinklefox(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -7445,6 +7866,8 @@ class Twinkleup(Effect):
 
     Twinkle effect with fade-in.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         intensity: Intensity, 0-255 (default 128).
@@ -7457,7 +7880,7 @@ class Twinkleup(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {"m12": 0}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -7475,6 +7898,8 @@ class TwoDots(Effect):
 
     Two areas sweeping.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         dot_size: Dot size, 0-255 (default 128).
@@ -7488,7 +7913,7 @@ class TwoDots(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "1", 1: "2", 2: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -7509,6 +7934,8 @@ class WashingMachine(Effect):
 
     Spins, slows, reverses directions.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         intensity: Effect intensity, 0-255 (default 128).
@@ -7521,7 +7948,7 @@ class WashingMachine(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -7538,6 +7965,8 @@ class Waterfall(Effect):
     """Waterfall.
 
     A volume AND FFT version of a Waterfall that has 'beat' support.
+
+    Flags: ⋮ 1D, ♫ audio-reactive (frequency).
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -7577,6 +8006,8 @@ class Waverly(Effect):
 
     Noise waves with some sound.
 
+    Flags: ▦ 2D, ♪ audio-reactive (volume).
+
     Args:
         amplification: Amplification, 0-255 (default 128).
         sensitivity: Sensitivity, 0-255 (default 64).
@@ -7611,6 +8042,8 @@ class Wavesins(Effect):
 
     Beat waves and phase shifting. Looks OK in 2D'ish as well.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         brightness_variation: Brightness variation, 0-255 (default 128).
@@ -7626,7 +8059,7 @@ class Wavesins(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -7653,6 +8086,8 @@ class WavingCell(Effect):
 
     If a bunch of eucaryotes went to a sports stadium and did the wave, it
     would look exactly like this.
+
+    Flags: ▦ 2D.
 
     Args:
         speed: Effect speed, 0-255 (default 128).
@@ -7701,6 +8136,8 @@ class Wipe(Effect):
     Switches between primary and secondary, switching LEDs one by one, start to
     end.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
         intensity: Effect intensity, 0-255 (default 128).
@@ -7713,7 +8150,7 @@ class Wipe(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {0: "Fx", 1: "Bg"}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),
@@ -7731,6 +8168,8 @@ class WipeRandom(Effect):
 
     Same as Wipe, but uses random colors.
 
+    Flags: ⋮ 1D.
+
     Args:
         speed: Effect speed, 0-255 (default 128).
     """
@@ -7742,7 +8181,7 @@ class WipeRandom(Effect):
     declared: ClassVar[bool] = True
     uses_palette: ClassVar[bool] = True
     colors: ClassVar[Mapping[int, str]] = {}
-    flags: ClassVar[frozenset[str]] = frozenset()
+    flags: ClassVar[frozenset[str]] = frozenset(["1"])
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     params: ClassVar[Mapping[str, EffectParam]] = _params(
         EffectParam("speed", "sx", "Effect speed", 128),

@@ -158,7 +158,9 @@ keeps the raw dict.
 `scripts/gen_effect_defs.py` from every stable release's
 `wled00/FX.cpp` (cached in `scripts/wled_effect_sources.json`), with
 each class described by the WLED docs' effects page (cached in
-`scripts/wled_effect_descriptions.json`). `--refresh` re-fetches both,
+`scripts/wled_effect_descriptions.json`) and a Flags line (1D, 2D,
+audio-reactive) read from the newest release's fxdata flags, in the
+docs page's symbols. `--refresh` re-fetches both,
 `--check` verifies, and a test compares the file with a fresh render. Effects are keyed across releases by their `FX_MODE_*`
 constant; each becomes a frozen, keyword-only dataclass with the union
 of its controls, and `Effects` declares every class so static checkers
@@ -179,8 +181,11 @@ notebooks use) won't evaluate a property. `_seg_kwargs()` runs every
 update through `_resolve_values()`, which swaps an `Effect` under `fx`
 for `seg_fields()` (and a `Palette` under `pal` for its id, below): each set parameter is matched by name, then by its
 `formerly` names, against the controller's own controls and checked
-there; a `defaults()` value fills the rest from the controller's
-defaults. `Installation.fx` merges the device catalogs (generated
+there; a `defaults()` value fills every other effect slot (`sx` to
+`o3`, declared or not) with what the controller's firmware loads on an
+effect switch (`_LiveEffect.slot_defaults`: the fxdata default, else
+`Segment::setMode()`'s fallback), because some effects read controls
+they don't declare. `Installation.fx` merges the device catalogs (generated
 classes shared, runtime classes merged by name). `seg()` expands on
 every target before queueing on any, so a controller lacking the
 effect leaves nothing half-queued.

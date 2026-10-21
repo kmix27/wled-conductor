@@ -133,7 +133,7 @@ async def brightness(inst: Installation):
     # --8<-- [start:brightness]
     inst.bri(160)                              # master brightness, every controller
     inst.seg(where_tags="street", bri=255)     # per segment, on top of master
-    inst.state(transition=20)                  # 2-second crossfades from now on
+    inst.state(transition=5 * 10)              # 5-second crossfades from now on
     await inst.sync()
     # --8<-- [end:brightness]
 

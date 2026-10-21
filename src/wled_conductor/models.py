@@ -392,10 +392,12 @@ class Segment:
     structural; layout drift, look drift, live drift.
     """
     fxdef: Optional[bool] = field(default=None)
-    """Forces a reload of the active effect's default parameters.
+    """Loads the new effect's defaults when the same command changes `fx`.
 
-    Since WLED 0.14.0. Reloads `sx`/`ix`/`c1`-`c3`/`o1`-`o3`/`m12`/`si`/
-    `rev`/`mi`/`rY`/`mY`/`pal`. Write-only.
+    Since WLED 0.14.0. Ignored unless `fx` changes: sent with the effect
+    the segment already runs, it does nothing. Loads `sx`/`ix`/`c1`-`c3`/
+    `o1`-`o3`/`m12`/`si`/`rev`/`mi`/`rY`/`mY`/`pal` from the effect's
+    defaults. Write-only.
     """
     bm: Optional[int] = field(default=None)
     """Per-segment blend mode override.
@@ -536,12 +538,14 @@ class State:
     transition: Optional[int] = field(default=None)
     """Crossfade duration between color/brightness changes (0-65535).
 
-    One unit is 100 ms. Diff: look drift, live drift.
+    One unit is 100 ms, so 5 seconds is `transition=5 * 10` (50). Diff:
+    look drift, live drift.
     """
     tt: Optional[int] = field(default=None)
     """Like `transition`, but applies to this API call only (0-65535).
 
-    Write-only: not included in the state response.
+    Also 100 ms units, so 5 seconds is `tt=5 * 10` (50). Write-only: not
+    included in the state response.
     """
     ps: Optional[int] = field(default=None)
     """ID of the currently set preset (1-250).
@@ -636,8 +640,9 @@ class State:
     """Custom preset playlist.
 
     Keys: `ps` (list of preset ids), `dur`, `transition`, `repeat`, `end`.
-    Stored in `/presets.json`, not included in the state response. See
-    `is_playlist`.
+    `dur` (how long each preset shows) and `transition` are in 100 ms
+    units, so 5 seconds is `5 * 10` (50). Stored in `/presets.json`, not
+    included in the state response. See `is_playlist`.
     """
     tb: Optional[int] = field(default=None)
     """Sets the timebase for effects. Write-only: not reported back."""

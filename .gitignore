@@ -7,6 +7,8 @@ __pycache__/
 /notebooks/
 wled_fleet_probe.py
 wled_fleet_report_*.json
+wled_tree_probe.py
+wled_tree_report_*.json
 .DS_store
 /docs/project_archive_ref/
 /site/

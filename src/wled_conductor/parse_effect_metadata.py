@@ -16,6 +16,10 @@ Example:
     effects[9]["name"]          # "Aurora"
     effects[9]["params"]["sx"]  # {"label": "Effect speed", "kind": "slider"}
     effects[9]["defaults"]      # {"sx": "24", "pal": "50"}
+    flow = effects[4]
+    assert [f["code"] for f in flow["flags"]] == ["1"]
+    assert flow["defaults"] == {"pal": "11"}
+
     name_to_id = {e["name"]: fx_id for fx_id, e in effects.items()}
     ```
 """
@@ -87,6 +91,11 @@ def parse_effect_metadata(name: str, fx_id: int, meta: str) -> dict:
     palette. A numeric palette section (e.g. 0.14.4's Police, `"0"`)
     hides the palette control, so it counts as no palette.
 
+    Flags and defaults are read the way WLED reads them: an empty flags
+    section (or an undeclared effect) is flag `"1"`, and defaults come
+    from the last section when it holds `key=value` pairs, even if
+    sections before it are missing.
+
     Args:
         name: The effect name.
         fx_id: The effect id.
@@ -99,8 +108,16 @@ def parse_effect_metadata(name: str, fx_id: int, meta: str) -> dict:
         `"checkbox"`); `colors` maps `col0`...`col2` to `{"label"}`.
     """
     sections = meta.split(";")
-    sections += [""] * (5 - len(sections))  # tolerate trailing sections WLED omits
-    params_section, colors_section, palette_section, flags_section, defaults_section = sections[:5]
+    # WLED's firmware reads defaults from after the last ";", wherever it
+    # falls, so a string that skips the flags section (Flow Stripe's
+    # "...;;!;pal=11") still has defaults rather than flags "pal=11".
+    defaults_section = ""
+    if len(sections) > 1 and "=" in sections[-1]:
+        defaults_section = sections.pop()
+    sections += [""] * (4 - len(sections))  # tolerate trailing sections WLED omits
+    params_section, colors_section, palette_section, flags_section = sections[:4]
+    # WLED's UI reads no flags as "1".
+    flags_section = flags_section or "1"
 
     param_labels = _parse_labeled_slots(params_section, _PARAM_FIELDS, _PARAM_DEFAULT_LABELS)
     kind_by_field = dict(zip(_PARAM_FIELDS, _PARAM_KINDS))
@@ -182,12 +199,13 @@ def parse_effects(names: list[str], fx_data: list[str]) -> dict:
 if __name__ == "__main__":
     # Quick self-check against the documented Aurora example, plus a couple
     # of synthetic entries exercising checkboxes/colors/flags/edge cases.
-    names = ["Solid", "Aurora", "Fireworks 1D", "Custom Thing"]
+    names = ["Solid", "Aurora", "Fireworks 1D", "Custom Thing", "Flow Stripe"]
     fx_data = [
-        "",  # Solid: no params, no colors, no palette, no flags, no defaults
+        "",  # Solid: undeclared, so flag "1" and nothing else
         "!,!;;!;1;sx=24,pal=50",  # documented example
         "!,!,,,,!,,;!,!,Cs;!;1v",  # speed+intensity sliders, 1 checkbox, 2 colors, palette on, 1D+volume-reactive
         "Rate,Glow,Custom C;My Color;;0f",  # custom labels, single-LED + frequency-reactive, no palette
+        "Hue speed,Effect speed;;!;pal=11",  # flags section skipped
     ]
 
     effects = parse_effects(names, fx_data)
@@ -211,7 +229,7 @@ if __name__ == "__main__":
     assert effects[0]["params"] == {}
     assert effects[0]["colors"] == {}
     assert "palette" not in effects[0]  # no palette section -> key left out
-    assert effects[0]["flags"] == []
+    assert [f["code"] for f in effects[0]["flags"]] == ["1"]  # no flags -> "1"
     assert effects[0]["defaults"] == {}
 
     fw = effects[2]
@@ -239,6 +257,10 @@ if __name__ == "__main__":
     assert custom["colors"] == {"col0": {"label": "My Color"}}
     assert "palette" not in custom
     assert [f["code"] for f in custom["flags"]] == ["0", "f"]
+
+    flow = effects[4]
+    assert [f["code"] for f in flow["flags"]] == ["1"]
+    assert flow["defaults"] == {"pal": "11"}
 
     name_to_id = {e["name"]: fx_id for fx_id, e in effects.items()}
     assert name_to_id["Aurora"] == 1

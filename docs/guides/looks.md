@@ -62,8 +62,9 @@ nothing is queued.
   `help(inst.fx.Blink)`.
 - **Parameters you leave out stay as they are** on each segment.
   `inst.fx.Blink.defaults(speed=200)` has each controller set every
-  other parameter to the value its firmware loads when you pick the
-  effect in WLED's UI, so the look doesn't depend on what ran before.
+  other effect control, including hidden ones an effect still reads,
+  to the value its firmware loads when you pick the effect in WLED's
+  UI, so the look doesn't depend on what ran before.
 - **Firmware differences are handled per controller.** The classes
   cover WLED 0.14.0 to 16.0.1. A parameter only some releases have says
   which in its description; a control WLED relabelled keeps one name
@@ -162,8 +163,9 @@ looks the same however its pixels are rotated.
 - [`bri()`][wled_conductor.installation.Installation.bri] sets each
   controller's master brightness. Segment `bri` scales within it.
 - [`state()`][wled_conductor.installation.Installation.state] sets
-  controller-wide fields: `transition` (in tenths of a second), `on`,
-  `ps` (load a preset), and more.
+  controller-wide fields: `transition` (in tenths of a second, so
+  `transition=5 * 10` is a 5-second crossfade), `on`, `ps` (load a
+  preset), and more.
 - [`on()`][wled_conductor.installation.Installation.on] /
   [`off()`][wled_conductor.installation.Installation.off] queue power;
   `on_sync()` / `off_sync()` push it immediately.

@@ -42,6 +42,10 @@ Concepts, Guides, API). Internals: `docs/architecture.md`. Open work:
   live-hardware feedback loop, see `.gitignore` for the standing
   exception) can be run straight against the real fleet when a change
   needs real-hardware confirmation, not just the mocked test suite.
+  `wled_tree_probe.py` (also gitignored, same exception) is the venue
+  for live cause-and-effect experiments that write state: it only
+  touches the `tree` installation, restores what it changes, and
+  writes `wled_tree_report_<experiment>_<ts>.json`.
 
 ## Working conventions
 

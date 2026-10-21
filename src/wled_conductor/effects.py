@@ -167,8 +167,14 @@ class Effect:
     """Whether the effect shows a palette control."""
     colors: ClassVar[Mapping[int, str]] = {}
     """`{color_slot: label}` for each color slot the effect uses."""
-    flags: ClassVar[frozenset[str]] = frozenset()
-    """fxdata flag codes, e.g. `"1"` (1D), `"2"` (needs a matrix), `"v"`."""
+    flags: ClassVar[frozenset[str]] = frozenset({"1"})
+    """The effect's fxdata flag codes.
+
+    `"0"` works on a single LED, `"1"` is optimized for 1D strips, `"2"`
+    needs a 2D matrix, `"v"` is audio-reactive to volume and `"f"` to
+    frequency. An effect that declares no flags has `"1"`, as WLED's UI
+    reads it.
+    """
     wled_defaults: ClassVar[Mapping[str, int]] = {}
     """The effect's fxdata defaults section, e.g. `{"sx": 24, "pal": 50}`.
 
@@ -223,7 +229,10 @@ class Effect:
         Each controller fills in the parameters you don't set with the
         values its own firmware loads when you pick the effect in WLED's
         UI, so the look doesn't depend on what the segment ran before.
-        The palette default isn't included; see `wled_defaults`.
+        That covers all eight effect slots, including ones the effect
+        doesn't declare but still reads (Fireworks 1D's third
+        checkbox). The palette and the segment options in
+        `wled_defaults` (`m12`, `si`, `rev`, `mi`, ...) aren't included.
 
         Args:
             **overrides: Parameters to set instead of their default.
@@ -323,15 +332,32 @@ def _params_from_metadata(meta: dict) -> dict[str, EffectParam]:
         name = _param_name(label, slot)
         if name in params or (name in _PARAM_FIELDS and name != slot):
             name = slot
-        raw_default = meta["defaults"].get(slot)
-        try:
-            default = int(raw_default) if raw_default is not None else _FIRMWARE_DEFAULTS[slot]
-        except ValueError:
-            default = _FIRMWARE_DEFAULTS[slot]
-        if slot in _CHECKBOX_SLOTS:
-            default = bool(default)
-        params[name] = EffectParam(name=name, slot=slot, label=label, default=default)
+        params[name] = EffectParam(name=name, slot=slot, label=label, default=_slot_defaults(meta)[slot])
     return params
+
+
+def _slot_defaults(meta: dict) -> dict[str, Union[int, bool]]:
+    """Return what WLED loads into every effect slot when it switches to an effect.
+
+    Each of `sx` to `o3` takes the effect's fxdata default, or the
+    firmware's fallback where it has none (`_FIRMWARE_DEFAULTS`), as
+    `Segment::setMode()` does, whether or not the effect declares the
+    control: some effects read controls they don't declare.
+
+    Args:
+        meta: One `parse_effects()` entry.
+
+    Returns:
+        `{slot: value}` for all eight slots, checkboxes as bools.
+    """
+    out: dict[str, Union[int, bool]] = {}
+    for slot, fallback in _FIRMWARE_DEFAULTS.items():
+        try:
+            value = int(meta["defaults"][slot])
+        except (KeyError, ValueError):
+            value = fallback
+        out[slot] = bool(value) if slot in _CHECKBOX_SLOTS else value
+    return out
 
 
 def _int_defaults(raw: Mapping[str, str]) -> dict[str, int]:
@@ -407,6 +433,8 @@ class _LiveEffect:
 
     fx_id: int
     params: Mapping[str, EffectParam]
+    slot_defaults: Mapping[str, Union[int, bool]]
+    """What the firmware loads into each slot on switching to the effect."""
 
     def param_for(self, name: str, *classes: type[Effect]) -> Optional[EffectParam]:
         """Return the controller's control for a parameter name, or `None`.
@@ -537,7 +565,7 @@ class EffectCatalog:
                 key, meta["name"], params, meta, f"effect {fx_id} on {label}"
             )
             classes.append(effect)
-            live[effect] = _LiveEffect(fx_id=fx_id, params=params)
+            live[effect] = _LiveEffect(fx_id=fx_id, params=params, slot_defaults=_slot_defaults(meta))
         return cls(classes, label, live=live, version=version)
 
     @classmethod
@@ -730,8 +758,9 @@ class EffectCatalog:
         """Return the `Segment` fields an effect value sets on this controller.
 
         What `Device.set_effect()` queues: the controller's effect id
-        plus a slot key per set parameter, and per remaining parameter
-        for a `defaults()` value.
+        plus a slot key per set parameter. A `defaults()` value also
+        sets every other effect slot (`sx` to `o3`, declared or not) to
+        what the firmware loads when WLED's UI switches to the effect.
 
         Args:
             effect: An effect value from any catalog.
@@ -759,8 +788,8 @@ class EffectCatalog:
             param.check(value, local.key)
             fields[param.slot] = value
         if effect.uses_defaults:
-            for param in live.params.values():
-                fields.setdefault(param.slot, param.default)
+            for slot, value in live.slot_defaults.items():
+                fields.setdefault(slot, value)
         return fields
 
     def from_segment(self, seg) -> Optional[Effect]:
