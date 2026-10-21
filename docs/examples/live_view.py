@@ -36,6 +36,15 @@ async def capture(inst: Installation):
     # --8<-- [end:capture]
 
 
+async def stream(inst: Installation):
+    # --8<-- [start:stream]
+    stream = await inst.stream_view("columns")
+    stream  # in a notebook: the live figure, with Stop and Reclaim feed
+    # --8<-- [end:stream]
+    print(stream.capture().layouts)  # {'p0': 'boundary', 'p1': 'boundary'}
+    await stream.stop()
+
+
 async def svg(inst: Installation):
     # --8<-- [start:svg]
     from wled_conductor import Drawing

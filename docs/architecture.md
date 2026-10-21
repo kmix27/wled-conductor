@@ -23,6 +23,7 @@ and trade-offs. For exact signatures, read the source or the
 | `device_state.py` | `DeviceStateStore`: applied layouts |
 | `boundary_finder.py` | `BoundaryIndexStore`, `DeviceIdentity`, `BusIdentity` |
 | `runs.py` | `Run`: a named boundary-to-boundary LED range on one bus |
+| `live_stream.py` | `LiveFeed` (one controller's long-lived feed), `ViewStream` (a view drawn live) |
 | `live_view.py` | `View`/`Stroke` (a bound drawing), `Drawing` (unbound lines, SVG import), `ViewBinding` (binding logic), `LiveFrame` (one live-feed frame), `ViewCapture` (frames placed on a view; the plot) |
 | `palette_index.py`, `palette_sync.py`, `preset_sync.py` | Palette cache and synced palette/preset records |
 | `tag_query.py` | The `where_tags` parser |
@@ -431,6 +432,20 @@ nothing to snapshot or restore, and a crashed kernel leaves the lights
 right within 2 seconds. `release_realtime()` sends timeout 0, which
 ends it at once.
 
+**Streaming.** A `LiveFeed` keeps one WebSocket per controller
+(`Device._live_socket()`), storing the latest frame and the latest
+pushed state; nothing polls `/json`. `ViewStream` renders on its own
+timer, at most `fps` times a second, and only when a feed's frame or
+state count moved. The plot (`_ViewPlot`, shared with
+`ViewCapture.plot()`) is drawn once; frames only call
+`set_facecolor()` on the two dot collections, and labels and ticks are
+redrawn only when a state push arrives. A feed with no frame for
+`stall_after` seconds is reported, never reclaimed automatically,
+since an open Peek would then trade the feed back and forth. Both
+`capture_view()` and the stream name segments through
+`Installation._live_layout()`: the applied layout's names, only while
+the live segment ids and bounds still match what was applied.
+
 **Capture.** `Device.fetch_live_frame()` opens `/ws`, sends
 `{"lv": true}`, skips the JSON state message WLED sends first, and
 takes the first binary message starting `b"L"`. The stride is
@@ -462,3 +477,10 @@ unchanged (`lor` stays 0; `info.live` is true with `lm` `"UDP"`), and
 is dropped after its timeout byte's seconds, after which WLED shows
 exactly what it showed before. A frame with timeout 0 ends realtime at
 once.
+
+On the same WebSocket, WLED pushes the full `{"state", "info"}` on
+connect and again within about a second of every state change, and
+streams live frames at about 19 a second for as long as the client
+stays connected. When a second client sends `{"lv": true}`, the first
+gets no more frames, even after the second disconnects, until it asks
+again.

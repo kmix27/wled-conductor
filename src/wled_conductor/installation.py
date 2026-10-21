@@ -84,6 +84,7 @@ from wled_conductor.device import Device
 from wled_conductor.effects import Effect
 from wled_conductor.effect_defs import Effects
 from wled_conductor.layout_plan import LayoutPlan
+from wled_conductor.live_stream import ViewStream
 from wled_conductor.live_view import Drawing, View, ViewCapture, check_segment_order
 from wled_conductor.models import Segment, State
 from wled_conductor.runs import Run, runs_for_bus
@@ -1794,29 +1795,7 @@ class Installation:
               controller's frame.
             - [Live view](../guides/live-view.md)
         """
-        if name not in self.cfg.views:
-            raise KeyError(f"no view {name!r} in the config (have: {sorted(self.cfg.views)})")
-        view = self.cfg.views[name]
-        wanted = {s.run.split(".", 1)[0] for s in view.strokes}
-        missing = sorted(wanted - set(self._ctrl))
-        if missing:
-            warnings.warn(
-                f"capture_view({name!r}): {missing} not connected; left out of the capture.",
-                RuntimeWarning,
-                stacklevel=2,
-            )
-        ctrls = [c for c in self._ctrl if c in wanted]
-        runs = {}
-        for c in ctrls:
-            runs.update({r.id: r for r in await self.runs(c)})
-        unknown = sorted(
-            s.run for s in view.strokes if s.run.split(".", 1)[0] in ctrls and s.run not in runs
-        )
-        if unknown:
-            raise ValueError(
-                f"view {name!r} binds run(s) {unknown} that the recorded boundaries don't "
-                f"produce (have: {sorted(runs)})"
-            )
+        view, ctrls, runs = await self._view_runs(name, "capture_view")
 
         async def _one(c):
             device = self._ctrl[c]
@@ -1830,11 +1809,146 @@ class Installation:
             check_segment_order(base["state"], c)
             frames[c] = frame
             segments[c] = State.from_json(base["state"]).seg or []
-            device = self._ctrl[c]
-            # A stored layout that create() couldn't confirm live would mislabel the capture.
-            layouts[c] = device.active_layout if device.active_layout_source != "stored" else None
-            names[c] = {sid: n for n, sid in device.named_seg_index.items() if n}
+            layouts[c], names[c] = self._live_layout(c, segments[c])
         return ViewCapture(name, view, runs, frames, segments, layouts, names)
+
+    async def stream_view(
+        self,
+        name: str,
+        *,
+        fps: float = 10.0,
+        stall_after: float = 2.0,
+        labels: bool = True,
+        timeout: float = 3.0,
+    ) -> ViewStream:
+        """Stream a view: every controller's LEDs, drawn as they change.
+
+        Keeps one WebSocket open per controller, taking the live feed
+        (about 20 frames a second) and the state WLED pushes on every
+        change, so segment labels follow layout switches and edits in
+        the WLED app. Read-only. Display the result in a notebook cell;
+        with the `ipympl` backend (`%matplotlib widget`) the figure
+        updates in place, otherwise it's redisplayed twice a second.
+        "Stop" (or `await stream.stop()`) closes the feeds. WLED feeds
+        one client at a time: if another (an open Peek) takes a feed,
+        the status line says so and "Reclaim feed" takes it back.
+        Requires `ipywidgets` and matplotlib for display
+        (`pip install wled_conductor[widgets]`); `capture()` works
+        without.
+
+        Use it to watch effects run; for one still frame, use
+        `capture_view()`.
+
+        Args:
+            name: The view's name in `cfg.views`.
+            fps: The most redraws per second.
+            stall_after: Seconds without a frame before a feed is
+                reported as taken.
+            labels: Whether to draw segment names.
+            timeout: Seconds to wait for every controller's first frame.
+
+        Returns:
+            The running `ViewStream`.
+
+        Raises:
+            KeyError: If there's no view of that name.
+            ValueError: If a stroke names a run that the recorded
+                boundaries don't produce.
+            LiveFeedTimeout: If a controller sends no frame in time (the
+                feeds are closed again).
+
+        Warns:
+            RuntimeWarning: For a controller in the view that isn't
+                connected.
+
+        Example:
+            ```python
+            %matplotlib widget
+            stream = await inst.stream_view("columns")
+            stream
+            ```
+
+        See Also:
+            - [`capture_view()`][capture_view]: one still frame.
+            - [Live view](../guides/live-view.md#stream-it)
+        """
+        view, ctrls, runs = await self._view_runs(name, "stream_view")
+        stream = ViewStream(self, name, view, runs, ctrls, fps=fps, stall_after=stall_after, labels=labels).start()
+        try:
+            await stream.wait_for_frames(timeout)
+        except Exception:
+            await stream.stop()
+            raise
+        return stream
+
+    async def _view_runs(self, name: str, caller: str) -> tuple[View, list[str], dict[str, Run]]:
+        """Look up a view, its connected controllers and the runs it binds.
+
+        Args:
+            name: The view's name in `cfg.views`.
+            caller: The public method's name, for the warning.
+
+        Returns:
+            `(view, ctrl_names, {run_id: Run})`.
+
+        Raises:
+            KeyError: If there's no view of that name.
+            ValueError: If a stroke names a run the boundaries don't
+                produce.
+
+        Warns:
+            RuntimeWarning: For a controller in the view that isn't
+                connected.
+        """
+        if name not in self.cfg.views:
+            raise KeyError(f"no view {name!r} in the config (have: {sorted(self.cfg.views)})")
+        view = self.cfg.views[name]
+        wanted = {s.run.split(".", 1)[0] for s in view.strokes}
+        missing = sorted(wanted - set(self._ctrl))
+        if missing:
+            warnings.warn(
+                f"{caller}({name!r}): {missing} not connected; left out.",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+        ctrls = [c for c in self._ctrl if c in wanted]
+        runs = {}
+        for c in ctrls:
+            runs.update({r.id: r for r in await self.runs(c)})
+        unknown = sorted(
+            s.run for s in view.strokes if s.run.split(".", 1)[0] in ctrls and s.run not in runs
+        )
+        if unknown:
+            raise ValueError(
+                f"view {name!r} binds run(s) {unknown} that the recorded boundaries don't "
+                f"produce (have: {sorted(runs)})"
+            )
+        return view, ctrls, runs
+
+    def _live_layout(self, ctrl_name: str, segments: list[Segment]) -> tuple[Optional[str], dict[int, str]]:
+        """Return the layout live segments are on, and its segment names.
+
+        Trusted only when the controller's layout is known (not just a
+        stored one `create()` couldn't confirm) and the live segments'
+        ids and bounds are still what was applied; anything else (an
+        edit in the WLED app, say) would put stale names on the view.
+
+        Args:
+            ctrl_name: The controller.
+            segments: Its live segments.
+
+        Returns:
+            `(layout_name, {segment_id: name})`, or `(None, {})`.
+        """
+        device = self._ctrl[ctrl_name]
+        applied = device.applied_layout
+        if device.active_layout_source == "stored" or applied is None:
+            return None, {}
+        want = {(e["id"], e.get("start"), e.get("stop")) for e in applied.entries if (e.get("stop") or 0) > (e.get("start") or 0)}
+        live = {(seg.id, seg.start, seg.stop) for seg in segments if (seg.stop or 0) > (seg.start or 0)}
+        if want != live:
+            return None, {}
+        return device.active_layout, {sid: n for n, sid in device.named_seg_index.items() if n}
 
     async def ruler_sweep(
         self,

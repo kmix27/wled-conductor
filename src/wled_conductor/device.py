@@ -14,6 +14,7 @@ ever names WLED's built-ins.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import json
 import math
@@ -998,6 +999,19 @@ class Device:
                     ) from None
                 await ws.send_json({"lv": False})
                 return msg.data
+
+    @contextlib.asynccontextmanager
+    async def _live_socket(self):
+        """Open the WebSocket for a long-lived live feed.
+
+        Kept as the single network seam for streaming, so tests can
+        monkeypatch it. Yields an `aiohttp` WebSocket: `send_json()`,
+        `receive()`.
+        """
+        url = URL.build(scheme="http", host=self.ip, port=80, path=API.WS)
+        async with aiohttp.ClientSession() as session:
+            async with session.ws_connect(url, heartbeat=10) as ws:
+                yield ws
 
     async def send_realtime(self, colors: dict, timeout: float = 2.0) -> None:
         """Light LEDs by global index for a while, without touching state.

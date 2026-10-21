@@ -17,6 +17,7 @@ widget) are compiled but not run.
 from __future__ import annotations
 
 import ast
+import asyncio
 import contextlib
 import importlib.util
 import inspect
@@ -87,8 +88,12 @@ def demo(fake_wled, monkeypatch, tmp_path):
     ]:
         monkeypatch.setattr(target, path)
 
+    real_sleep = asyncio.sleep
+
+    # No waiting, but still a turn of the event loop, so background
+    # tasks (a stream's feeds) run. This replaces asyncio.sleep everywhere.
     async def no_sleep(*_args, **_kwargs):
-        return None
+        await real_sleep(0)
 
     monkeypatch.setattr("wled_conductor.installation.asyncio.sleep", no_sleep)
     return fake_wled
@@ -246,6 +251,6 @@ async def test_live_view(demo):
 
     lv = _load("live_view")
     inst = await _tutorial_installation()
-    for step in (lv.runs, lv.columns, lv.capture, lv.svg, lv.draw):
+    for step in (lv.runs, lv.columns, lv.capture, lv.stream, lv.svg, lv.draw):
         await _run(step, inst)
     plt.close("all")

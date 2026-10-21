@@ -31,6 +31,7 @@ from .device import Device
 from .device_state import AppliedLayout, DeviceStateStore
 from .effects import Effect, EffectCatalog, EffectParam
 from .installation import Installation
+from .live_stream import LiveFeed, ViewStream
 from .live_view import Drawing, LiveFeedTimeout, LiveFrame, Stroke, View, ViewBinding, ViewCapture
 from .models import Segment, State
 from .runs import Run
@@ -65,6 +66,7 @@ __all__ = [
     "EffectParam",
     "Installation",
     "Drawing",
+    "LiveFeed",
     "LiveFeedTimeout",
     "LiveFrame",
     "Run",
@@ -72,6 +74,7 @@ __all__ = [
     "View",
     "ViewBinding",
     "ViewCapture",
+    "ViewStream",
     "InstallationConfig",
     "ControllerConfig",
     "LayoutEntry",

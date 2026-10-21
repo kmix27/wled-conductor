@@ -84,7 +84,8 @@ place.
   (strokes bound to runs, stored under `"views"` in the config), with
   segment names and edges, the layout and each controller's stride.
   `generate_view()` lays parallel strings out as columns, and
-  `bind_view()` binds a drawing (e.g. SVG) to runs on lit hardware. Measured on
+  `bind_view()` binds a drawing (e.g. SVG) to runs on lit hardware, and
+  `stream_view()` draws it live. Measured on
   the tree (WLED 16.0.1, 1040 LEDs per controller): 520 pixels per
   frame, stride 2, about 20 frames/s, so a lone marker on an odd index
   (`illuminate_index()`/`boundary_slider()`) is invisible in the view.
@@ -97,10 +98,12 @@ place.
     `BoundarySlider` from the binder instead of a restart; and a
     playback check that chases every bound run on screen and hardware
     together.
-  - *Streaming.* Keep the WebSocket open and update the plot's data in
-    place, throttled (a full matplotlib redraw per frame is too slow).
-    Surface a feed lost to another client (an open Peek) rather than
-    freezing.
+  - *Streaming, what's left.* `stream_view()` streams every
+    controller (about 19 frames/s each on the tree) and redraws in
+    place (about 0.09 s per redraw of the tree's 2080 dots with Agg).
+    Not yet used in a notebook with `ipympl`, where redraw cost and
+    frame drops at `fps=10` need checking. No auto-reconnect after a
+    dropped connection: "Reclaim feed" reconnects by hand.
   - *Hover readout* (controller, LED, segment, effect, RGB, sampled or
     not), and generating views from a layout's tags rather than only
     as columns.

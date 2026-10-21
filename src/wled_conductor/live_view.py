@@ -800,10 +800,31 @@ class ViewCapture:
             ImportError: If matplotlib isn't installed (the `plot`
                 extra).
         """
-        import matplotlib.pyplot as plt
-        from matplotlib.collections import LineCollection
+        return _ViewPlot(self, ax, labels=labels, size=size).ax
 
-        leds = self.leds()
+
+class _ViewPlot:
+    """A drawn capture whose colors and labels can be updated in place.
+
+    `ViewCapture.plot()` draws once with it; `ViewStream` keeps one and
+    calls `update_colors()` per frame and `update_overlay()` when the
+    segments change, so the figure is never rebuilt.
+    """
+
+    def __init__(self, capture: ViewCapture, ax: Optional["Axes"] = None, *, labels: bool, size: float):
+        """Draw a capture.
+
+        Args:
+            capture: The capture to draw.
+            ax: The axes to draw on. Defaults to a new figure's.
+            labels: Whether to draw segment names.
+            size: The marker area of a sampled LED, in points squared.
+        """
+        import matplotlib.pyplot as plt
+
+        self.labels = labels
+        self.size = size
+        leds = capture.leds()
         xy = leds["xy"] if len(leds["xy"]) else np.zeros((1, 2))
         # Room for labels and ticks: a share of the longer side, so a flat view gets some too.
         pad = 0.06 * max(float(np.ptp(xy, axis=0).max()), 10.0)
@@ -812,15 +833,43 @@ class ViewCapture:
             width = 12.0
             aspect = (hi[1] - lo[1]) / (hi[0] - lo[0])
             _, ax = plt.subplots(figsize=(width, min(max(width * aspect, 3.0), 16.0)))
+        self.ax = ax
         ax.set_facecolor("#111111")
         ax.set_aspect("equal")
         ax.set_xticks([])
         ax.set_yticks([])
+        self._dots: list = []
+        self._sampled: Optional[np.ndarray] = None
+        self._overlay: list = []
+        self.update_colors(capture, leds)
+        self.update_overlay(capture)
+        ax.set_xlim(lo[0], hi[0])
+        ax.set_ylim(lo[1], hi[1])
 
+    def update_colors(self, capture: ViewCapture, leds: Optional[dict] = None) -> None:
+        """Recolor the dots from a capture's frames.
+
+        Redraws the dots only when which LEDs were sampled changed.
+
+        Args:
+            capture: The capture.
+            leds: `capture.leds()`, if already computed.
+        """
+        leds = leds if leds is not None else capture.leds()
         colors = leds["rgb"] / 255.0
-        for mask, s in ((~leds["sampled"], size * 0.35), (leds["sampled"], size)):
-            if mask.any():
-                ax.scatter(
+        masks = (~leds["sampled"], leds["sampled"])
+        if self._sampled is not None and np.array_equal(self._sampled, leds["sampled"]):
+            for dots, mask in zip(self._dots, masks):
+                if dots is not None:
+                    dots.set_facecolor(colors[mask])
+            return
+        for dots in self._dots:
+            if dots is not None:
+                dots.remove()
+        self._dots = []
+        for mask, s in zip(masks, (self.size * 0.35, self.size)):
+            self._dots.append(
+                self.ax.scatter(
                     leds["xy"][mask, 0],
                     leds["xy"][mask, 1],
                     s=s,
@@ -828,36 +877,50 @@ class ViewCapture:
                     edgecolors="#444444",
                     linewidths=0.3,
                 )
+                if mask.any()
+                else None
+            )
+        self._sampled = leds["sampled"].copy()
 
-        ticks = self.segment_edges()
+    def update_overlay(self, capture: ViewCapture) -> None:
+        """Redraw segment edges, names and the title from a capture.
+
+        Args:
+            capture: The capture.
+        """
+        from matplotlib.collections import LineCollection
+
+        for artist in self._overlay:
+            artist.remove()
+        self._overlay = []
+        ax = self.ax
+        ticks = capture.segment_edges()
         if ticks:
-            ax.add_collection(LineCollection(ticks, colors="#bbbbbb", linewidths=0.8))
-        if labels:
-            for _, name, (x, y), angle in self.segment_labels():
+            self._overlay.append(ax.add_collection(LineCollection(ticks, colors="#bbbbbb", linewidths=0.8), autolim=False))
+        if self.labels:
+            for _, name, (x, y), angle in capture.segment_labels():
                 # Beside the stroke, not on it: offset along the upright text's "up".
                 up = math.radians(angle + 90)
-                ax.annotate(
-                    name,
-                    (x, y),
-                    xytext=(8 * math.cos(up), 8 * math.sin(up)),
-                    textcoords="offset points",
-                    rotation=angle,
-                    rotation_mode="anchor",
-                    ha="center",
-                    va="center",
-                    fontsize=7,
-                    color="#dddddd",
+                self._overlay.append(
+                    ax.annotate(
+                        name,
+                        (x, y),
+                        xytext=(8 * math.cos(up), 8 * math.sin(up)),
+                        textcoords="offset points",
+                        rotation=angle,
+                        rotation_mode="anchor",
+                        ha="center",
+                        va="center",
+                        fontsize=7,
+                        color="#dddddd",
+                    )
                 )
-
         parts = []
-        for ctrl, frame in self.frames.items():
-            layout = self.layouts.get(ctrl) or "no known layout"
+        for ctrl, frame in capture.frames.items():
+            layout = capture.layouts.get(ctrl) or "no known layout"
             sent = "every LED" if frame.stride == 1 else f"every {_ordinal(frame.stride)} LED"
             parts.append(f"{ctrl}: {layout}, {sent} sent")
-        ax.set_title(f"{self.name}\n" + "; ".join(parts), fontsize=9)
-        ax.set_xlim(lo[0], hi[0])
-        ax.set_ylim(lo[1], hi[1])
-        return ax
+        ax.set_title(f"{capture.name}\n" + "; ".join(parts), fontsize=9)
 
 
 def check_segment_order(state: dict, ctrl: str) -> None:

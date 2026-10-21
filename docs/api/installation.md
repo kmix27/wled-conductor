@@ -82,6 +82,7 @@ See what every controller shows, placed on a drawing of the installation. See [L
         - generate_view
         - bind_view
         - capture_view
+        - stream_view
 
 ## Build a look
 

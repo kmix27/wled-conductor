@@ -140,6 +140,7 @@ nav:
           - Palettes: api/palettes.md
           - Palette reference: api/palette_defs.md
           - Live view: api/live_view.md
+          - Live stream: api/live_stream.md
           - Models: api/models.md
           - Colors: api/colors.md
           - Named colors: api/named_colors.md

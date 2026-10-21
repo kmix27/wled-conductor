@@ -1,0 +1,371 @@
+"""Streaming a live view: every controller's feed, drawn as it changes.
+
+`LiveFeed` keeps one controller's WebSocket open, holding its latest
+live frame and the state WLED pushes whenever something changes, so a
+stream never polls `/json`. `ViewStream` (from
+`Installation.stream_view()`) runs a feed per controller in a view and
+redraws at a capped rate, recoloring the dots in place and redrawing
+segment labels only when segments change.
+
+WLED sends its live feed to one client at a time, and the last client
+to ask keeps it: another client (an open Peek in the WLED app) takes it
+over for good, even after it closes. A feed with no frame for
+`stall_after` seconds is reported as stalled; `reclaim()` asks for the
+feed again, which takes it back from the other client.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from typing import TYPE_CHECKING, Optional
+
+import aiohttp
+
+from .live_view import LiveFrame, View, ViewCapture, _ViewPlot
+from .models import State
+from .runs import Run
+
+if TYPE_CHECKING:
+    from .device import Device
+
+
+class LiveFeed:
+    """One controller's live feed over a long-lived WebSocket."""
+
+    def __init__(self, device: "Device", *, stall_after: float = 2.0):
+        """Set up a feed; `start()` connects.
+
+        Args:
+            device: The controller.
+            stall_after: Seconds without a frame before the feed counts
+                as stalled.
+        """
+        self.device = device
+        """The controller."""
+        self.stall_after = stall_after
+        """Seconds without a frame before `stalled` is true."""
+        self.frame: Optional[LiveFrame] = None
+        """The latest frame, or `None` before the first."""
+        self.frame_count = 0
+        """Frames received since `start()`."""
+        self.state: Optional[dict] = None
+        """The latest state WLED pushed (`/json/state` shape), or `None`."""
+        self.state_count = 0
+        """State messages received since `start()`."""
+        self.error: Optional[BaseException] = None
+        """Why the feed ended, if it ended on an error."""
+        self._ws = None
+        self._task: Optional[asyncio.Task] = None
+        self._last_frame_at = 0.0
+        self._started_at = 0.0
+
+    @property
+    def running(self) -> bool:
+        """Whether the feed's connection is open."""
+        return self._task is not None and not self._task.done()
+
+    @property
+    def stalled(self) -> bool:
+        """Whether a running feed has gone `stall_after` seconds with no frame.
+
+        The usual cause is another client taking the feed; see
+        `reclaim()`.
+        """
+        if not self.running:
+            return False
+        return time.monotonic() - (self._last_frame_at or self._started_at) > self.stall_after
+
+    def start(self) -> asyncio.Task:
+        """Connect and start receiving, in the background.
+
+        Returns:
+            The receiving task.
+        """
+        if not self.running:
+            self.error = None
+            self._started_at = time.monotonic()
+            self._last_frame_at = 0.0
+            self._task = asyncio.ensure_future(self._run())
+        return self._task
+
+    async def reclaim(self) -> None:
+        """Ask for the live feed again, taking it back from another client.
+
+        Reconnects if the feed had ended.
+        """
+        if self.running and self._ws is not None:
+            await self._ws.send_json({"lv": True})
+            self._started_at = time.monotonic()
+            self._last_frame_at = 0.0
+        else:
+            self.start()
+
+    async def stop(self) -> None:
+        """Stop the feed and close the connection."""
+        task, self._task = self._task, None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+
+    async def _run(self) -> None:
+        """Receive frames and state pushes until stopped or disconnected."""
+        led_count = self.device._led_count()
+        try:
+            async with self.device._live_socket() as ws:
+                self._ws = ws
+                await ws.send_json({"lv": True})
+                while True:
+                    msg = await ws.receive()
+                    if msg.type == aiohttp.WSMsgType.BINARY and msg.data[:1] == b"L":
+                        self.frame = LiveFrame.parse(msg.data, led_count)
+                        self.frame_count += 1
+                        self._last_frame_at = time.monotonic()
+                    elif msg.type == aiohttp.WSMsgType.TEXT:
+                        data = json.loads(msg.data)
+                        if isinstance(data, dict) and isinstance(data.get("state"), dict):
+                            self.state = data["state"]
+                            self.state_count += 1
+                    elif msg.type in (
+                        aiohttp.WSMsgType.CLOSE,
+                        aiohttp.WSMsgType.CLOSED,
+                        aiohttp.WSMsgType.CLOSING,
+                        aiohttp.WSMsgType.ERROR,
+                    ):
+                        raise ConnectionError(f"{self.device.ip}: the WebSocket closed")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            self.error = e
+        finally:
+            self._ws = None
+
+
+class ViewStream:
+    """A view drawn live: one feed per controller, redrawn as it changes.
+
+    Create it with `Installation.stream_view()`; display it in a notebook
+    cell for a figure that keeps updating, with "Stop" and "Reclaim feed"
+    buttons and a status line (frames per second per controller, and any
+    stalled feed). `capture()` returns the latest `ViewCapture` without
+    any display, for scripts.
+    """
+
+    def __init__(
+        self,
+        installation,
+        name: str,
+        view: View,
+        runs: dict[str, Run],
+        ctrls: list[str],
+        *,
+        fps: float = 10.0,
+        stall_after: float = 2.0,
+        labels: bool = True,
+        size: float = 12.0,
+    ):
+        """Set up the feeds; `start()` connects them.
+
+        Args:
+            installation: The installation that owns the controllers.
+            name: The view's name.
+            view: The view.
+            runs: Every run the view binds, by id.
+            ctrls: The controllers to stream.
+            fps: The most redraws per second.
+            stall_after: Seconds without a frame before a feed counts
+                as stalled.
+            labels: Whether to draw segment names.
+            size: The marker area of a sampled LED, in points squared.
+        """
+        self._installation = installation
+        self.name = name
+        """The view's name."""
+        self.view = view
+        """The view being streamed."""
+        self.runs = runs
+        """Every run the view binds, by id."""
+        self.feeds = {c: LiveFeed(installation._ctrl[c], stall_after=stall_after) for c in ctrls}
+        """`{ctrl_name: LiveFeed}`."""
+        self.fps = fps
+        """The most redraws per second."""
+        self.labels = labels
+        self.size = size
+        self.status = ""
+        """The status line: per-controller frame rates, stalls and errors."""
+        self._render_task: Optional[asyncio.Task] = None
+        self._plot: Optional[_ViewPlot] = None
+        self._widget = None
+        self._seen: dict[str, tuple[int, int]] = {}
+        self._rate_mark: tuple[float, dict[str, int]] = (time.monotonic(), {})
+        self.rates: dict[str, float] = {}
+        """`{ctrl_name: frames per second}` over the last whole second."""
+
+    def start(self) -> "ViewStream":
+        """Connect every feed.
+
+        Returns:
+            This stream, for chaining.
+        """
+        for feed in self.feeds.values():
+            feed.start()
+        return self
+
+    async def stop(self) -> None:
+        """Stop drawing and close every feed."""
+        if self._render_task is not None:
+            self._render_task.cancel()
+            self._render_task = None
+        await asyncio.gather(*(f.stop() for f in self.feeds.values()))
+        self._update_status()
+
+    async def reclaim(self) -> None:
+        """Ask every stalled or ended feed for the live feed again."""
+        await asyncio.gather(*(f.reclaim() for f in self.feeds.values() if f.stalled or not f.running))
+
+    async def wait_for_frames(self, timeout: float = 3.0) -> None:
+        """Wait until every feed has a frame and a state.
+
+        Args:
+            timeout: Seconds to wait.
+
+        Raises:
+            LiveFeedTimeout: If a feed has none by then.
+        """
+        from .live_view import LiveFeedTimeout
+
+        deadline = time.monotonic() + timeout
+        while any(f.frame is None or f.state is None for f in self.feeds.values()):
+            if time.monotonic() > deadline:
+                missing = sorted(c for c, f in self.feeds.items() if f.frame is None or f.state is None)
+                raise LiveFeedTimeout(
+                    f"no live frame from {missing} within {timeout:g}s. WLED feeds one "
+                    "live client at a time; close any WLED UI with Peek open."
+                )
+            await asyncio.sleep(0.02)
+
+    def capture(self) -> ViewCapture:
+        """Return the latest frames and segments as a capture.
+
+        Controllers with no frame or state yet are left out.
+
+        Returns:
+            The capture; plot it with `ViewCapture.plot()`.
+        """
+        frames, segments, layouts, names = {}, {}, {}, {}
+        for c, feed in self.feeds.items():
+            if feed.frame is None or feed.state is None:
+                continue
+            frames[c] = feed.frame
+            segments[c] = State.from_json(feed.state).seg or []
+            layouts[c], names[c] = self._installation._live_layout(c, segments[c])
+        return ViewCapture(self.name, self.view, self.runs, frames, segments, layouts, names)
+
+    # -- the notebook widget --
+
+    @property
+    def widget(self):
+        """The notebook widget: the live figure, buttons and status line.
+
+        Built on first use; requires `ipywidgets` and matplotlib. With
+        the `ipympl` backend (`%matplotlib widget`) the figure updates in
+        place; without it, it's redisplayed, at most twice a second.
+        """
+        if self._widget is None:
+            self._build_widget()
+        return self._widget
+
+    def _build_widget(self) -> None:
+        """Build the widget and start the redraw loop."""
+        import ipywidgets as widgets  # optional dependency, lazy import
+        import matplotlib.pyplot as plt
+
+        with plt.ioff():
+            self.fig, ax = plt.subplots(figsize=(10, 8))
+        self._ax = ax
+        self._interactive = isinstance(self.fig.canvas, widgets.DOMWidget)
+        self._plot_output = widgets.Output()
+        self._status_label = widgets.Label()
+        stop_button = widgets.Button(description="Stop")
+        reclaim_button = widgets.Button(description="Reclaim feed")
+        stop_button.on_click(lambda _b: asyncio.ensure_future(self.stop()))
+        reclaim_button.on_click(lambda _b: asyncio.ensure_future(self.reclaim()))
+        canvas = self.fig.canvas if self._interactive else self._plot_output
+        self._widget = widgets.VBox([canvas, widgets.HBox([stop_button, reclaim_button]), self._status_label])
+        self._render_task = asyncio.ensure_future(self._render_loop())
+
+    async def _render_loop(self) -> None:
+        """Redraw when a feed has something new, at most `fps` times a second."""
+        fps = self.fps if self._interactive else min(self.fps, 2.0)
+        while True:
+            try:
+                self.render()
+            except Exception as e:  # keep streaming; show it instead of dropping the task
+                self.status = f"error drawing: {e}"
+                self._status_label.value = self.status
+            await asyncio.sleep(1 / fps)
+
+    def render(self) -> bool:
+        """Draw anything new since the last call.
+
+        Returns:
+            Whether anything was redrawn.
+        """
+        self._update_status()
+        if self._widget is None:
+            return False
+        seen = {c: (f.frame_count, f.state_count) for c, f in self.feeds.items()}
+        if seen == self._seen:
+            return False
+        capture = self.capture()
+        if not capture.frames:
+            return False
+        if self._plot is None:
+            self._plot = _ViewPlot(capture, self._ax, labels=self.labels, size=self.size)
+        else:
+            self._plot.update_colors(capture)
+            if any(seen[c][1] != self._seen.get(c, (0, 0))[1] for c in seen):
+                self._plot.update_overlay(capture)
+        self._seen = seen
+        if self._interactive:
+            self.fig.canvas.draw_idle()
+        else:
+            from IPython.display import display
+
+            self._plot_output.clear_output(wait=True)
+            with self._plot_output:
+                display(self.fig)
+        return True
+
+    def _update_status(self) -> None:
+        """Refresh `status`: each feed's frame rate, stall or error."""
+        now = time.monotonic()
+        then, counts = self._rate_mark
+        if now - then >= 1.0:
+            self.rates = {c: (f.frame_count - counts.get(c, 0)) / (now - then) for c, f in self.feeds.items()}
+            self._rate_mark = (now, {c: f.frame_count for c, f in self.feeds.items()})
+        parts = []
+        for c, feed in self.feeds.items():
+            if feed.error is not None:
+                parts.append(f"{c}: ended ({feed.error})")
+            elif not feed.running:
+                parts.append(f"{c}: stopped")
+            elif feed.stalled:
+                parts.append(f"{c}: no frames -- another client (an open Peek?) has the feed; Reclaim")
+            elif c in self.rates and feed.frame_count:
+                parts.append(f"{c}: {self.rates[c]:.0f} frames/s")
+            else:
+                parts.append(f"{c}: connecting")
+        self.status = "; ".join(parts)
+        if self._widget is not None:
+            self._status_label.value = self.status
+
+    def _ipython_display_(self) -> None:
+        """Render the widget when it's a notebook cell's last expression."""
+        from IPython.display import display
+
+        display(self.widget)

@@ -264,6 +264,73 @@ async def _fake_send_udp(self, packets: list) -> None:
     blob.setdefault("_realtime", []).append((timeout, lit, count))
 
 
+class FakeLiveSocket:
+    """Stand-in for the WebSocket Device._live_socket() yields.
+
+    Sends what WLED sends: the full state on connect, {"success": true}
+    after {"lv": true}, then a live frame (build_live_frame) every few
+    milliseconds and the full state again whenever blob["state"]
+    changes. blob["_live_taken"] = True stops frames, as when another
+    client takes the feed; sending {"lv": true} again takes it back.
+    blob["_live_held"] = True keeps frames away regardless (a client
+    that keeps re-asking). blob["_live_close"] = True closes the socket.
+    """
+
+    def __init__(self, blob: dict):
+        self.blob = blob
+        self.sent: list = []
+        self._queue: list = []
+        self._last_state = None
+        self._live = False
+        self._push_state()
+
+    def _push_state(self):
+        import aiohttp
+
+        self._last_state = copy.deepcopy(self.blob["state"])
+        self._queue.append((aiohttp.WSMsgType.TEXT, json.dumps({"state": self.blob["state"], "info": self.blob["info"]})))
+
+    async def send_json(self, data):
+        import aiohttp
+
+        self.sent.append(data)
+        if data.get("lv"):
+            self._live = True
+            self.blob.pop("_live_taken", None)
+            self._queue.append((aiohttp.WSMsgType.TEXT, json.dumps({"success": True})))
+
+    async def receive(self):
+        import asyncio
+        import types
+
+        import aiohttp
+
+        while True:
+            if self.blob.get("_live_close"):
+                return types.SimpleNamespace(type=aiohttp.WSMsgType.CLOSED, data=None)
+            if self.blob["state"] != self._last_state:
+                self._push_state()
+            if self._queue:
+                kind, data = self._queue.pop(0)
+                return types.SimpleNamespace(type=kind, data=data)
+            await asyncio.sleep(0.005)
+            if self._live and not self.blob.get("_live_taken") and not self.blob.get("_live_held"):
+                return types.SimpleNamespace(type=aiohttp.WSMsgType.BINARY, data=build_live_frame(self.blob))
+
+
+def _fake_live_socket(self):
+    """Monkeypatched over Device._live_socket by the fake_wled fixture."""
+    import contextlib
+
+    @contextlib.asynccontextmanager
+    async def opened():
+        sock = FakeLiveSocket(FakeWLEDClient._blobs[self.ip])
+        FakeWLEDClient._blobs[self.ip].setdefault("_live_sockets", []).append(sock)
+        yield sock
+
+    return opened()
+
+
 class FakeWLEDClient:
     """Drop-in stand-in for wled.WLED that mutates an in-memory blob instead
     of talking to a real controller over HTTP."""
@@ -448,6 +515,8 @@ def fake_wled(monkeypatch, tmp_path):
     # write_custom_palette()/push_palette() upload via raw aiohttp too -- see
     # _fake_post_upload's docstring for why it needs its own patch point.
     monkeypatch.setattr("wled_conductor.device.Device._post_upload", _fake_post_upload)
+    # The long-lived live feed (LiveFeed/stream_view()): its own seam.
+    monkeypatch.setattr("wled_conductor.device.Device._live_socket", _fake_live_socket)
     # UDP realtime (send_realtime()/release_realtime()): its own seam.
     monkeypatch.setattr("wled_conductor.device.Device._send_udp", _fake_send_udp)
     # The live feed (fetch_live_frame()) is a raw aiohttp WebSocket: its own seam.

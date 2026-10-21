@@ -58,6 +58,28 @@ neighbors, so one lit LED between two dark ones doesn't show.
     the WLED app, a capture can wait out its `timeout` and raise
     `LiveFeedTimeout`; close the app's Peek and try again.
 
+## Stream it
+
+To watch effects run, stream the view instead of capturing one frame:
+
+```python
+--8<-- "docs/examples/live_view.py:stream"
+```
+
+In a notebook, put the stream on its own as a cell's last line, and the
+figure keeps updating. Run `%matplotlib widget` in a cell of its own
+first, so the dots are recolored in place up to `fps` times a second.
+Without it, the figure is redisplayed twice a second. Segment names
+follow layout switches and edits made in the WLED app, since WLED
+pushes every state change on the same connection. "Stop" (or
+`await stream.stop()`) closes it.
+
+The status line under the figure shows each controller's frames per
+second. If another client takes a controller's feed (the WLED app's
+Peek, say), WLED doesn't give it back, even after that client closes.
+The status line says so, and "Reclaim feed" (or `await
+stream.reclaim()`) takes it back.
+
 ## Draw and bind any other shape
 
 For anything that isn't parallel strings, draw the installation as
@@ -126,6 +148,7 @@ In the config file, the view reads:
   [`generate_view()`][wled_conductor.installation.Installation.generate_view],
   [`bind_view()`][wled_conductor.installation.Installation.bind_view],
   [`capture_view()`][wled_conductor.installation.Installation.capture_view],
+  [`stream_view()`][wled_conductor.installation.Installation.stream_view],
   [`ViewCapture.plot()`][wled_conductor.live_view.ViewCapture.plot],
   [`View`][wled_conductor.live_view.View],
   [`Drawing`][wled_conductor.live_view.Drawing],
