@@ -287,6 +287,20 @@ def test_defaults_set_the_slots_an_effect_reads_without_declaring():
     assert "pal" not in fields and "m12" not in fields
 
 
+def test_with_palette_sets_the_effects_default_palette_only():
+    c = catalog()
+    aurora = effect_defs.Aurora.defaults(with_palette=True)
+    assert aurora.with_palette and not effect_defs.Aurora.defaults().with_palette
+    assert c.seg_fields(aurora)["pal"] == 50
+    assert "pal" not in c.seg_fields(effect_defs.Aurora.defaults())
+    assert "pal" not in c.seg_fields(effect_defs.Blink.defaults(with_palette=True))  # names none
+    assert repr(effect_defs.Aurora.defaults(with_palette=True, speed=3)) == "Aurora.defaults(with_palette=True, speed=3)"
+    assert aurora != effect_defs.Aurora.defaults()
+    # Firenoise's own "Palette" checkbox is a parameter, not the option.
+    fire = effect_defs.Firenoise.defaults(with_palette=True, palette=True)
+    assert fire.values == {"palette": True} and fire.with_palette
+
+
 # --- per-controller resolution -------------------------------------------------------
 
 
@@ -389,6 +403,15 @@ async def test_device_set_effect_queues_id_and_slots(fake_wled):
     assert (seg.fx, seg.sx, seg.ix) == (2, 40, 9)
     with pytest.raises(ValueError, match="set both"):
         d.set_seg_kwargs(0, fx=d.fx.Rainbow(speed=40), sx=1)
+
+
+async def test_with_palette_queues_the_palette_and_clashes_with_pal(fake_wled):
+    inst = await two_controllers(fake_wled)
+    d = inst.c0
+    d.set_effect(d.fx.Aurora.defaults(with_palette=True), seg_id=0)
+    assert (d.state.seg[0].fx, d.state.seg[0].pal) == (4, 50)
+    with pytest.raises(ValueError, match="set both"):
+        d.set_seg_kwargs(0, fx=d.fx.Aurora.defaults(with_palette=True), pal=3)
 
 
 async def test_installation_resolves_a_value_per_controller(fake_wled):

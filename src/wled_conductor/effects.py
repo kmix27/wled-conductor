@@ -202,6 +202,7 @@ class Effect:
     def __post_init__(self) -> None:
         """Check each set parameter against its control."""
         object.__setattr__(self, "_use_defaults", False)
+        object.__setattr__(self, "_with_palette", False)
         for name, value in self.values.items():
             self.params[name].check(value, self.key)
 
@@ -222,8 +223,16 @@ class Effect:
         """
         return self._use_defaults
 
+    @property
+    def with_palette(self) -> bool:
+        """Whether each controller also loads the effect's default palette.
+
+        True for a value made by `defaults(with_palette=True)`.
+        """
+        return self._with_palette
+
     @classmethod
-    def defaults(cls, **overrides: Union[int, bool]) -> Self:
+    def defaults(cls, *, with_palette: bool = False, **overrides: Union[int, bool]) -> Self:
         """Return this effect with unset parameters at WLED's defaults.
 
         Each controller fills in the parameters you don't set with the
@@ -231,32 +240,52 @@ class Effect:
         UI, so the look doesn't depend on what the segment ran before.
         That covers all eight effect slots, including ones the effect
         doesn't declare but still reads (Fireworks 1D's third
-        checkbox). The palette and the segment options in
-        `wled_defaults` (`m12`, `si`, `rev`, `mi`, ...) aren't included.
+        checkbox). The segment options in `wled_defaults` (`m12`, `si`,
+        `rev`, `mi`, ...) aren't included.
+
+        The palette changes only with `with_palette=True`, and only for an
+        effect whose fxdata names one (Aurora's 50), as WLED's UI does.
+        That palette then stays when you switch to an effect without one,
+        like any palette you set. Palette 0 isn't the effect's palette:
+        most effects draw their segment colors on it.
 
         Args:
+            with_palette: Also set each controller's palette to the
+                effect's default palette, where it has one.
             **overrides: Parameters to set instead of their default.
 
         Returns:
             A value that sets every parameter on each controller.
+
+        Example:
+            ```python
+            inst.seg(fx=inst.fx.Aurora.defaults(with_palette=True))
+            ```
+
+        See Also:
+            - [Palettes and effects](../concepts/palettes-presets.md#palettes-and-effects)
         """
         value = cls(**overrides)
         object.__setattr__(value, "_use_defaults", True)
+        object.__setattr__(value, "_with_palette", with_palette)
         return value
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Effect):
             return NotImplemented
-        return (self.key, self.values, self.uses_defaults) == (
-            other.key, other.values, other.uses_defaults
+        return (self.key, self.values, self.uses_defaults, self.with_palette) == (
+            other.key, other.values, other.uses_defaults, other.with_palette
         )
 
     def __hash__(self) -> int:
-        return hash((self.key, tuple(self.values.items()), self.uses_defaults))
+        return hash((self.key, tuple(self.values.items()), self.uses_defaults, self.with_palette))
 
     def __repr__(self) -> str:
-        args = ", ".join(f"{k}={v!r}" for k, v in self.values.items())
-        return f"{self.key}.defaults({args})" if self.uses_defaults else f"{self.key}({args})"
+        args = [f"{k}={v!r}" for k, v in self.values.items()]
+        if self.with_palette:
+            args.insert(0, "with_palette=True")
+        joined = ", ".join(args)
+        return f"{self.key}.defaults({joined})" if self.uses_defaults else f"{self.key}({joined})"
 
 
 def _class_name(wled_name: str) -> Optional[str]:
@@ -435,6 +464,8 @@ class _LiveEffect:
     params: Mapping[str, EffectParam]
     slot_defaults: Mapping[str, Union[int, bool]]
     """What the firmware loads into each slot on switching to the effect."""
+    palette_default: Optional[int]
+    """The effect's fxdata `pal` default, if it names one."""
 
     def param_for(self, name: str, *classes: type[Effect]) -> Optional[EffectParam]:
         """Return the controller's control for a parameter name, or `None`.
@@ -565,7 +596,12 @@ class EffectCatalog:
                 key, meta["name"], params, meta, f"effect {fx_id} on {label}"
             )
             classes.append(effect)
-            live[effect] = _LiveEffect(fx_id=fx_id, params=params, slot_defaults=_slot_defaults(meta))
+            live[effect] = _LiveEffect(
+                fx_id=fx_id,
+                params=params,
+                slot_defaults=_slot_defaults(meta),
+                palette_default=_int_defaults(meta["defaults"]).get("pal"),
+            )
         return cls(classes, label, live=live, version=version)
 
     @classmethod
@@ -760,7 +796,9 @@ class EffectCatalog:
         What `Device.set_effect()` queues: the controller's effect id
         plus a slot key per set parameter. A `defaults()` value also
         sets every other effect slot (`sx` to `o3`, declared or not) to
-        what the firmware loads when WLED's UI switches to the effect.
+        what the firmware loads when WLED's UI switches to the effect,
+        and `defaults(with_palette=True)` sets `pal` to the effect's
+        default palette where it has one.
 
         Args:
             effect: An effect value from any catalog.
@@ -790,6 +828,8 @@ class EffectCatalog:
         if effect.uses_defaults:
             for slot, value in live.slot_defaults.items():
                 fields.setdefault(slot, value)
+            if effect.with_palette and live.palette_default is not None:
+                fields["pal"] = live.palette_default
         return fields
 
     def from_segment(self, seg) -> Optional[Effect]:

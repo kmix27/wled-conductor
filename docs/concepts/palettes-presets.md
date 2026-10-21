@@ -143,6 +143,26 @@ built from the controller's own metadata; editors just can't show
 their signatures. See
 [Building looks](../guides/looks.md#effects-and-palettes).
 
+## Palettes and effects
+
+A segment's palette belongs to the segment, not the effect: switching
+effects keeps it. Effect values follow that rule. Neither
+`inst.fx.Aurora()` nor `inst.fx.Aurora.defaults()` touches the palette.
+
+Some effects name a default palette in their metadata (Aurora's is
+50). `inst.fx.Aurora.defaults(with_palette=True)` sets it, as picking
+the effect in WLED's UI does, and does nothing to the palette for an
+effect without one. Once set, it's an ordinary palette: switch to
+Blink and Blink runs on Aurora's palette until something sets
+another. WLED's UI behaves the same way, which is why a palette can
+seem to follow you from one effect to the next.
+
+Palette 0 (`inst.pal.Default`) doesn't mean "the effect's palette".
+Most effects draw their segment colors on it instead of a palette:
+Aurora on palette 0 shows only its three colors. A few effects fall
+back to a built-in palette on it (the effect's default palette from
+16.0.0, a fixed table on earlier firmware).
+
 ## Related
 
 - [Presets and palettes guide](../guides/presets-palettes.md)

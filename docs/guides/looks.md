@@ -65,6 +65,9 @@ nothing is queued.
   other effect control, including hidden ones an effect still reads,
   to the value its firmware loads when you pick the effect in WLED's
   UI, so the look doesn't depend on what ran before.
+  `defaults(with_palette=True)` also loads the effect's own palette,
+  where it has one; see
+  [Palettes and effects](../concepts/palettes-presets.md#palettes-and-effects).
 - **Firmware differences are handled per controller.** The classes
   cover WLED 0.14.0 to 16.0.1. A parameter only some releases have says
   which in its description; a control WLED relabelled keeps one name
