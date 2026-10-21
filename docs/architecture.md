@@ -326,8 +326,8 @@ substring selection can't tell a region from its own overlay.
 **Layout plans.** A `LayoutPlan` point is a literal global index, a
 label resolved against `bus=`, or `(bus_index, label)`. Spans may cross
 buses, since a controller's buses share one flat index space;
-non-contiguous composition would need a `ledmap.json` remap and is out
-of scope. `end` is exclusive.
+non-contiguous composition would need a `ledmap.json` remap and isn't
+supported. `end` is exclusive.
 
 **Sync.** `sync()` gathers every controller's `update()` with
 `return_exceptions=True` and waits for all of them before rebuilding
