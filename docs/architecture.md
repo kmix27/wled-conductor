@@ -363,6 +363,10 @@ registered layout and the device's declared tags.
 **Presets.** `sync_save()` resolves an id (explicit, a range, or lowest
 free everywhere), enforces WLED's 32-byte name limit, pushes a staged
 `ps`/`pl` first on its own, and writes through the normal sync path.
+WLED writes a `psave` from its main loop after the POST returns, so
+`Device.sync()` re-reads `/presets.json` until the saved id shows up
+under the sent name (a few seconds at most); a stale read would make
+the next range save pick the same id again.
 Each write is recorded in `SyncedPresetStore`, keyed by preset id and
 `DeviceIdentity.key`; `sync_coverage()` reads it. With segment bounds,
 each device's record also carries its `applied_layout` record, but only

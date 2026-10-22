@@ -13,7 +13,8 @@ more than one controller is explained in
 
 [`sync_save()`][wled_conductor.installation.Installation.sync_save]
 saves under one id on every controller: the lowest id free everywhere,
-or the lowest free id in a range you give. The name is prefixed with the
+or the lowest free id in a range you give, skipping ids already recorded
+as synced. The name is prefixed with the
 current layout unless `prepend_layout=False`. Anything queued in the
 chain is pushed as part of the save, which is why
 `seg(...).sync_save(...)` works.

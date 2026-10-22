@@ -2308,7 +2308,8 @@ class Installation:
             id: A preset id (1-250), or a `(start, stop)` range to pick
                 from (stop exclusive). Defaults to any id in 1-250. Without
                 `overwrite`, a specific id must be free everywhere and a
-                range picks the lowest id free everywhere.
+                range picks the lowest id free everywhere and not recorded
+                as synced.
             overwrite: Allow replacing existing presets. With a range, picks
                 the lowest id not yet recorded as synced, so repeated calls
                 fill the range forward.
@@ -2327,8 +2328,9 @@ class Installation:
 
         Warns:
             RuntimeWarning: If the id is recorded under a different name on
-                controllers this call doesn't target, a controller's stored
-                name doesn't match after saving, or a controller's live
+                controllers this call doesn't target, the save doesn't show
+                up under `name` in a controller's presets within a few
+                seconds, or a controller's live
                 segments don't match its layout (saved without a layout).
 
         See Also:
@@ -2400,7 +2402,8 @@ class Installation:
             candidate_space = range(*id) if targets_range else range(1, 251)
             if not overwrite:
                 available = sorted(
-                    i for i in self._available_preset_sync_slots(targets) if i in candidate_space
+                    i for i in self._available_preset_sync_slots(targets)
+                    if i in candidate_space and not self._synced_presets.is_synced(i)
                 )
                 if not available:
                     raise ValueError(
@@ -2454,9 +2457,11 @@ class Installation:
         ]
         if mismatched:
             warnings.warn(
-                f"sync_save(): preset {_id}'s stored name doesn't match what "
-                f"was sent ({full_name!r}) on {mismatched} -- check that "
-                f"controller's actual presets.json.",
+                f"sync_save(): preset {_id} didn't show up as {full_name!r} in "
+                f"presets.json on {mismatched} within a few seconds of saving -- "
+                f"the save may not have landed, or the controller renamed it. "
+                f"Check that controller's actual presets.json before saving "
+                f"again into this id range.",
                 RuntimeWarning,
             )
 

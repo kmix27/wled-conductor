@@ -369,7 +369,15 @@ class FakeWLEDClient:
         if uri == "/json/fxdata" and method == "GET":
             return copy.deepcopy(blob["fxdata"])
         if uri == "/presets.json" and method == "GET":
-            return copy.deepcopy(blob["presets"])
+            # blob["_deferred_psave"] = True mimics WLED's handlePresets():
+            # a JSON-API psave is written to flash by the main loop, after
+            # the POST returns, so the first /presets.json read after it
+            # still shows the old file; the write lands once that read is
+            # served.
+            out = copy.deepcopy(blob["presets"])
+            for pid, entry in blob.pop("_pending_psaves", []):
+                blob["presets"][pid] = entry
+            return out
         if uri == "/json/state" and method == "POST":
             self._apply_state_patch(blob["state"], data or {})
             if (data or {}).get("psave") is not None:
@@ -445,7 +453,10 @@ class FakeWLEDClient:
             entry["bri"] = state.get("bri")
         if data.get("sb", True):
             entry["seg"] = copy.deepcopy(state.get("seg", []))
-        blob["presets"][str(pid)] = entry
+        if blob.get("_deferred_psave"):
+            blob.setdefault("_pending_psaves", []).append((str(pid), entry))
+        else:
+            blob["presets"][str(pid)] = entry
 
     async def close(self):
         return None

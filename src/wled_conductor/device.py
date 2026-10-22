@@ -62,6 +62,9 @@ REALTIME_UDP_PORT = 21324
 """WLED's UDP realtime port (`send_realtime()`)."""
 _DNRGB = 4
 _DNRGB_MAX_LEDS = 489
+_PSAVE_POLL_INTERVAL = 0.05
+_PSAVE_TIMEOUT = 3.0
+"""Seconds `sync()` waits for a `psave` to show up in `/presets.json`."""
 
 
 def _dnrgb_packets(frame: list, timeout: int) -> list[bytes]:
@@ -518,6 +521,34 @@ class Device:
         """Re-fetch `/presets.json` and refresh the preset attributes."""
         (raw_presets,) = await _fetch_sequential(self.ip, [API.PRESETS])
         self._set_presets_values(raw_presets)
+
+    async def _await_preset_saved(self, preset_id: int, name: Optional[str]) -> bool:
+        """Re-fetch `/presets.json` until a just-sent `psave` shows up in it.
+
+        WLED writes a JSON-API `psave` from its main loop after the POST
+        returns, so a read right after it can still show the old file.
+        Polls until `preset_id` is present (named `name`, when given) or
+        `_PSAVE_TIMEOUT` passes; the preset attributes hold the last read
+        either way. An overwrite under an unchanged name passes on the
+        first read, saved or not.
+
+        Args:
+            preset_id: The id the `psave` targeted.
+            name: The `n` sent with it, or `None`.
+
+        Returns:
+            Whether the save showed up in time.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _PSAVE_TIMEOUT
+        while True:
+            await self._update_presets()
+            saved = self.presets.get(preset_id)
+            if saved is not None and (name is None or saved.n == name):
+                return True
+            if loop.time() >= deadline:
+                return False
+            await asyncio.sleep(_PSAVE_POLL_INTERVAL)
 
 
     async def fetch_custom_palette_data(self, start_page: int = 0) -> dict[int, list]:
@@ -1493,7 +1524,9 @@ class Device:
         device-facts store (a store failure only warns).
 
         A pushed `ps`/`pl` is applied asynchronously by WLED, so `state` is
-        re-fetched afterwards; a `psave` refreshes `presets`.
+        re-fetched afterwards. A `psave` is written asynchronously too, so
+        `presets` is re-fetched until the saved preset shows up in it (up
+        to a few seconds).
 
         The single-controller counterpart of `Installation.sync()`, which calls
         it on every controller at once.
@@ -1559,7 +1592,7 @@ class Device:
             # loads. Force a fresh read so self.state is correct afterward.
             await self.status_update()
         if has_preset_updates:
-            await self._update_presets()
+            await self._await_preset_saved(command["psave"], command.get("n"))
         print(f"{self!r} ran command: {command}")
         return self
 

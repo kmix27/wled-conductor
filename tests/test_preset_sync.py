@@ -195,6 +195,34 @@ async def test_sync_save_range_exhausted_raises_valueerror(fake_wled, tmp_path):
         await install.sync_save("shimmer", id=(3, 5), prepend_layout=False)
 
 
+async def test_sync_save_range_fills_forward_when_wled_defers_the_write(
+    fake_wled, tmp_path
+):
+    # WLED writes a psave from its main loop, after the POST returns, so
+    # the /presets.json read right after a save can still show the old file.
+    install = await create_installation(
+        FAKE_INSTALL, synced_preset_store_path=tmp_path / "synced.json"
+    )
+    for ip in ("10.0.2.10", "10.0.2.11"):
+        fake_wled._blobs[ip]["_deferred_psave"] = True
+    await install.sync_save("a", id=(5, 8), prepend_layout=False)
+    await install.sync_save("b", id=(5, 8), prepend_layout=False)
+    for name in ("c0", "c1"):
+        assert install._ctrl[name].presets[5].n == "a"
+        assert install._ctrl[name].presets[6].n == "b"
+
+
+async def test_sync_save_range_skips_ids_already_synced(fake_wled, tmp_path):
+    install = await create_installation(
+        FAKE_INSTALL, synced_preset_store_path=tmp_path / "synced.json"
+    )
+    install._synced_presets.mark_synced(
+        5, "a", [install.identity_by_ctrl[n].key for n in ("c0", "c1")], {}
+    )
+    await install.sync_save("b", id=(5, 8), prepend_layout=False)
+    assert install._ctrl["c0"].presets[6].n == "b"
+
+
 async def test_sync_save_overwrite_range_fills_forward(fake_wled, tmp_path):
     install = await create_installation(
         FAKE_INSTALL, synced_preset_store_path=tmp_path / "synced.json"
@@ -270,7 +298,8 @@ async def test_sync_save_mismatched_stored_name_warns(fake_wled, monkeypatch, tm
             self.presets[10].n = "mangled"
 
     monkeypatch.setattr(type(dev), "_update_presets", fake_update_presets)
-    with pytest.warns(RuntimeWarning, match="doesn't match what was sent"):
+    monkeypatch.setattr("wled_conductor.device._PSAVE_TIMEOUT", 0.1)
+    with pytest.warns(RuntimeWarning, match="didn't show up as 'shimmer'"):
         await install.sync_save("shimmer", id=10, ctrl_names=["c0"], prepend_layout=False)
 
 
