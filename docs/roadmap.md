@@ -144,8 +144,8 @@ place.
   per look it pushes the look, waits out the transition, records for a
   dwell, and moves on. Sets `bri` (and anything else it changes) back
   afterwards with `snapshot()`/`restore()`, resumes after an
-  interruption by skipping looks already recorded, and keeps a sweep
-  log. `EffectParam` gives each control's slot, range and default to
+  interruption by skipping looks already recorded (by canonical look,
+  `look_hash` in the recordings index), and keeps a sweep log. `EffectParam` gives each control's slot, range and default to
   build looks from. The full space is far too big to grid (effects x
   five sliders x three options x ~70 palettes x colors), which is why
   sampling and outside guidance matter more than exhaustive sweeps.
@@ -156,8 +156,10 @@ place.
   wait-for-advance vs. a live widget slider for manual sweeps, which
   the same machinery serves; how a sweep groups its recordings (a
   sweep directory with an index, probably, each sample a recording as
-  today); and how long a transition and settle time to wait before
-  recording (recordings stamp every push and state change, so a
+  today); how long a dwell a look needs (one that cycles over time,
+  like Colorloop, needs more than one cycle, or its frames depend on
+  when they were taken); and how long a transition and settle time to
+  wait before recording (recordings stamp every push and state change, so a
   consumer can also trim afterwards).
 - **Cross-controller effect timebase sync.** WLED's `tb` field and UDP
   sync groups need research.

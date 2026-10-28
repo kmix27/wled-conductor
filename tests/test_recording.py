@@ -11,7 +11,8 @@ from wled_conductor.colors import Color
 from wled_conductor.config import InstallationConfig
 from wled_conductor.installation import Installation
 from wled_conductor.models import Segment
-from wled_conductor.recording import Recording
+from wled_conductor.palette_defs import BUILTIN_PALETTES
+from wled_conductor.recording import Recording, canonical_look
 
 IP = "10.0.8.10"
 BUSES = [{"pin": [0], "start": 0, "len": 130}, {"pin": [1], "start": 130, "len": 130}]
@@ -177,3 +178,86 @@ async def test_record_view_closes_its_stream(fake_wled, tmp_path):
     await asyncio.sleep(0.02)
     assert len(sock.sent) == n
     assert inst._recorders == set()
+
+
+# --- canonical looks -----------------------------------------------------------
+
+# Rainbow uses a palette and declares no colour slots; Blink uses neither.
+RICH = {
+    "effects": ["Solid", "Blink", "Breathe", "Colorloop", "Rainbow"],
+    "fxdata": ["", "!,Duty cycle;;;01", "!;!,!;!;01", "!,Saturation;;!;01", "!,Size;;!"],
+    "palettes": [p.name for p in BUILTIN_PALETTES],
+    "_palx_entries": {8: [[0, 0, 0, 0], [128, 255, 0, 0], [255, 255, 255, 255]]},
+}
+SOLID, BLINK, RAINBOW = 0, 1, 4
+
+
+async def _rich_tree(fake_wled, tmp_path):
+    inst = await _tree(fake_wled, tmp_path, **RICH)
+    return inst
+
+
+def _seg(**kw):
+    base = dict(id=0, start=0, stop=130, on=True, bri=255, fx=RAINBOW, sx=100, ix=50, c1=1, c2=2, c3=3,
+                o1=False, o2=False, o3=False, pal=8, si=0, cct=127, grp=1, spc=0, of=0, rev=False, mi=False,
+                col=[[255, 0, 0], [0, 0, 255], [0, 255, 0]])
+    base.update(kw)
+    return Segment(**base)
+
+
+async def test_canonical_look_keeps_only_what_renders(fake_wled, tmp_path):
+    inst = await _rich_tree(fake_wled, tmp_path)
+    dev = inst.t0
+
+    blink = canonical_look(dev, _seg(fx=BLINK))
+    assert blink["fx"] == "Blink" and blink["relevance"] == "declared"
+    assert blink["params"] == {"speed": 100, "duty_cycle": 50}  # c1-c3, o1-o3 are dormant
+    assert "pal" not in blink and "col" not in blink
+
+    lava = canonical_look(dev, _seg(pal=8))
+    assert lava["pal"] == "Lava" and "col" not in lava  # Rainbow draws no slot itself
+    # ... but a palette built from the segment's colours brings them in.
+    assert set(canonical_look(dev, _seg(pal=3))["col"]) == {"0", "1"}
+    assert set(canonical_look(dev, _seg(pal=4))["col"]) == {"0", "1", "2"}
+
+    solid = canonical_look(dev, _seg(fx=SOLID))
+    assert solid["relevance"] == "fallback" and set(solid["col"]) == {"0", "1", "2"}
+    assert canonical_look(dev, _seg(on=False)) == {"on": False}
+
+
+async def test_same_look_whatever_brightness_or_dormant_fields(fake_wled, tmp_path):
+    inst = await _rich_tree(fake_wled, tmp_path)
+    dev = inst.t0
+    a = canonical_look(dev, _seg(bri=1, c1=0, col=[[255, 0, 0], [1, 2, 3], [4, 5, 6]]))
+    b = canonical_look(dev, _seg(bri=255, c1=200, col=[[9, 9, 9], [7, 7, 7], [0, 0, 0]], id=3))
+    assert a == b
+    assert canonical_look(dev, _seg(sx=101)) != a
+
+
+async def test_recording_stores_gradients_specs_hash_and_repeats(fake_wled, tmp_path):
+    inst = await _rich_tree(fake_wled, tmp_path)
+    await inst.seg(fx=inst.fx.Rainbow(speed=100), pal=inst.palettes.Lava).sync()
+    first = await inst.record_view("columns", 0.02)
+    inst.bri(10)  # brightness isn't part of the look
+    await inst.sync()
+    second = await inst.record_view("columns", 0.02)
+    await inst.seg(pal=inst.palettes.Party).sync()
+    third = await inst.record_view("columns", 0.02)
+
+    look = first.meta["states"][0]["look"][0]
+    assert look["pal"]["stops"] == [[0, 0, 0, 0], [128, 255, 0, 0], [255, 255, 255, 255]]
+    assert first.meta["controllers"]["t0"]["effects"]["Rainbow"]["params"]["size"] == {
+        "slot": "ix", "label": "Size", "kind": "slider", "max": 255, "default": 128,
+    }
+    assert first.meta["look_hash"] == second.meta["look_hash"] != third.meta["look_hash"]
+    assert [r.meta["repeat"] for r in (first, second, third)] == [0, 1, 0]
+    index = (first.path.parent / "index.jsonl").read_text().splitlines()
+    assert [json.loads(row)["id"] for row in index] == [first.id, second.id, third.id]
+
+
+async def test_repeats_count_recordings_made_before_the_index(fake_wled, tmp_path):
+    inst = await _rich_tree(fake_wled, tmp_path)
+    first = await inst.record_view("columns", 0.02)
+    (first.path.parent / "index.jsonl").unlink()
+    second = await inst.record_view("columns", 0.02)
+    assert second.meta["repeat"] == 1

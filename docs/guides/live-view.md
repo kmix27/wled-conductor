@@ -97,9 +97,17 @@ with when each arrived and where each pixel sits on the view.
 `recording.json` holds everything needed to read and replay them:
 
 - the look as authored: each segment's effect and palette by name,
-  with the effect's parameters and the colors, and the command that
-  produced it when the [push log](../concepts/sync.md#the-push-log)
-  has one that still matches;
+  with the effect's parameters, the palette's gradient and the colors,
+  and the command that produced it when the
+  [push log](../concepts/sync.md#the-push-log) has one that still
+  matches;
+- the look as it renders: each segment's canonical look, which keeps
+  only what changes the LEDs (the parameters the effect uses, the color
+  slots it or its palette draws from, by the same rules as
+  [drift](../concepts/drift.md#verdicts)), and a hash of it, so two
+  recordings of the same look share a `look_hash` whatever the
+  brightness, and `repeat` counts the earlier ones;
+- each effect's controls: slot, label, range and default;
 - every state change and every push made while recording, each with
   its time;
 - the layout, the view and its runs, and each controller's firmware

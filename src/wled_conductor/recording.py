@@ -14,20 +14,36 @@ directory per recording under
 - `recording.json`: everything needed to interpret and replay it (see
   `Recording.meta`).
 
+The installation's directory also holds `index.jsonl`, one row per
+recording (id, look hash, label, view).
+
 ```json
 {"schema": 1, "id": "20261027-203558-123", "installation": "tree",
  "label": "rain", "started_at": "2026-10-28T03:35:58.123+00:00",
  "seconds": 10.0, "fps": null, "layout": "string",
+ "look_hash": "3f9c0a1b2d4e5f60", "repeat": 0,
  "view": {"name": "columns", "strokes": [...]},
  "runs": {"t0.pin0.trunk": {"ctrl": "t0", "start": 0, "stop": 40}},
  "controllers": {"t0": {"key": "mac:aabbccddeeff", "ver": "16.0.1",
    "led_count": 1040, "pixels": 520, "stride": 2, "frames": 190,
    "layout": "string", "segment_names": {"0": "trunk"},
    "push": {"at": "...", "kind": "sync", "command": {...}},
-   "output": {"gamma": {...}, "led": {...}, "buses": [...]}}},
- "states": [{"t": 0.0, "ctrl": "t0", "state": {...}, "look": [...]}],
+   "output": {"gamma": {...}, "led": {...}, "buses": [...]},
+   "effects": {"Rainbow": {"name": "Rainbow", "params": {"size":
+     {"slot": "ix", "label": "Size", "kind": "slider", "max": 255,
+      "default": 128}, ...}}}}},
+ "states": [{"t": 0.0, "ctrl": "t0", "state": {...}, "hash": "...",
+   "look": [{"id": 0, "fx": {...}, "pal": {"key": "Lava", ...,
+     "stops": [[0, 0, 0, 0], ...]}, "col": [...],
+     "canonical": {"fx": "Rainbow", "relevance": "declared",
+       "params": {"speed": 100, "size": 128}, "pal": "Lava", ...}}]}],
  "pushes": [{"t": 4.2, "record": {...}}]}
 ```
+
+Each segment's `canonical` look keeps only the fields that change what
+it renders (see `canonical_look()`), so `look_hash` is the same for the
+same look whatever its brightness or dormant settings, and `repeat`
+counts the earlier recordings of it.
 
 The frames are the live feed: what WLED computed, before color gamma
 and the current limiter. `output` holds each controller's settings for
@@ -37,6 +53,7 @@ both, so a consumer can tell how far the LEDs differed from it.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import time
 import warnings
@@ -64,12 +81,19 @@ SIDECAR = "recording.json"
 """The sidecar's file name in a recording's directory."""
 FRAMES = "frames.npz"
 """The frames' file name in a recording's directory."""
+INDEX = "index.jsonl"
+"""The index's file name in an installation's recordings directory."""
+
+
+STRUCTURAL_LOOK_FIELDS = ("grp", "spc", "of", "rev", "mi", "bm")
+"""Render transforms that are part of a canonical look when set."""
 
 
 def look_of(device: "Device", state: dict) -> list[dict]:
-    """Describe a state's segments as authored: effects and palettes by name.
+    """Describe a state's segments as authored, and as they render.
 
     Ids differ between firmware versions and controllers; names don't.
+    Each segment also gets its canonical look (see `canonical_look()`).
 
     Args:
         device: The controller the state is from, whose catalogs resolve
@@ -77,21 +101,21 @@ def look_of(device: "Device", state: dict) -> list[dict]:
         state: A state, `State.todict()`-shaped.
 
     Returns:
-        Per segment, `{"id", "fx", "pal", "col"}`: `fx` is
+        Per segment, `{"id", "fx", "pal", "col", "canonical"}`: `fx` is
         `{"key", "name", "params"}` (`None` when the id doesn't resolve),
-        `pal` is `{"key", "name", "kind"}` (likewise), `col` the colors
-        as sent.
+        `pal` is `{"key", "name", "kind", "stops"}` (likewise; `stops` are
+        the gradient's `[pos, r, g, b]` rows, `None` for the
+        state-defined palettes 0-5), `col` the colors as sent.
     """
+    ctx = device.diff_context()
     looks = []
     for seg in State.from_json(dict(state)).seg or []:
-        try:
-            effect = device.fx.from_segment(seg) if device.fx is not None else None
-        except (TypeError, ValueError, KeyError):
-            effect = None
+        effect = _effect_of(device, seg)
         try:
             palette = device.palettes[seg.pal] if device.palettes is not None else None
         except (KeyError, ValueError, TypeError):
             palette = None
+        gradient = device.palettes.gradients.get(seg.pal) if palette is not None else None
         looks.append({
             "id": seg.id,
             "fx": None if effect is None else {
@@ -99,10 +123,151 @@ def look_of(device: "Device", state: dict) -> list[dict]:
             },
             "pal": None if palette is None else {
                 "key": palette.key, "name": palette.name, "kind": palette.kind,
+                "stops": gradient.stops if gradient is not None else None,
             },
             "col": seg.col,
+            "canonical": canonical_look(device, seg, ctx),
         })
     return looks
+
+
+def canonical_look(device: "Device", seg, ctx=None) -> dict:
+    """Return the fields of a segment that change what it renders.
+
+    The rest are dropped, using the drift check's own rules
+    (`segment_diff.effect_relevance()`, `PALETTE_COLOR_SLOTS` and the
+    `lc` light capabilities): effect parameters the effect doesn't use,
+    color slots neither the effect nor its palette draws from, the
+    palette when the effect uses none, `si` off an audio effect, `cct`
+    without a CCT channel. As there, missing metadata keeps a field.
+    Brightness (segment and global), names, geometry and transitions
+    aren't part of it, so the same look at `bri=1` and at full
+    brightness, or on another segment, is the same canonical look.
+
+    Args:
+        device: The segment's controller.
+        seg: The segment.
+        ctx: The device's `DiffContext`. Defaults to
+            `device.diff_context()`.
+
+    Returns:
+        `{"on": False}` for a segment that's off. Otherwise `"fx"` (the
+        effect's key, or `"id:<n>"` when it doesn't resolve),
+        `"relevance"` (`"declared"`, `"fallback"` for an effect with no
+        metadata, as WLED's UI treats it, or `"unknown"`), `"params"`
+        (by parameter name, else by slot), and, where they render,
+        `"pal"` (the palette's key), `"col"` (`{slot: color}`), `"si"`,
+        `"cct"` and the structural fields that are set.
+    """
+    from .segment_diff import (
+        EFFECT_PARAMS, LC_CCT, LC_RGB, LC_WHITE, PALETTE_COLOR_SLOTS, effect_relevance,
+    )
+
+    if seg.on is False:
+        return {"on": False}
+    ctx = ctx if ctx is not None else device.diff_context()
+    fx = seg.fx
+    rel = effect_relevance(ctx.effects.get(fx), fx) if isinstance(fx, int) else None
+    effect = _effect_of(device, seg)
+    names: dict[str, str] = {}
+    if effect is not None:
+        try:
+            names = {p.slot: name for name, p in device.fx.params_of(effect).items()}
+        except (TypeError, ValueError):
+            pass
+    out: dict = {
+        "fx": effect.key if effect is not None else f"id:{fx}",
+        "relevance": "unknown" if rel is None else "declared" if rel.declared else "fallback",
+    }
+    params = {}
+    for slot in EFFECT_PARAMS:
+        value = getattr(seg, slot, None)
+        if value is None or (rel is not None and slot not in rel.params):
+            continue
+        params[names.get(slot, slot)] = bool(value) if slot.startswith("o") else value
+    out["params"] = params
+    uses_palette = rel is None or rel.palette
+    if uses_palette and seg.pal is not None:
+        try:
+            out["pal"] = device.palettes[seg.pal].key
+        except (KeyError, ValueError, TypeError, AttributeError):
+            out["pal"] = f"id:{seg.pal}"
+    if ctx.capability(seg, LC_RGB | LC_WHITE) is not False and seg.col:
+        slots = set(range(len(seg.col))) if rel is None else set(rel.colors)
+        if uses_palette and isinstance(seg.pal, int):
+            slots |= PALETTE_COLOR_SLOTS.get(seg.pal, set())
+        col = {str(i): seg.col[i] for i in sorted(slots) if i < len(seg.col)}
+        if col:
+            out["col"] = col
+    if seg.si is not None and (rel is None or rel.audio is not False):
+        out["si"] = seg.si
+    if seg.cct is not None and ctx.capability(seg, LC_CCT) is not False:
+        out["cct"] = seg.cct
+    for name in STRUCTURAL_LOOK_FIELDS:
+        value = getattr(seg, name, None)
+        if value is not None:
+            out[name] = value
+    return out
+
+
+def look_hash(looks: list[dict]) -> str:
+    """Return a short hash of segments' canonical looks, by segment id.
+
+    Equal hashes mean the same look; see `canonical_look()`.
+
+    Args:
+        looks: `look_of()` output.
+
+    Returns:
+        16 hex digits.
+    """
+    canonical = [[seg["id"], seg["canonical"]] for seg in looks]
+    return _hash(canonical)
+
+
+def _hash(obj) -> str:
+    """Return 16 hex digits of a JSON value's SHA-256."""
+    text = json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def _effect_of(device: "Device", seg):
+    """Return a segment's effect value, or `None` if it doesn't resolve."""
+    try:
+        return device.fx.from_segment(seg) if device.fx is not None else None
+    except (TypeError, ValueError, KeyError):
+        return None
+
+
+def effect_specs(device: "Device", looks: list[dict]) -> dict:
+    """Describe the controls of every effect in some looks, on one controller.
+
+    Args:
+        device: The controller.
+        looks: `look_of()` outputs' segments.
+
+    Returns:
+        `{effect_key: {"name", "params": {name: {"slot", "label",
+        "kind", "max", "default"}}}}`, from this controller's firmware.
+    """
+    specs = {}
+    for seg in looks:
+        fx = seg.get("fx")
+        if fx is None or fx["key"] in specs:
+            continue
+        try:
+            cls = getattr(device.fx, fx["key"])
+            params = device.fx.params_of(cls)
+        except (AttributeError, TypeError, ValueError):
+            continue
+        specs[fx["key"]] = {
+            "name": fx["name"],
+            "params": {
+                n: {"slot": p.slot, "label": p.label, "kind": p.kind, "max": p.max, "default": p.default}
+                for n, p in params.items()
+            },
+        }
+    return specs
 
 
 @dataclass
@@ -333,12 +498,13 @@ class _Recorder:
         if self._last_state.get(ctrl) == state:
             return
         self._last_state[ctrl] = state
-        device = self.stream._installation._ctrl[ctrl]
+        look = look_of(self.stream._installation._ctrl[ctrl], state)
         self.states.append({
             "t": time.monotonic() - self.t0 if t is None else t,
             "ctrl": ctrl,
             "state": state,
-            "look": look_of(device, state),
+            "look": look,
+            "hash": look_hash(look),
         })
 
     def on_push(self, record: PushRecord) -> None:
@@ -385,6 +551,7 @@ async def record(
     rec_id = f"{started_at.astimezone():%Y%m%d-%H%M%S}-{started_at.microsecond // 1000:03d}"
     path = root / (inst.cfg.name or "unnamed") / rec_id
     path.mkdir(parents=True, exist_ok=False)
+    start_hash = _hash({s["ctrl"]: s["hash"] for s in recorder.states if s["t"] == 0.0})
 
     arrays: dict[str, np.ndarray] = {}
     controllers: dict[str, dict] = {}
@@ -417,6 +584,9 @@ async def record(
             "segment_names": {str(k): v for k, v in names.items()},
             "push": last_pushes.get(ctrl),
             "output": outputs[ctrl],
+            "effects": effect_specs(
+                device, [seg for s in recorder.states if s["ctrl"] == ctrl for seg in s["look"]]
+            ),
         }
     meta = {
         "schema": SCHEMA_VERSION,
@@ -427,6 +597,8 @@ async def record(
         "seconds": seconds,
         "fps": fps,
         "layout": inst.curr_layout,
+        "look_hash": start_hash,
+        "repeat": _repeats(path.parent, start_hash),
         "view": {"name": stream.name, **stream.view.to_json()},
         "runs": {
             rid: {"ctrl": r.ctrl, "start": r.start, "stop": r.stop}
@@ -439,6 +611,7 @@ async def record(
     np.savez_compressed(path / FRAMES, **arrays)
     # The sidecar goes last: a directory with one is complete.
     atomic_write_json(path / SIDECAR, meta)
+    _index_append(path.parent, {"id": rec_id, "look_hash": start_hash, "label": label, "view": stream.name})
     empty = [c for c in ctrls if not recorder.frames[c]]
     if empty:
         warnings.warn(
@@ -455,6 +628,41 @@ async def record(
             stacklevel=3,
         )
     return Recording(path, json.loads(json.dumps(meta)), dict(arrays))
+
+
+def _index_rows(directory: Path) -> list[dict]:
+    """Return an installation's recording index, building it if missing.
+
+    The index (`index.jsonl`, one row per recording: id, look hash,
+    label, view) lets `repeat` be counted without reading every sidecar.
+    """
+    index = directory / INDEX
+    if not index.is_file():
+        rows = [
+            {"id": r.id, "look_hash": r.meta.get("look_hash"), "label": r.label, "view": r.meta["view"]["name"]}
+            for r in list_recordings(directory.name, directory.parent)
+        ]
+        if rows:
+            index.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        return rows
+    rows = []
+    for line in index.read_text().splitlines():
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            continue
+    return rows
+
+
+def _repeats(directory: Path, look: str) -> int:
+    """Return how many earlier recordings have the same canonical look."""
+    return sum(1 for row in _index_rows(directory) if row.get("look_hash") == look)
+
+
+def _index_append(directory: Path, row: dict) -> None:
+    """Add a finished recording to the installation's index."""
+    with open(directory / INDEX, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row) + "\n")
 
 
 def _shape(frame: "LiveFrame") -> tuple:

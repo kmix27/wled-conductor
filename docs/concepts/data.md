@@ -138,9 +138,11 @@ it, so old days are safe to delete.
 `recordings/<installation>/` holds one directory per recording made
 with [`ViewStream.record()`][wled_conductor.live_stream.ViewStream.record]
 or [`record_view()`][wled_conductor.installation.Installation.record_view]:
-the frames, and the look that produced them. See
-[Record it](../guides/live-view.md#record-it). Nothing in the package
-depends on them, so they're safe to delete.
+the frames, and the look that produced them, plus `index.jsonl`, one
+row per recording, from which `repeat` counts earlier recordings of
+the same look. See [Record it](../guides/live-view.md#record-it).
+Nothing in the package depends on them, so they're safe to delete;
+delete `index.jsonl` too and it's rebuilt from what's left.
 
 ## Palette cache
 

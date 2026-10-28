@@ -493,6 +493,12 @@ controller's start command is the newest of the last 50 push-log rows
 naming its identity key, kept only when a `LOOK` diff of that row's
 state against the starting state is equal. `Recording.push` is a
 `PushRecord` of kind `"recording"`, so `replay()` takes it as is.
+`canonical_look()` drops what doesn't render with the drift check's
+own rules (`effect_relevance()`, `PALETTE_COLOR_SLOTS`, `lc`), keying
+parameters by name so a hash survives slot moves between releases;
+`look_hash` hashes each controller's canonical segments at the start.
+`index.jsonl` is append-only and rebuilt from the sidecars when
+missing, so `repeat` never reads every sidecar.
 
 **Capture.** `Device.fetch_live_frame()` opens `/ws`, sends
 `{"lv": true}`, skips the JSON state message WLED sends first, and
