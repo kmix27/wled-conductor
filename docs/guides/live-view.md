@@ -80,6 +80,50 @@ Peek, say), WLED doesn't give it back, even after that client closes.
 The status line says so, and "Reclaim feed" (or `await
 stream.reclaim()`) takes it back.
 
+## Record it
+
+To keep what a stream shows, record it: every frame each controller
+sends, for as long as you ask, saved with the look that produced it.
+The stream keeps drawing while it records.
+
+```python
+--8<-- "docs/examples/live_view.py:record"
+```
+
+A recording is a directory under
+`~/.wled_conductor/recordings/<installation>/`, named by when it
+started. `frames.npz` holds each controller's frames as numpy arrays,
+with when each arrived and where each pixel sits on the view.
+`recording.json` holds everything needed to read and replay them:
+
+- the look as authored: each segment's effect and palette by name,
+  with the effect's parameters and the colors, and the command that
+  produced it when the [push log](../concepts/sync.md#the-push-log)
+  has one that still matches;
+- every state change and every push made while recording, each with
+  its time;
+- the layout, the view and its runs, and each controller's firmware
+  version, LED count, stride, and color gamma and current-limiter
+  settings.
+
+The frames are the live feed: what WLED computed, before color gamma
+and the current limiter. Global brightness doesn't change them (at 0
+the feed goes dark); segment brightness does. With a stride, only the
+LEDs the controller sent are stored. A state change is stamped when
+WLED pushes it, up to a second after the frames show it.
+
+`fps=` keeps fewer frames (about 20 a second arrive). From a script,
+[`record_view()`][wled_conductor.installation.Installation.record_view]
+opens a stream, records and closes it. List recordings, and bring a
+recorded look back:
+
+```python
+--8<-- "docs/examples/live_view.py:recordings"
+```
+
+[`Recording.load()`][wled_conductor.recording.Recording.load] opens one
+from its directory.
+
 ## Draw and bind any other shape
 
 For anything that isn't parallel strings, draw the installation as
@@ -149,6 +193,8 @@ In the config file, the view reads:
   [`bind_view()`][wled_conductor.installation.Installation.bind_view],
   [`capture_view()`][wled_conductor.installation.Installation.capture_view],
   [`stream_view()`][wled_conductor.installation.Installation.stream_view],
+  [`record_view()`][wled_conductor.installation.Installation.record_view],
+  [`Recording`][wled_conductor.recording.Recording],
   [`ViewCapture.plot()`][wled_conductor.live_view.ViewCapture.plot],
   [`View`][wled_conductor.live_view.View],
   [`Drawing`][wled_conductor.live_view.Drawing],

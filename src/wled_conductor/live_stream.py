@@ -5,7 +5,8 @@ live frame and the state WLED pushes whenever something changes, so a
 stream never polls `/json`. `ViewStream` (from
 `Installation.stream_view()`) runs a feed per controller in a view and
 redraws at a capped rate, recoloring the dots in place and redrawing
-segment labels only when segments change.
+segment labels only when segments change. `ViewStream.record()` writes
+what it streams to disk (see `wled_conductor.recording`).
 
 WLED sends its live feed to one client at a time, and the last client
 to ask keeps it: another client (an open Peek in the WLED app) takes it
@@ -25,6 +26,8 @@ import aiohttp
 
 from .live_view import LiveFrame, View, ViewCapture, _ViewPlot
 from .models import State
+from .recording import Recording
+from .recording import record as _record
 from .runs import Run
 
 if TYPE_CHECKING:
@@ -56,6 +59,8 @@ class LiveFeed:
         """State messages received since `start()`."""
         self.error: Optional[BaseException] = None
         """Why the feed ended, if it ended on an error."""
+        # Recorders: told of every frame and state as it arrives.
+        self._sinks: set = set()
         self._ws = None
         self._task: Optional[asyncio.Task] = None
         self._last_frame_at = 0.0
@@ -125,11 +130,15 @@ class LiveFeed:
                         self.frame = LiveFrame.parse(msg.data, led_count)
                         self.frame_count += 1
                         self._last_frame_at = time.monotonic()
+                        for sink in list(self._sinks):
+                            sink.on_frame(self.device.ctrl_name, self.frame)
                     elif msg.type == aiohttp.WSMsgType.TEXT:
                         data = json.loads(msg.data)
                         if isinstance(data, dict) and isinstance(data.get("state"), dict):
                             self.state = data["state"]
                             self.state_count += 1
+                            for sink in list(self._sinks):
+                                sink.on_state(self.device.ctrl_name, self.state)
                     elif msg.type in (
                         aiohttp.WSMsgType.CLOSE,
                         aiohttp.WSMsgType.CLOSED,
@@ -202,6 +211,7 @@ class ViewStream:
         self._widget = None
         self._seen: dict[str, tuple[int, int]] = {}
         self._rate_mark: tuple[float, dict[str, int]] = (time.monotonic(), {})
+        self._recording_until: Optional[float] = None
         self.rates: dict[str, float] = {}
         """`{ctrl_name: frames per second}` over the last whole second."""
 
@@ -247,6 +257,64 @@ class ViewStream:
                     "live client at a time; close any WLED UI with Peek open."
                 )
             await asyncio.sleep(0.02)
+
+    async def record(
+        self,
+        seconds: float,
+        *,
+        fps: Optional[float] = None,
+        label: Optional[str] = None,
+    ) -> Recording:
+        """Record the stream for a while, with what produced it, to disk.
+
+        Keeps every frame each controller sends (or at most `fps` a
+        second), each state WLED pushes and each push the installation
+        makes, then writes a recording under
+        `~/.wled_conductor/recordings/<installation>/` (see
+        `wled_conductor.recording`). The stream keeps running, and
+        drawing, while it records. Frames are stored as sent: with a
+        stride, the LEDs between sampled ones aren't stored.
+
+        Use it on a stream you're watching; from a script,
+        `Installation.record_view()` opens and closes one for you.
+
+        Args:
+            seconds: How long to record.
+            fps: The most frames kept per second per controller.
+                Defaults to every frame (about 20 a second).
+            label: A free-text label stored with it.
+
+        Returns:
+            The recording.
+
+        Raises:
+            LiveFeedTimeout: If a feed has no frame to start from.
+
+        Warns:
+            RuntimeWarning: For a controller that sent no frames while
+                recording (another client may hold its feed), or whose
+                frame size changed.
+
+        Example:
+            ```python
+            rec = await stream.record(10, label="rain")
+            rec.frames("t0").shape  # (190, 520, 3)
+            ```
+
+        See Also:
+            - [`Installation.replay()`][wled_conductor.installation.Installation.replay]:
+              bring back the recorded look (`replay(rec.push)`).
+            - [Live view](../guides/live-view.md#record-it)
+        """
+        self._recording_until = time.monotonic() + seconds
+        try:
+            return await _record(
+                self, seconds, fps=fps, label=label,
+                directory=self._installation._recording_dir,
+            )
+        finally:
+            self._recording_until = None
+            self._update_status()
 
     def capture(self) -> ViewCapture:
         """Return the latest frames and segments as a capture.
@@ -360,6 +428,8 @@ class ViewStream:
                 parts.append(f"{c}: {self.rates[c]:.0f} frames/s")
             else:
                 parts.append(f"{c}: connecting")
+        if self._recording_until is not None:
+            parts.append(f"recording, {max(0.0, self._recording_until - now):.0f} s left")
         self.status = "; ".join(parts)
         if self._widget is not None:
             self._status_label.value = self.status

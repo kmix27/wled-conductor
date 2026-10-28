@@ -98,7 +98,11 @@ class PushRecord:
     at: str
     """When the push finished, as a UTC ISO timestamp."""
     kind: str
-    """`"sync"`, `"sync_save"` or `"revert"`."""
+    """`"sync"`, `"sync_save"` or `"revert"`.
+
+    `"recording"` for the look at a recording's start
+    (`Recording.push`), which isn't logged.
+    """
     layout: Optional[str]
     """The installation's `curr_layout` after the push."""
     summary: str

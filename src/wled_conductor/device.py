@@ -1217,14 +1217,18 @@ class Device:
         Returns:
             The buses (also cached on `self.buses`).
         """
-        handler = WLED(self.ip)
-        try:
-            cfg = await handler.request(uri=API.CFG, method="GET")
-        finally:
-            await handler.close()
+        cfg = await self._fetch_cfg()
         ins = ((cfg.get("hw") or {}).get("led") or {}).get("ins") or []
         self.buses = [Bus.from_json(b) for b in ins]
         return self.buses
+
+    async def _fetch_cfg(self) -> dict:
+        """Fetch the controller's whole configuration, `GET /json/cfg`."""
+        handler = WLED(self.ip)
+        try:
+            return await handler.request(uri=API.CFG, method="GET")
+        finally:
+            await handler.close()
 
     def bus_for_index(self, global_index: int) -> Bus:
         """Return the physical bus that drives a global pixel index.

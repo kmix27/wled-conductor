@@ -45,6 +45,23 @@ async def stream(inst: Installation):
     await stream.stop()
 
 
+async def record(inst: Installation):
+    # --8<-- [start:record]
+    await inst.seg(fx=inst.fx.Rainbow(speed=40), pal=inst.palettes.Lava).sync()
+    stream = await inst.stream_view("columns")
+    rec = await stream.record(10, label="rainbow lava")  # every frame, for 10 seconds
+    print(rec.frames("p0").shape[1:])  # (400, 3) -- per frame: 400 pixels, RGB
+    look = rec.meta["states"][0]["look"][0]  # p0's first segment, at the start
+    print(look["fx"], look["pal"]["name"])
+    # {'key': 'Rainbow', 'name': 'Rainbow', 'params': {'speed': 40, 'size': 128}} Lava
+    # --8<-- [end:record]
+    await stream.stop()
+    # --8<-- [start:recordings]
+    print(len(inst.recordings()))  # 1
+    await inst.replay(rec.push).sync()  # the look it recorded, back on
+    # --8<-- [end:recordings]
+
+
 async def svg(inst: Installation):
     # --8<-- [start:svg]
     from wled_conductor import Drawing

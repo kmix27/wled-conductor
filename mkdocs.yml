@@ -141,6 +141,7 @@ nav:
           - Palette reference: api/palette_defs.md
           - Live view: api/live_view.md
           - Live stream: api/live_stream.md
+          - Recording: api/recording.md
           - Models: api/models.md
           - Colors: api/colors.md
           - Named colors: api/named_colors.md

@@ -78,6 +78,7 @@ from wled_conductor.palette_sync import SyncedPaletteStore
 from wled_conductor.palettes import _FALLBACK_KEY, Palette, _palette_fix, _palette_key
 from wled_conductor.device_state import DeviceStateStore
 from wled_conductor.push_log import PushedController, PushLog, PushRecord, PushRecords
+from wled_conductor.recording import Recording, Recordings, list_recordings
 from wled_conductor.config import InstallationConfig, LayoutEntry, stem_tags
 from wled_conductor.colors import Color
 from wled_conductor.named_colors import Colors
@@ -152,6 +153,8 @@ class Installation:
                 Defaults to an empty config.
             push_log_dir (optional): Root directory of the push log.
                 Defaults to `~/.wled_conductor/push_log/`.
+            recording_dir (optional): Root directory of recordings.
+                Defaults to `~/.wled_conductor/recordings/`.
         """
         self._ctrl: dict[str, Device] = kwargs["ctrl"]
         self.ctrl: list[Device] = []
@@ -244,6 +247,9 @@ class Installation:
         `save_cfg()` has run (`cfg.path`).
         """
         self._push_log_dir: Optional[Path] = kwargs.get("push_log_dir")
+        self._recording_dir: Optional[Path] = kwargs.get("recording_dir")
+        # Recordings in progress: each push is told to them.
+        self._recorders: set = set()
 
     def _available_preset_sync_slots(self, ctrl_names=None) -> set:
         """Return preset ids free on every targeted controller.
@@ -307,6 +313,7 @@ class Installation:
         synced_palette_store_path: Optional[Path] = None,
         device_state_path: Optional[Path] = None,
         push_log_dir: Optional[Path] = None,
+        recording_dir: Optional[Path] = None,
     ) -> "Installation":
         """Connect to every enabled controller in a config.
 
@@ -354,6 +361,8 @@ class Installation:
                 to `~/.wled_conductor/device_state.json`.
             push_log_dir: Where the push log is kept. Defaults to
                 `~/.wled_conductor/push_log/`.
+            recording_dir: Where recordings are written. Defaults to
+                `~/.wled_conductor/recordings/`.
 
         Returns:
             The installation.
@@ -413,6 +422,7 @@ class Installation:
             device_state=device_state,
             cfg=cfg,
             push_log_dir=push_log_dir,
+            recording_dir=recording_dir,
         )
         inst.failed = failed
         for ctr_name, lc in layouts_conf_by_ctrl.items():
@@ -508,6 +518,8 @@ class Installation:
                 to `~/.wled_conductor/device_state.json`.
             push_log_dir (optional): Passed to `create()`. Defaults to
                 `~/.wled_conductor/push_log/`.
+            recording_dir (optional): Passed to `create()`. Defaults to
+                `~/.wled_conductor/recordings/`.
 
         Returns:
             The installation, backed by the config file.
@@ -1906,6 +1918,81 @@ class Installation:
             raise
         return stream
 
+    async def record_view(
+        self,
+        name: str,
+        seconds: float,
+        *,
+        fps: Optional[float] = None,
+        label: Optional[str] = None,
+        timeout: float = 3.0,
+    ) -> Recording:
+        """Record a view for a while, with what produced it, to disk.
+
+        Opens a stream of the view (nothing is drawn), records it with
+        `ViewStream.record()`, and closes it again. Read-only. Pushes
+        made while it records (from another task) are recorded too.
+
+        Use it from a script; to record a stream you're already
+        watching, call its `record()` instead, since WLED feeds one
+        client at a time.
+
+        Args:
+            name: The view's name in `cfg.views`.
+            seconds: How long to record.
+            fps: The most frames kept per second per controller.
+                Defaults to every frame (about 20 a second).
+            label: A free-text label stored with it.
+            timeout: Seconds to wait for every controller's first frame.
+
+        Returns:
+            The recording.
+
+        Raises:
+            KeyError: If there's no view of that name.
+            ValueError: If a stroke names a run that the recorded
+                boundaries don't produce.
+            LiveFeedTimeout: If a controller sends no frame in time.
+
+        Warns:
+            RuntimeWarning: For a controller in the view that isn't
+                connected, one that sent no frames while recording, or
+                one whose frame size changed.
+
+        Example:
+            ```python
+            rec = await inst.record_view("columns", 10, label="rain")
+            ```
+
+        See Also:
+            - [`recordings()`][recordings]: list them.
+            - [`replay()`][replay]: bring back the recorded look.
+            - [Live view](../guides/live-view.md#record-it)
+        """
+        stream = await self.stream_view(name, timeout=timeout)
+        try:
+            return await stream.record(seconds, fps=fps, label=label)
+        finally:
+            await stream.stop()
+
+    def recordings(self, last: Optional[int] = 20) -> Recordings:
+        """Return the most recent recordings, oldest first.
+
+        Printed, each is one line: its id, label, view, length and frame
+        counts.
+
+        Args:
+            last: How many to return. `None` returns every one.
+
+        Returns:
+            The recordings, a list of `Recording`s.
+
+        See Also:
+            - [`record_view()`][record_view]: make one.
+            - [Live view](../guides/live-view.md#record-it)
+        """
+        return list_recordings(self.cfg.name or "unnamed", self._recording_dir, last=last)
+
     async def _view_runs(self, name: str, caller: str) -> tuple[View, list[str], dict[str, Run]]:
         """Look up a view, its connected controllers and the runs it binds.
 
@@ -3083,6 +3170,8 @@ class Installation:
         record = PushRecord.new(
             kind, self.curr_layout, self._look_summary(devices), controllers, save=save
         )
+        for recorder in list(self._recorders):
+            recorder.on_push(record)
         log = self._push_log
         try:
             log.append(record)

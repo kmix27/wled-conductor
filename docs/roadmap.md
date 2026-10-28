@@ -118,34 +118,24 @@ place.
     selectors, distance-based effects, or generated ledmaps (order runs
     left to right for a sweep; rasterize the view into a 2D ledmap so
     WLED's 2D effects play across the house).
-- **Recording a stream.** Capture a `ViewStream` to disk together with
-  what produced it, as training data for tools outside the package
-  (see the sweep item below). A recording is a directory: frames as a
-  `(time, pixels, 3)` uint8 array per controller with timestamps (an
-  `.npz`), plus a JSON sidecar holding everything needed to interpret
-  and replay it:
-  - the look as authored: effect and palette by name with their
-    parameter values (`Effect`/`Palette` values, not ids, since ids
-    differ between firmware versions and controllers), colors, the
-    command actually sent, and the full pushed state at the start and
-    on every change during the recording;
-  - context: the layout, the view (strokes and runs, so pixels map to
-    positions), each controller's firmware version, LED count and
-    stride, global `bri`, and its color gamma and current-limiter
-    settings (the feed is pre-gamma, so these say how far the LEDs
-    differed from it).
-  The command is the part to get right first: it's what makes a sample
-  replayable at full brightness for judging, and what a recommendation
-  maps back to. Frames are the features. At ~19 frames/s, 520 pixels
-  and 2 controllers, raw frames are ~3.5 MB a minute, so recordings
-  take a frame-rate cap and a duration. Open: one file format for both
-  single recordings and a sweep's many (one directory per sample plus
-  an index, probably); how long a transition and settle time to skip
-  before frames count; whether to record `stride` gaps as they are or
-  interpolated (as they are: never store invented pixels).
+- **Recording a stream: what's left.** `ViewStream.record()` and
+  `record_view()` write a view's frames (`.npz`, as sent, stride gaps
+  left out) and a sidecar with the look by name, the command where the
+  push log still matches, every state change and push while recording,
+  and per-controller firmware, stride, gamma and limiter settings.
+  Measured on the tree (WLED 16.0.1): 19 frames/s per controller, and
+  about 85 KB for 5 seconds of both controllers, compressed. Remaining:
+  - *Playback:* a recorded frame back as a `ViewCapture` to plot, and
+    a recording played through the stream's figure.
+  - *Long recordings* buffer every frame in memory until the end;
+    write in chunks if recordings get long.
+  - *Current draw:* the sidecar records the limiter's settings, not
+    whether it was limiting. WLED's `info.leds.pwr` (estimated mA)
+    arrives with every state push and could be kept alongside.
+  - Not yet used in a notebook alongside an `ipympl` stream's redraws.
 - **Parameter sweep helpers: invisible harvesting.** Run many looks in
-  turn, each recorded as above, without the installation visibly
-  changing. The live feed reflects the effect render whatever the
+  turn, each recorded with `ViewStream.record()`, without the
+  installation visibly changing. The live feed reflects the effect render whatever the
   global brightness, as long as it isn't 0 (and `on` is true), so a
   sweep can run at `bri=1` during the day. Shape: a sweep takes any
   iterable of looks (`Effect` values with parameters, palettes,
@@ -164,7 +154,11 @@ place.
   their results may later come back as simple rules (e.g. parameter
   ranges that work per effect). Still open: fixed dwell vs.
   wait-for-advance vs. a live widget slider for manual sweeps, which
-  the same machinery serves.
+  the same machinery serves; how a sweep groups its recordings (a
+  sweep directory with an index, probably, each sample a recording as
+  today); and how long a transition and settle time to wait before
+  recording (recordings stamp every push and state change, so a
+  consumer can also trim afterwards).
 - **Cross-controller effect timebase sync.** WLED's `tb` field and UDP
   sync groups need research.
 - **Matching independently created custom palettes.** Detect

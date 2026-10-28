@@ -25,6 +25,7 @@ and trade-offs. For exact signatures, read the source or the
 | `boundary_finder.py` | `BoundaryIndexStore`, `DeviceIdentity`, `BusIdentity` |
 | `runs.py` | `Run`: a named boundary-to-boundary LED range on one bus |
 | `live_stream.py` | `LiveFeed` (one controller's long-lived feed), `ViewStream` (a view drawn live) |
+| `recording.py` | `Recording`: a stream's frames (`.npz`) and the look that produced them (JSON sidecar) |
 | `live_view.py` | `View`/`Stroke` (a bound drawing), `Drawing` (unbound lines, SVG import), `ViewBinding` (binding logic), `LiveFrame` (one live-feed frame), `ViewCapture` (frames placed on a view; the plot) |
 | `palette_index.py`, `palette_sync.py`, `preset_sync.py` | Palette cache and synced palette/preset records |
 | `tag_query.py` | The `where_tags` parser |
@@ -474,6 +475,22 @@ since an open Peek would then trade the feed back and forth. Both
 `capture_view()` and the stream name segments through
 `Installation._live_layout()`: the applied layout's names, only while
 the live segment ids and bounds still match what was applied.
+
+**Recording.** `ViewStream.record()` attaches a `_Recorder` to each
+`LiveFeed` (`LiveFeed._sinks`), which hands it every frame and state
+message as it arrives, so frames between redraws aren't missed; the
+installation hands it every logged push (`Installation._recorders`,
+from `_log_push()`). The gamma and limiter settings (`/json/cfg`'s
+`light.gc` and `hw.led`) are fetched before the recorder attaches,
+since a request in flight stops frames. The `fps` cap keeps a frame
+when it falls due on a grid of `1/fps`, so arrival jitter can't push
+the rate over the cap. Frames are buffered in memory and written at
+the end with `np.savez_compressed()`; the sidecar is written last and
+atomically, so a directory with a sidecar is complete. Each
+controller's start command is the newest of the last 50 push-log rows
+naming its identity key, kept only when a `LOOK` diff of that row's
+state against the starting state is equal. `Recording.push` is a
+`PushRecord` of kind `"recording"`, so `replay()` takes it as is.
 
 **Capture.** `Device.fetch_live_frame()` opens `/ws`, sends
 `{"lv": true}`, skips the JSON state message WLED sends first, and

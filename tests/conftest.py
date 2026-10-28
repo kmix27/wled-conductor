@@ -564,6 +564,10 @@ def fake_wled(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "wled_conductor.push_log.DEFAULT_DIR", tmp_path / ".wled_conductor" / "push_log"
     )
+    # ...and recordings: ViewStream.record() writes under it.
+    monkeypatch.setattr(
+        "wled_conductor.recording.DEFAULT_DIR", tmp_path / ".wled_conductor" / "recordings"
+    )
     # ...and the installation config files: load()/
     # save_cfg()/persist=True default to ~/.wled_conductor/installations/.
     monkeypatch.setattr(
