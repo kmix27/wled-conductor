@@ -118,9 +118,53 @@ place.
     selectors, distance-based effects, or generated ledmaps (order runs
     left to right for a sweep; rasterize the view into a 2D ledmap so
     WLED's 2D effects play across the house).
-- **Parameter sweep helpers** over effect values: `EffectParam` gives
-  each control's slot, range and default. Open: fixed dwell vs.
-  wait-for-advance vs. a live widget slider.
+- **Recording a stream.** Capture a `ViewStream` to disk together with
+  what produced it, as training data for tools outside the package
+  (see the sweep item below). A recording is a directory: frames as a
+  `(time, pixels, 3)` uint8 array per controller with timestamps (an
+  `.npz`), plus a JSON sidecar holding everything needed to interpret
+  and replay it:
+  - the look as authored: effect and palette by name with their
+    parameter values (`Effect`/`Palette` values, not ids, since ids
+    differ between firmware versions and controllers), colors, the
+    command actually sent, and the full pushed state at the start and
+    on every change during the recording;
+  - context: the layout, the view (strokes and runs, so pixels map to
+    positions), each controller's firmware version, LED count and
+    stride, global `bri`, and its color gamma and current-limiter
+    settings (the feed is pre-gamma, so these say how far the LEDs
+    differed from it).
+  The command is the part to get right first: it's what makes a sample
+  replayable at full brightness for judging, and what a recommendation
+  maps back to. Frames are the features. At ~19 frames/s, 520 pixels
+  and 2 controllers, raw frames are ~3.5 MB a minute, so recordings
+  take a frame-rate cap and a duration. Open: one file format for both
+  single recordings and a sweep's many (one directory per sample plus
+  an index, probably); how long a transition and settle time to skip
+  before frames count; whether to record `stride` gaps as they are or
+  interpolated (as they are: never store invented pixels).
+- **Parameter sweep helpers: invisible harvesting.** Run many looks in
+  turn, each recorded as above, without the installation visibly
+  changing. The live feed reflects the effect render whatever the
+  global brightness, as long as it isn't 0 (and `on` is true), so a
+  sweep can run at `bri=1` during the day. Shape: a sweep takes any
+  iterable of looks (`Effect` values with parameters, palettes,
+  colors), not a fixed grid, so the caller can pass a grid, random or
+  Latin-hypercube samples, or whatever an outside model asks for next;
+  per look it pushes the look, waits out the transition, records for a
+  dwell, and moves on. Sets `bri` (and anything else it changes) back
+  afterwards with `snapshot()`/`restore()`, resumes after an
+  interruption by skipping looks already recorded, and keeps a sweep
+  log. `EffectParam` gives each control's slot, range and default to
+  build looks from. The full space is far too big to grid (effects x
+  five sliders x three options x ~70 palettes x colors), which is why
+  sampling and outside guidance matter more than exhaustive sweeps.
+  Out of scope for the package: the rating interface, the learning,
+  and the recommendation engine. They consume recordings by their ids;
+  their results may later come back as simple rules (e.g. parameter
+  ranges that work per effect). Still open: fixed dwell vs.
+  wait-for-advance vs. a live widget slider for manual sweeps, which
+  the same machinery serves.
 - **Cross-controller effect timebase sync.** WLED's `tb` field and UDP
   sync groups need research.
 - **Matching independently created custom palettes.** Detect
@@ -175,6 +219,17 @@ place.
 
 ## Needs real-hardware confirmation
 
+- What the live feed shows relative to the LEDs. Measured on the tree
+  (`wled_tree_probe.py brightness`, a solid segment): global `bri` 255,
+  128 and 1 all give the same feed colors; `bri` 0 turns the light off
+  (`on: false`) and the feed goes black, as with `on: false` itself.
+  Segment `bri` is in the feed, but not linearly (128 gave 78% of each
+  channel). Color gamma correction (2.8 on the tree) is applied after
+  the feed, so the feed shows pre-gamma colors and a recording must
+  store the gamma setting for anyone judging what the LEDs looked like.
+  The current limiter is off on the tree (`maxpwr` 0), so its effect
+  on the feed is untested. Still to confirm: whether `bri=1` is dark to
+  the eye at night, and how transitions show in the feed.
 - `bind_view()` end to end. The chase, binding moving it to the next
   run, and the release are confirmed on the tree (`wled_tree_probe.py
   chase`); the widget itself is tested only against fakes. Never used
