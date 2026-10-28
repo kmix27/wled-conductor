@@ -110,7 +110,10 @@ Not every difference is a problem. Each field difference carries a
 
 The verdict depends on context. A dormant parameter (one the running
 effect doesn't use, per WLED's own effect metadata) is `IGNORE`, but
-only when the metadata positively says so. Missing information never
+only when the metadata positively says so. A color slot the effect
+doesn't declare still counts under a palette built from the segment's
+colors (`* Color 1`, `* Colors 1&2`, `* Color Gradient`, `* Colors
+Only`), since the palette draws from it. Missing information never
 hides a difference, because a false alarm is visible and a false "all
 clear" is not.
 

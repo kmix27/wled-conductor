@@ -97,7 +97,9 @@ per-field records with verdicts. `segment_diff.py` is pure: no I/O, no
   positively says the field is dormant (effect metadata or `lc`).
   Missing context compares and says relevance is unknown. Dormancy is
   checked before "not reported"/"unresolvable". An undeclared effect
-  gets WLED's own UI fallback. When the effect itself changed, a change
+  gets WLED's own UI fallback. A color slot is also live when the
+  effect uses a palette and the palette is one of the color-built ids
+  2-5 (`PALETTE_COLOR_SLOTS`); fxdata doesn't declare that path. When the effect itself changed, a change
   to something the new effect uses is `INFO`.
 - **`DiffContext`** is built from one `/json` response: version, LED
   count, matrix, name-length cap, effect metadata, palette

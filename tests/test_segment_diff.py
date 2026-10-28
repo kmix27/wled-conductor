@@ -171,7 +171,7 @@ def test_live_missing_metadata_never_suppresses():
 
 def test_live_effect_change_reports_new_effects_fields_as_info():
     a = live_seg(fx=1, pal=0, sx=10, col=[[1, 1, 1], [0, 0, 0], [0, 0, 0]])
-    b = live_seg(fx=2, pal=5, sx=20, col=[[2, 2, 2], [0, 0, 0], [3, 3, 3]])  # Blink -> Breathe
+    b = live_seg(fx=2, pal=9, sx=20, col=[[2, 2, 2], [0, 0, 0], [3, 3, 3]])  # Blink -> Breathe
     d = diff_segments(a, b, LIVE, ctx())
     assert d["fx"].verdict is Verdict.DRIFT and d["fx"].reason == "Blink -> Breathe"
     assert d["pal"].verdict is Verdict.INFO and "along with the effect" in d["pal"].reason
@@ -180,6 +180,49 @@ def test_live_effect_change_reports_new_effects_fields_as_info():
     assert d["col[2]"].verdict is Verdict.IGNORE  # Breathe doesn't use slot 2
     back = diff_segments(b, a, LIVE, ctx())  # Breathe -> Blink: Blink has no palette
     assert back["pal"].verdict is Verdict.IGNORE
+
+
+# Rainbow uses a palette and declares no colour slots.
+PAL_EFFECTS = parse_effects(["Solid", "Blink", "Breathe", "Rainbow"], ["", "!,!;;;1", "!,!;!,!;!;1", "!,Size;;!"])
+RED, BLUE = [255, 0, 0], [0, 0, 255]
+
+
+@pytest.mark.parametrize(
+    "pal, used",
+    [(2, {0}), (3, {0, 1}), (4, {0, 1, 2}), (5, {0, 1, 2}), (6, set()), (0, set())],
+)
+def test_colour_slots_count_when_a_colour_palette_draws_from_them(pal, used):
+    """Palettes 2-5 are built from the segment's colours, so an effect that
+    uses a palette shows those slots even though it declares none."""
+    for slot in range(3):
+        col = [RED, RED, RED]
+        col[slot] = BLUE
+        d = diff_segments(
+            live_seg(fx=3, pal=pal, col=[RED, RED, RED]), live_seg(fx=3, pal=pal, col=col),
+            LIVE, ctx(effects=PAL_EFFECTS),
+        )
+        rec = d[f"col[{slot}]"]
+        if slot in used:
+            assert rec.verdict is Verdict.DRIFT and f"palette {pal}" in rec.reason
+        else:
+            assert rec.verdict is Verdict.IGNORE
+
+
+def test_colour_palette_slots_add_to_the_effects_own():
+    # Breathe declares slots 0-1; "* Color Gradient" also draws from slot 2.
+    a = live_seg(fx=2, pal=4, col=[RED, RED, RED])
+    b = live_seg(fx=2, pal=4, col=[RED, RED, BLUE])
+    assert diff_segments(a, b, LIVE, ctx(effects=PAL_EFFECTS))["col[2]"].verdict is Verdict.DRIFT
+
+
+def test_colour_palette_slots_after_an_effect_change_follow_the_new_effect():
+    blink = live_seg(fx=1, pal=3, col=[RED, RED, RED])
+    rainbow = live_seg(fx=3, pal=3, col=[RED, BLUE, RED])
+    to_rainbow = diff_segments(blink, rainbow, LIVE, ctx(effects=PAL_EFFECTS))
+    assert to_rainbow["col[1]"].verdict is Verdict.INFO  # Rainbow draws it through palette 3
+    # Blink uses no palette, so palette 3 draws nothing from slot 1.
+    to_blink = diff_segments(rainbow, blink, LIVE, ctx(effects=PAL_EFFECTS))
+    assert to_blink["col[1]"].verdict is Verdict.IGNORE
 
 
 def test_live_audio_si_only_matters_for_audio_effects():

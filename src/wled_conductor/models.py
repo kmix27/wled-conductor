@@ -252,8 +252,8 @@ class Segment:
     `ColorUtils.normalize_col()` on construction and on `update()`. A
     bare `Color`/`Colors` member/hex string (not wrapped in a list) is
     treated as a single slot. Diff: appearance, per slot, gated on the
-    active effect's use of the slot and on `lc`; layout n/a, look drift,
-    live drift.
+    active effect's use of the slot (directly, or through a palette built
+    from segment colors) and on `lc`; layout n/a, look drift, live drift.
     """
     fx: Optional[Union[int, str]] = field(default=None)
     """Active effect ID (0 to fxcount-1), `"~"`/`"~-"` to step, `"r"` random.

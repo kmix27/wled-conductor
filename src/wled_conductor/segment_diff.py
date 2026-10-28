@@ -32,7 +32,9 @@ at all).
 
 Context may only suppress a difference when it positively says the field
 is dormant (effect metadata says the effect doesn't use it, or `lc` says
-the segment has no RGB). Missing context never suppresses: the field is
+the segment has no RGB). A color slot is also in use when the effect
+uses a palette and the palette is one built from the segment's colors
+(`PALETTE_COLOR_SLOTS`), whatever slots the effect declares. Missing context never suppresses: the field is
 compared and the reason says its relevance is unknown, since a false
 drift is visible while a false ignore is silent.
 
@@ -136,6 +138,20 @@ STRUCTURAL_2D: tuple[str, ...] = ("startY", "stopY", "rY", "mY", "tp", "m12")
 
 EFFECT_PARAMS: tuple[str, ...] = ("sx", "ix", "c1", "c2", "c3", "o1", "o2", "o3")
 """Effect parameters whose relevance depends on the active effect."""
+
+PALETTE_COLOR_SLOTS: dict[int, frozenset[int]] = {
+    2: frozenset({0}),
+    3: frozenset({0, 1}),
+    4: frozenset({0, 1, 2}),
+    5: frozenset({0, 1, 2}),
+}
+"""`{palette_id: color slots}` for the palettes built from segment colors.
+
+`"* Color 1"` (2) draws from slot 0, `"* Colors 1&2"` (3) from slots 0
+and 1, `"* Color Gradient"` (4) and `"* Colors Only"` (5) from all
+three. Under these, an effect that uses a palette shows the slots even
+when it declares none. The ids are the same on every firmware version.
+"""
 
 # Light-capability bits (lc): bit0 RGB, bit1 white, bit2 CCT.
 LC_RGB, LC_WHITE, LC_CCT = 0x01, 0x02, 0x04
@@ -1103,13 +1119,18 @@ def _diff_colors(a: Segment, b: Segment, base: Verdict, ctx_a: DiffContext, ctx_
         return []
     out: list[FieldDiff] = []
     cap = _cap_both(a, b, ctx_a, ctx_b, LC_RGB | LC_WHITE)
+    # After an effect change only side b's palette renders; otherwise either side's may.
+    pals = [b.pal] if same_effect is False else [a.pal, b.pal]
+    pal_slots = {
+        i: pal for pal in pals if isinstance(pal, int) for i in PALETTE_COLOR_SLOTS.get(pal, ())
+    } if relevance is not None and relevance.palette else {}
     for i in range(3):
         va = _norm_color_slot(ca[i]) if isinstance(ca, (list, tuple)) and i < len(ca) else None
         vb = _norm_color_slot(cb[i]) if isinstance(cb, (list, tuple)) and i < len(cb) else None
         if _colors_equal(va, vb):
             continue
         fname = f"col[{i}]"
-        verdict, why = _color_slot_gate(i, base, cap, same_effect, relevance)
+        verdict, why = _color_slot_gate(i, base, cap, same_effect, relevance, pal_slots.get(i))
         if verdict is Verdict.IGNORE:  # dormant beats unresolvable/not-reported
             out.append(FieldDiff(fname, Category.APPEARANCE, verdict, va, vb, why))
             continue
@@ -1128,17 +1149,23 @@ def _diff_colors(a: Segment, b: Segment, base: Verdict, ctx_a: DiffContext, ctx_
 
 
 def _color_slot_gate(i: int, base: Verdict, cap: Optional[bool], same_effect: Optional[bool],
-                     relevance: Optional[EffectRelevance]) -> tuple[Verdict, str]:
-    """Gate one color slot on capability and effect use."""
+                     relevance: Optional[EffectRelevance], palette: Optional[int] = None) -> tuple[Verdict, str]:
+    """Gate one color slot on capability, effect use and palette use.
+
+    `palette` is the color-built palette that draws from the slot, if any.
+    """
     if cap is False:
         return Verdict.IGNORE, "segment has neither RGB nor white (lc); WLED ignores col"
     if same_effect is False:
-        return _changed_with_effect(relevance is not None and i in relevance.colors, relevance)
+        used = relevance is not None and (i in relevance.colors or palette is not None)
+        return _changed_with_effect(used, relevance)
     if relevance is None:
         return base, "effect metadata unavailable -- slot relevance unknown"
-    if i not in relevance.colors:
-        return Verdict.IGNORE, "the active effect doesn't use this colour slot"
-    return base, "" if relevance.declared else "effect declares no metadata; UI shows this slot"
+    if i in relevance.colors:
+        return base, "" if relevance.declared else "effect declares no metadata; UI shows this slot"
+    if palette is not None:
+        return base, f"palette {palette} is built from this slot"
+    return Verdict.IGNORE, "the active effect doesn't use this colour slot"
 
 
 # --- state-level ---------------------------------------------------------------
