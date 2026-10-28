@@ -48,6 +48,27 @@ all back together:
 A revert is itself recorded, so a second `revert()` undoes the first.
 Use `revert(steps=n)` to go further back.
 
+## Bring back an earlier look
+
+`revert()` only reaches back through this session. To recover any look
+you pushed, even days ago or one whose `sync_save()` didn't take, find
+it in the push log and replay it:
+
+```python
+--8<-- "docs/examples/operations.py:recover"
+```
+
+Each line is one push, numbered back from the newest. Queue the one you
+want with [`replay()`][wled_conductor.installation.Installation.replay],
+then push it, or save it as a preset straight away:
+
+```python
+--8<-- "docs/examples/operations.py:replay"
+```
+
+[The push log](../concepts/sync.md#the-push-log) explains what's
+recorded.
+
 ## Refresh from the hardware
 
 The local model only changes when you change it. To pick up changes made

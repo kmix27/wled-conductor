@@ -560,6 +560,10 @@ def fake_wled(monkeypatch, tmp_path):
         "wled_conductor.device_state.DEFAULT_STORE_PATH",
         tmp_path / ".wled_conductor" / "device_state.json",
     )
+    # ...and the push log: every Installation.sync() appends to it.
+    monkeypatch.setattr(
+        "wled_conductor.push_log.DEFAULT_DIR", tmp_path / ".wled_conductor" / "push_log"
+    )
     # ...and the installation config files: load()/
     # save_cfg()/persist=True default to ~/.wled_conductor/installations/.
     monkeypatch.setattr(

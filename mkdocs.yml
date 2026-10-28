@@ -149,6 +149,7 @@ nav:
           - Config: api/config.md
           - Layout plan: api/layout_plan.md
           - Device state: api/device_state.md
+          - Push log: api/push_log.md
           - Boundary index: api/boundary_finder.md
           - Runs: api/runs.md
           - Palette index: api/palette_index.md

@@ -77,6 +77,7 @@ from wled_conductor.palette_defs import BUILTIN_PALETTES, Palettes
 from wled_conductor.palette_sync import SyncedPaletteStore
 from wled_conductor.palettes import _FALLBACK_KEY, Palette, _palette_fix, _palette_key
 from wled_conductor.device_state import DeviceStateStore
+from wled_conductor.push_log import PushedController, PushLog, PushRecord, PushRecords
 from wled_conductor.config import InstallationConfig, LayoutEntry, stem_tags
 from wled_conductor.colors import Color
 from wled_conductor.named_colors import Colors
@@ -89,7 +90,10 @@ from wled_conductor.live_view import Drawing, View, ViewCapture, check_segment_o
 from wled_conductor.models import Segment, State
 from wled_conductor.runs import Run, runs_for_bus
 from wled_conductor.segment_diff import (
+    FIELD_RULES,
+    STATE_RULES,
     Category,
+    DiffKind,
     LayoutDriftReport,
     LayoutDriftReports,
     compare_layout,
@@ -97,6 +101,18 @@ from wled_conductor.segment_diff import (
     layout_entries_changes,
 )
 from wled_conductor.tag_query import parse_tag_query
+
+
+# What replay() queues from a logged state: segment fields that make up a
+# look (selection and the UI-only segment set excluded), geometry only when
+# no layout is staged, and the global look fields.
+_REPLAY_GEOMETRY = tuple(
+    k for k, r in FIELD_RULES.items() if r.category is Category.GEOMETRY
+) + ("n",)
+_REPLAY_SEG_FIELDS = tuple(
+    k for k in FIELD_RULES if k not in _REPLAY_GEOMETRY and k not in ("sel", "set")
+)
+_REPLAY_STATE = tuple(k for k, rules in STATE_RULES.items() if DiffKind.LOOK in rules)
 
 
 class Installation:
@@ -134,6 +150,8 @@ class Installation:
                 Defaults to one at `~/.wled_conductor/device_state.json`.
             cfg (optional): The `InstallationConfig` this was built from.
                 Defaults to an empty config.
+            push_log_dir (optional): Root directory of the push log.
+                Defaults to `~/.wled_conductor/push_log/`.
         """
         self._ctrl: dict[str, Device] = kwargs["ctrl"]
         self.ctrl: list[Device] = []
@@ -225,6 +243,7 @@ class Installation:
         layouts too big to register. File-backed once `load()` or
         `save_cfg()` has run (`cfg.path`).
         """
+        self._push_log_dir: Optional[Path] = kwargs.get("push_log_dir")
 
     def _available_preset_sync_slots(self, ctrl_names=None) -> set:
         """Return preset ids free on every targeted controller.
@@ -287,6 +306,7 @@ class Installation:
         synced_preset_store_path: Optional[Path] = None,
         synced_palette_store_path: Optional[Path] = None,
         device_state_path: Optional[Path] = None,
+        push_log_dir: Optional[Path] = None,
     ) -> "Installation":
         """Connect to every enabled controller in a config.
 
@@ -332,6 +352,8 @@ class Installation:
                 `~/.wled_conductor/synced_palettes.json`.
             device_state_path: Where applied layouts are stored. Defaults
                 to `~/.wled_conductor/device_state.json`.
+            push_log_dir: Where the push log is kept. Defaults to
+                `~/.wled_conductor/push_log/`.
 
         Returns:
             The installation.
@@ -390,6 +412,7 @@ class Installation:
             synced_palette_store=synced_palettes,
             device_state=device_state,
             cfg=cfg,
+            push_log_dir=push_log_dir,
         )
         inst.failed = failed
         for ctr_name, lc in layouts_conf_by_ctrl.items():
@@ -483,6 +506,8 @@ class Installation:
                 Defaults to `~/.wled_conductor/synced_palettes.json`.
             device_state_path (optional): Passed to `create()`. Defaults
                 to `~/.wled_conductor/device_state.json`.
+            push_log_dir (optional): Passed to `create()`. Defaults to
+                `~/.wled_conductor/push_log/`.
 
         Returns:
             The installation, backed by the config file.
@@ -2174,11 +2199,26 @@ class Installation:
                 every controller has finished. Further failures are
                 reported in a `RuntimeWarning`.
 
+        Each push that sends something is logged (see `push_log()`).
+
         See Also:
             - [`demo_sync()`][demo_sync]: push, hold, then revert.
             - [`sync_save()`][sync_save]: push and save as a preset.
             - [`revert()`][revert]: step back.
+            - [`push_log()`][push_log]: every look pushed, replayable.
             - [Queue, sync and history](../concepts/sync.md)
+        """
+        return await self._sync()
+
+    async def _sync(self, save: Optional[dict] = None) -> list:
+        """Push every controller's pending diff and log the push.
+
+        Args:
+            save: `{"id": ..., "name": ...}` when the push is a
+                `sync_save()`, for its log row.
+
+        Returns:
+            Each controller's `update()` result, in `ctrl` order.
         """
         preset_loads = {
             c.ctrl_name: c.state.ps for c in self.ctrl if "ps" in c.state._updated
@@ -2198,6 +2238,11 @@ class Installation:
         if adopted and len(adopted) == len(loaded) and len(set(adopted)) == 1:
             self.curr_layout = adopted[0]
         self._rebuild_seg_idx()
+        self._log_push(
+            "sync_save" if save else "sync",
+            [c for c, r in zip(self.ctrl, results) if not isinstance(r, BaseException)],
+            save=save,
+        )
         errors = [r for r in results if isinstance(r, BaseException)]
         if errors:
             if len(errors) > 1:
@@ -2448,7 +2493,7 @@ class Installation:
             self._ctrl[n].set_state_kwargs(
                 psave=_id, n=full_name, sb=save_segment_bounds, ib=save_brightness
             )
-        await self.sync()
+        await self._sync(save={"id": _id, "name": full_name})
 
         mismatched = [
             n for n in targets
@@ -2824,7 +2869,6 @@ class Installation:
 
         return PaletteBuilder(self, stops, name=name, targets=targets, slot=slot)
 
-    @gather_await
     async def revert(self, steps: int = 1):
         """Step every controller back through `state_history`, concurrently.
 
@@ -2841,9 +2885,13 @@ class Installation:
         See Also:
             - [`demo_sync()`][demo_sync]: push, hold, then revert
               automatically.
+            - [`replay()`][replay]: bring back any logged look, not just
+              recent states.
             - [Queue, sync and history](../concepts/sync.md#history)
         """
-        return [c.revert(steps) for c in self.ctrl]
+        results = await asyncio.gather(*(c.revert(steps) for c in self.ctrl))
+        self._log_push("revert", list(self.ctrl))
+        return results
 
     async def demo_sync(self, seconds: int = 10) -> None:
         """Push queued changes, hold them for a while, then revert.
@@ -2868,6 +2916,215 @@ class Installation:
             await asyncio.sleep(seconds)
         finally:
             await self.revert()
+
+    def push_log(self, last: int = 20) -> PushRecords:
+        """Return the most recent logged pushes, oldest first.
+
+        Every `sync()` that sends something (including `sync_save()` and
+        `demo_sync()`) and every `revert()` is logged, with each
+        controller's full resulting state. Use it to find a look you
+        pushed earlier, then bring it back with `replay()`. Pushes made
+        directly on a `Device` aren't logged.
+
+        Printed, each push is one line numbered the way `replay()`
+        counts (`-1` is the newest), with its time, kind, layout and the
+        look's effects and palettes by name.
+
+        Args:
+            last: How many pushes to return.
+
+        Returns:
+            The pushes, a list of `PushRecord`s.
+
+        Warns:
+            RuntimeWarning: If unreadable rows were skipped.
+
+        See Also:
+            - [`replay()`][replay]: queue a logged look again.
+            - [Queue, sync and history](../concepts/sync.md#the-push-log)
+        """
+        return self._push_log.read(last=last)
+
+    def replay(self, push: Union[int, PushRecord] = -1) -> "Installation":
+        """Queue a logged push's look again, on the controllers that took it.
+
+        Nothing is sent until the next `sync()`, so a replayed look can
+        be adjusted or saved: `await inst.replay(-3).sync_save("rain")`.
+        Use it to recover a look you pushed but never saved, or lost.
+        To undo your last few pushes, `revert()` is simpler.
+
+        Each controller gets its logged layout staged again (if it had
+        one and it's still registered), then every logged segment's
+        appearance and structural fields, and the global `on`, `bri`,
+        `transition` and `bs`. Without a registered layout, segment
+        bounds and names are queued too, onto the segment ids that exist
+        now. A loaded preset or playlist isn't reloaded: its resulting
+        state is replayed instead.
+
+        Args:
+            push: A record from `push_log()`, or how far back to count:
+                `-1` is the newest push, `-2` the one before.
+
+        Returns:
+            This installation, for chaining.
+
+        Raises:
+            IndexError: If fewer pushes than `push` are logged.
+            ValueError: If `push` is a non-negative int, or a logged
+                segment id doesn't exist on a controller with no
+                registered layout to stage.
+
+        Warns:
+            RuntimeWarning: If a controller in the push isn't connected,
+                or its firmware version changed since (effect and palette
+                ids can differ between versions).
+
+        See Also:
+            - [`push_log()`][push_log]: find the push.
+            - [`revert()`][revert]: undo recent pushes.
+            - [Queue, sync and history](../concepts/sync.md#the-push-log)
+        """
+        if isinstance(push, int):
+            if push >= 0:
+                raise ValueError(
+                    f"replay({push}): count back from the newest push -- -1 is the "
+                    "latest, -2 the one before."
+                )
+            pushes = self._push_log.read(last=-push)
+            if len(pushes) < -push:
+                raise IndexError(f"replay({push}): only {len(pushes)} push(es) are logged.")
+            record = pushes[0]
+        else:
+            record = push
+
+        # Check every controller before queuing anything, so a refusal
+        # leaves nothing half-staged.
+        plan, missing = [], []
+        for logged_name, pc in record.controllers.items():
+            name = self.ctrl_by_identity_key.get(pc.key)
+            if name is None:
+                missing.append(logged_name)
+                continue
+            device = self._ctrl[name]
+            layout = self.layouts.get(name, {}).get(pc.layout) if pc.layout else None
+            ids = (
+                {entry[1].id for entry in layout}
+                if layout is not None
+                else {s.id for s in device.state.seg or []}
+            )
+            segs = pc.state.get("seg") or []
+            absent = [s.get("id") for s in segs if s.get("id") not in ids]
+            if absent:
+                where = (
+                    f"layout {pc.layout!r}" if layout is not None
+                    else "its live segments (no registered layout to stage)"
+                )
+                raise ValueError(
+                    f"replay(): {name} has no segment(s) {absent} in {where} -- "
+                    "the push can't be replayed onto it."
+                )
+            plan.append((name, device, pc, layout is not None, segs))
+
+        for name, device, pc, staged, segs in plan:
+            ver = (device.info or {}).get("ver")
+            if pc.ver is not None and ver != pc.ver:
+                warnings.warn(
+                    f"replay(): {name} ran firmware {pc.ver} when this was pushed and "
+                    f"runs {ver} now -- effect and palette ids may mean something else.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+            if staged:
+                self.set_layout(pc.layout, ctrl_name=name, inherit_appearance=False)
+            fields = _REPLAY_SEG_FIELDS if staged else _REPLAY_SEG_FIELDS + _REPLAY_GEOMETRY
+            for seg in segs:
+                device.set_seg_kwargs(
+                    seg_id=seg["id"], **{k: seg[k] for k in fields if k in seg}
+                )
+            device.set_state_kwargs(**{k: pc.state[k] for k in _REPLAY_STATE if k in pc.state})
+        self._rebuild_seg_idx()
+        if missing:
+            warnings.warn(
+                f"replay(): {missing} took this push but aren't connected -- "
+                "replaying on the rest.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        return self
+
+    @property
+    def _push_log(self) -> PushLog:
+        """This installation's push log, named after its config."""
+        return PushLog(self.cfg.name or "unnamed", self._push_log_dir)
+
+    def _log_push(self, kind: str, devices: list[Device], save: Optional[dict] = None) -> None:
+        """Append a push to the push log.
+
+        Skipped if nothing was sent. The push already happened, so a
+        write failure only warns.
+
+        Args:
+            kind: `"sync"`, `"sync_save"` or `"revert"`.
+            devices: The controllers whose push succeeded.
+            save: The saved preset's id and name, for a `sync_save()`.
+        """
+        if not any(d.post_history and d.post_history[0] for d in devices):
+            return
+        controllers = {
+            d.ctrl_name: PushedController(
+                key=d.device_identity.key,
+                ver=(d.info or {}).get("ver"),
+                layout=d.active_layout,
+                command=d.post_history[0] if d.post_history else {},
+                state=d.state.todict(),
+            )
+            for d in devices
+        }
+        record = PushRecord.new(
+            kind, self.curr_layout, self._look_summary(devices), controllers, save=save
+        )
+        log = self._push_log
+        try:
+            log.append(record)
+        except (OSError, TypeError, ValueError) as e:
+            warnings.warn(
+                f"The push went through, but logging it in {log.path} failed "
+                f"({type(e).__name__}: {e}) -- push_log() won't list it.",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+
+    @staticmethod
+    def _look_summary(devices: list[Device]) -> str:
+        """Describe the look on some controllers in one line.
+
+        Each distinct effect (with its parameters) and palette across
+        their segments, by name, in segment order.
+
+        Args:
+            devices: The controllers.
+
+        Returns:
+            E.g. `"fx=Rainbow(speed=40, size=200), pal=Lava"`.
+        """
+        looks: list[str] = []
+        for d in devices:
+            for seg in d.state.seg or []:
+                try:
+                    effect = d.fx.from_segment(seg)
+                except (TypeError, ValueError, KeyError):
+                    effect = None
+                fx = repr(effect) if effect is not None else str(seg.fx)
+                try:
+                    pal = d.palettes[seg.pal].key if d.palettes is not None else seg.pal
+                except (KeyError, ValueError, TypeError):
+                    pal = seg.pal
+                look = f"fx={fx}, pal={pal}"
+                if look not in looks:
+                    looks.append(look)
+        if len(looks) <= 2:
+            return " | ".join(looks)
+        return " | ".join(looks[:2]) + f" (+{len(looks) - 2} more)"
 
     def _ctrl_indexed_set(self, seg_names) -> dict[int, list[int]]:
         """Group named segments by controller.

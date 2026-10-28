@@ -14,6 +14,7 @@ in the package.
 ├── device_state.json            # which layout was applied to each controller
 ├── synced_presets.json          # presets written by sync_save()
 ├── synced_palettes.json         # palettes written by push_palette()
+├── push_log/pergola/            # every look pushed, one file per day (safe to delete)
 └── palette_index.json           # cached palette data (safe to delete)
 ```
 
@@ -121,6 +122,16 @@ They power [`sync_coverage()`][wled_conductor.installation.Installation.sync_cov
 [`clear_synced_store()`][wled_conductor.installation.Installation.clear_synced_store]
 forgets preset records without touching the controllers.
 
+## Push log
+
+`push_log/<installation>/` holds one file per day, with a row for every
+look an installation pushed: each controller's full resulting state,
+plus a one-line summary by effect and palette name. It's what
+[`push_log()`][wled_conductor.installation.Installation.push_log] lists
+and [`replay()`][wled_conductor.installation.Installation.replay]
+restores; see [the push log](sync.md#the-push-log). Nothing else reads
+it, so old days are safe to delete.
+
 ## Palette cache
 
 `palette_index.json` caches each controller's palette data, so
@@ -139,6 +150,7 @@ inst = await Installation.load(
     "pergola",
     boundary_store_path=Path("/tmp/boundaries.json"),
     device_state_path=Path("/tmp/device_state.json"),
+    push_log_dir=Path("/tmp/push_log"),
 )
 ```
 

@@ -203,6 +203,7 @@ async def test_operations(demo):
     await _run(ops.changes, inst)
     await _run(ops.reapply, inst)
     await _run(ops.undo, inst)
+    await _run(ops.recover, inst)
     # Someone hand-edits the config file after it was loaded.
     path = inst.cfg.path
     path.write_text(path.read_text().replace('"schema": 1', '"schema": 1, "note": "edited"'))

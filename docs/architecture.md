@@ -21,6 +21,7 @@ and trade-offs. For exact signatures, read the source or the
 | `config.py` | `InstallationConfig`/`ControllerConfig`/`LayoutEntry`: the config model and file |
 | `layout_plan.py` | `LayoutPlan`: segments declared by span endpoints |
 | `device_state.py` | `DeviceStateStore`: applied layouts |
+| `push_log.py` | `PushLog`/`PushRecord`: every installation push, with full resulting state |
 | `boundary_finder.py` | `BoundaryIndexStore`, `DeviceIdentity`, `BusIdentity` |
 | `runs.py` | `Run`: a named boundary-to-boundary LED range on one bus |
 | `live_stream.py` | `LiveFeed` (one controller's long-lived feed), `ViewStream` (a view drawn live) |
@@ -145,6 +146,30 @@ a fingerprint) and a log of the last 20 pushes.
 - Re-read on every call with an atomic read-modify-write, so two
   `Device`s or kernels recording pushes never overwrite each other with
   a stale copy. The other stores load once and write whole.
+
+## Push log
+
+`PushLog` (`push_log/<installation>/<day>.jsonl`, schema 1 per row)
+appends one `PushRecord` per `Installation.sync()` that sent something
+and per `revert()`: each successful controller's `DeviceIdentity.key`,
+firmware version, active layout, the command (`post_history[0]`) and
+`State.todict()` after the push, plus a one-line summary built at write
+time from `EffectCatalog.from_segment()` and palette keys (so it reads
+right even after firmware renumbers ids). `sync_save()` pushes through
+`_sync(save=...)` so its row carries the preset id and name.
+
+- Append-only JSON Lines, one file per local day; `read()` walks files
+  newest first and stops once it has enough rows. Unreadable or newer-
+  schema rows are skipped with a warning. A write failure only warns.
+- `replay()` queues rather than pushes, so it chains into `sync()` or
+  `sync_save()`. It checks every controller before staging anything,
+  re-stages the logged layout when it's still registered (else queues
+  logged geometry onto existing ids), then queues each segment's
+  structural and appearance fields (`FIELD_RULES` minus geometry,
+  `sel` and `set`) and the `STATE_RULES` look fields. `ps`/`pl` are never
+  replayed: their resulting state is.
+- Device-level pushes (`Device.update()`, the boundary tools) aren't
+  logged: the log is for looks, not scratch writes.
 
 ## Device
 

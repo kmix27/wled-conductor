@@ -129,7 +129,7 @@ Label named segments for selection. See [Selecting segments](../concepts/selecto
 
 ## Push and undo
 
-Send queued changes, step back through history, and re-read the hardware. See [Queue, sync and history](../concepts/sync.md).
+Send queued changes, step back through history, bring back any earlier look, and re-read the hardware. See [Queue, sync and history](../concepts/sync.md).
 
 ::: wled_conductor.installation.Installation
     options:
@@ -143,6 +143,8 @@ Send queued changes, step back through history, and re-read the hardware. See [Q
         - off_sync
         - demo_sync
         - revert
+        - push_log
+        - replay
         - status_update
 
 ## Presets

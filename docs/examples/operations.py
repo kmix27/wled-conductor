@@ -61,6 +61,23 @@ async def undo(inst: Installation):
     # --8<-- [end:undo]
 
 
+async def recover(inst: Installation):
+    # --8<-- [start:recover]
+    await inst.seg(where_tags="beam", fx=inst.fx.Rainbow(speed=40), pal=inst.palettes.Lava).sync()
+    await inst.seg(where_tags="beam", fx=inst.fx.Breathe()).sync()  # tried something else
+    print(inst.push_log(last=2))
+    #   -2  ... sync  [boundary]  fx=Solid(speed=128, intensity=128), pal=Default
+    #         | fx=Rainbow(speed=40, size=128), pal=Lava
+    #   -1  ... sync  [boundary]  fx=Solid(speed=128, intensity=128), pal=Default
+    #         | fx=Breathe(speed=40), pal=Lava
+    # --8<-- [end:recover]
+    # --8<-- [start:replay]
+    await inst.replay(-2).sync_save("lava_rainbow", prepend_layout=False)
+    # prints: Saved 'lava_rainbow' to preset id 4 on 2 controller(s): ['p0', 'p1']
+    print(inst.p0.state.seg[1].fx)  # 9 -- Rainbow is back on the beams
+    # --8<-- [end:replay]
+
+
 async def hand_edit(inst: Installation):
     # --8<-- [start:hand_edit]
     from wled_conductor import ConfigChangedOnDisk

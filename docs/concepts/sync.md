@@ -124,6 +124,37 @@ commands out of history. Your own code can do the same with
 [`Device.snapshot()`][wled_conductor.device.Device.snapshot] and
 [`Device.restore()`][wled_conductor.device.Device.restore].
 
+## The push log
+
+History lives only as long as the Python session, and only goes back 50
+states. The push log keeps every look for good: each `sync()` that sends
+something (so `sync_save()` and `demo_sync()` too) and each `revert()`
+appends a row with every controller's full resulting state, and a
+one-line summary naming each effect, with its parameters, and palette.
+It's kept under `~/.wled_conductor/push_log/` (see
+[Your data on disk](data.md#push-log)).
+
+[`push_log()`][wled_conductor.installation.Installation.push_log] lists
+the latest pushes, numbered back from the newest, and
+[`replay()`][wled_conductor.installation.Installation.replay] queues
+one again:
+
+```python
+--8<-- "docs/examples/operations.py:recover"
+```
+
+```python
+--8<-- "docs/examples/operations.py:replay"
+```
+
+`replay()` only queues, like `seg()`, so the look can be adjusted or
+saved in the same chain. It puts each controller back on the layout it
+had, then sets every segment's effect, parameters, palette, colors and
+structural fields as they were. It works across sessions, because rows
+name controllers by their hardware, not by config name. Pushes made
+directly on a `Device`, such as the boundary tools' scratch writes,
+aren't logged.
+
 ## Re-reading the hardware
 
 The model only changes when you change it. If something else changes a
