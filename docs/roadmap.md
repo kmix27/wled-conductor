@@ -188,6 +188,15 @@ place.
   through them in a chosen order instead of restarting per piece. Tags
   plus `where_tags` already address scattered segments together, but
   each one still runs its own copy of the effect.
+  - *Worked case: the house's porch window* (h1, pins 0 and 1, 168 +
+    102 px). A frame with two center verticals, wired so both strings
+    cross between frame and verticals: the top and bottom edges are
+    three parts each, on two buses, 10 parts in all. Remapped as the
+    center verticals bottom to top, then the frame as one clockwise
+    loop from the top-left corner, it's 6 parts and the frame is one
+    203-px logical range. Its first 168 logical LEDs happen to end on
+    a corner, so today's per-bus partition still lands on part ends;
+    with the frame first, no starting corner does.
   - *Mechanism.* WLED's ledmap remaps logical index to physical index
     for the whole controller: `ledmap.json` plus `ledmap1.json`..
     `ledmap9.json`, uploaded as files (as `write_custom_palette()`
@@ -207,11 +216,24 @@ place.
   - *Effect on existing code.* Boundary finding (`ruler_sweep()`,
     `bisect_boundary()`, `boundary_slider()`) and run records are
     physical; they must run with no map active or translate through
-    it. `layout_drift()` and sync would need to compare the active
+    it. Markers are stored per `BusIdentity` at bus-local indices with
+    no record of which index space they were taken in, so a marker set
+    under one map silently mislabels under another or none.
+    `generate_layouts()` and `runs()` cut the logical index at physical
+    bus lengths, so once a map moves LEDs between buses, `sN`, the
+    per-bus parts and the `string` layout no longer describe a wire,
+    and a part can be split at a point that is not one of its ends.
+    `layout_drift()` and sync would need to compare the active
     `ledmap`, which `State.ledmap` doesn't today. Whether presets
     record and restore `ledmap` needs confirming.
+  - *Authoring.* A map should be generated from named physical runs
+    (boundaries plus each run's direction), never from hand-written
+    indices, and checked by lighting each logical run in turn: a
+    run's direction inferred from part order is wrong wherever a
+    jumper wire skips back.
   - *Needs hardware confirmation:* switching `ledmap` at runtime
-    without a reboot, and a map's memory use on ESP8266.
+    without a reboot, whether a map shorter than the LED count leaves
+    the remaining LEDs unmapped, and a map's memory use on ESP8266.
 
 ## Needs real-hardware confirmation
 
