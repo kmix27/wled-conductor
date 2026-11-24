@@ -3,6 +3,11 @@
 How to point a change at exactly the segments you mean. The rules
 behind these recipes are in [Selecting segments](../concepts/selectors.md).
 
+Every selector below also works with
+[`select()`][wled_conductor.installation.Installation.select], which
+returns the names a selector matches and changes nothing. Each recipe
+previews its selectors that way first.
+
 ## By name
 
 `seg_kwd` matches names containing a substring, or any of a list of
@@ -63,7 +68,9 @@ with everything else:
 
 `Device` setters take a `seg_id` selector: a segment id or list of ids,
 `"even"`/`"odd"` segment ids, `"grp_<n>"` for a grouping value, or names
-from the active layout. Reach for this when a change genuinely belongs
+from the active layout. The installation's `seg_id` is the same selector
+applied on every controller, which is what `select(seg_id=...)`
+previews. Reach for this when a change genuinely belongs
 to one controller; for anything that spans controllers, use the
 installation's selectors.
 
@@ -73,5 +80,6 @@ installation's selectors.
   how tags are assigned
 - [Building looks](looks.md)
 - API: [`Installation.seg()`][wled_conductor.installation.Installation.seg],
+  [`Installation.select()`][wled_conductor.installation.Installation.select],
   [`Installation.tag()`][wled_conductor.installation.Installation.tag],
   [`Device.set_seg_kwargs()`][wled_conductor.device.Device.set_seg_kwargs]

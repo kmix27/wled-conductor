@@ -43,20 +43,6 @@ place.
   wider than the cell and get cropped. Fix: size the stream's figure
   the way `ViewCapture.plot()` does, sharing one helper. Test: a wide
   and a tall view each get a figure matching their aspect.
-- **No public way to preview a selection.** Nothing answers "which
-  segments would this selector change?" without changing them; the
-  answer lives in the private `_select_names()` (names) and
-  `_resolve_selector()` (per-controller ids). Fix: `Installation.select()`
-  taking exactly `seg()`'s selectors (`seg_kwd`, `seg_id`, `seg_tags`,
-  `tag_mode`, `where_tags`, `exclude_kwd`) and returning the matched
-  names in controller and id order. It resolves through the same code
-  path `seg()` uses, so a preview can't disagree with what a call would
-  target. With `seg_id` alone, which matches by id rather than by name,
-  it returns the names of the segments at those ids. Docs: the
-  Addressing guide shows it next to each selector form; the API page
-  lists it. Tests: every selector form, combined selectors, an empty
-  match, and agreement with the ids `seg()` queues for the same
-  selector.
 - **The package prints instead of logging.** `Device.update()` prints
   every command it sends, and `bisect_boundary()` progress and the
   `sync_save()` and `push_palette()` summaries print too, so a caller

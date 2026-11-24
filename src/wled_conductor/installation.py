@@ -3589,25 +3589,31 @@ class Installation:
 
     def _per_ctrl_targets(
         self, seg_kwd, seg_id, seg_tags, tag_mode, where_tags, exclude_kwd
-    ) -> dict[int, object]:
-        """Resolve `seg()`-style selectors to a segment selector per controller.
+    ) -> dict[int, list[int]]:
+        """Resolve `seg()`-style selectors to segment ids per controller.
+
+        The one path every selector-taking call resolves through, so
+        `select()` names exactly what `seg()` and its shorthands queue.
+        It raises before anything is queued.
 
         Args:
             seg_kwd: A name substring, or a list matching any of them.
-            seg_id: A per-controller segment selector, used only when no
-                other selector is given.
+            seg_id: A per-controller segment selector (see `Device`), used
+                only when no other selector is given.
             seg_tags: Tags to match, per `tag_mode`.
             tag_mode: `"any"` or `"all"`.
             where_tags: A boolean tag expression (see `tag_query`).
             exclude_kwd: Drop names containing this substring.
 
         Returns:
-            `{ctrl_index: selector}`: matched segment ids when any name or
-            tag selector is given (controllers with no match left out),
-            else `seg_id` for every controller.
+            `{ctrl_index: [segment_id, ...]}`, ids ascending, leaving out
+            controllers nothing matched.
 
         Raises:
-            ValueError: If `tag_mode` is invalid.
+            ValueError: If `tag_mode` is invalid, or `seg_id` gives an id
+                a controller doesn't have.
+            KeyError: If `seg_id` names a segment a controller doesn't
+                have.
             TagQuerySyntaxError: If `where_tags` doesn't parse.
         """
         if (
@@ -3616,8 +3622,78 @@ class Installation:
             or where_tags is not None
             or exclude_kwd is not None
         ):
-            return self._resolve_selector(seg_kwd, seg_tags, tag_mode, where_tags, exclude_kwd)
-        return {i: seg_id for i in range(len(self.ctrl))}
+            targets = self._resolve_selector(seg_kwd, seg_tags, tag_mode, where_tags, exclude_kwd)
+        else:
+            targets = {}
+            for cidx, device in enumerate(self.ctrl):
+                ids = device._target_seg(seg_id)
+                ids = [ids] if isinstance(ids, int) else list(ids)
+                missing = sorted(set(ids) - {seg.id for seg in device.state.seg})
+                if missing:
+                    raise ValueError(f"{device!r} has no segment with id {missing}.")
+                targets[cidx] = ids
+        return {cidx: sorted(set(ids)) for cidx, ids in targets.items() if ids}
+
+    def select(
+        self,
+        seg_kwd=None,
+        seg_id=None,
+        seg_tags=None,
+        tag_mode="any",
+        where_tags=None,
+        exclude_kwd=None,
+    ) -> list[str]:
+        """Return the names of the segments a selector matches.
+
+        Takes exactly `seg()`'s selectors and resolves them the same way,
+        so it previews what a `seg()`, `eff()`, `pal()`, `primary()` or
+        other selector-taking call would change, without queuing
+        anything. With `seg_id` alone, which matches by id rather than
+        by name, it names the segments at those ids.
+
+        Args:
+            seg_kwd: A name substring, or a list matching any of them.
+            seg_id: A per-controller segment selector (see `Device`), used
+                only when no other selector is given. Defaults to all
+                segments.
+            seg_tags: Tags to match, per `tag_mode`.
+            tag_mode: `"any"` (at least one of `seg_tags`) or `"all"`.
+            where_tags: A boolean tag expression, e.g.
+                `"(trunk | branch) & !overlay"` (see `tag_query`).
+            exclude_kwd: Drop names containing this substring.
+
+        Returns:
+            The matched segment names, by controller in config order,
+            then by segment id. A segment with no name in the active
+            layout appears as `"<ctrl>[<id>]"`. Empty when nothing
+            matches.
+
+        Raises:
+            ValueError: If `tag_mode` is invalid, or `seg_id` gives an id
+                a controller doesn't have.
+            KeyError: If `seg_id` names a segment a controller doesn't
+                have.
+            TagQuerySyntaxError: If `where_tags` doesn't parse.
+
+        Example:
+            ```python
+            inst.select(seg_kwd="post", exclude_kwd="overlay")
+            # ['arch_s0_post', 'arch_s1_post']
+            ```
+
+        See Also:
+            - [`seg()`][seg]: change what it matches.
+            - [`names_with_tag()`][names_with_tag]: every segment carrying
+              one tag.
+            - [Selecting segments](../concepts/selectors.md)
+        """
+        targets = self._per_ctrl_targets(seg_kwd, seg_id, seg_tags, tag_mode, where_tags, exclude_kwd)
+        names = []
+        for cidx, ids in sorted(targets.items()):
+            device = self.ctrl[cidx]
+            by_id = {sid: name for name, sid in device.named_seg_index.items()}
+            names.extend(by_id.get(sid, f"{device.ctrl_name}[{sid}]") for sid in ids)
+        return names
 
     def seg(
         self,
@@ -4091,16 +4167,7 @@ class Installation:
         if mode not in valid_modes:
             raise ValueError(f"mode must be one of {sorted(valid_modes)}, got {mode!r}")
 
-        if (
-            seg_kwd is not None
-            or seg_tags is not None
-            or where_tags is not None
-            or exclude_kwd is not None
-        ):
-            idx = self._resolve_selector(seg_kwd, seg_tags, tag_mode, where_tags, exclude_kwd)
-        else:
-            idx = {i: c._target_seg(seg_id) for i, c in enumerate(self.ctrl)}
-        idx = {cidx: sorted(ids) for cidx, ids in idx.items() if ids}
+        idx = self._per_ctrl_targets(seg_kwd, seg_id, seg_tags, tag_mode, where_tags, exclude_kwd)
 
         if mode == "default":
             for cidx, ids in idx.items():

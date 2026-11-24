@@ -338,7 +338,12 @@ over fail-fast because one dead controller shouldn't stop a show.
 **Selectors.** `_select_names()` narrows `seg_idx` with each given
 filter, ANDed: `seg_kwd` (substring, or any of a list), `seg_tags` with
 `tag_mode`, `where_tags` (parsed by `tag_query`), `exclude_kwd`. With no
-filter, `seg_id` passes through to each `Device._target_seg()`.
+filter, `seg_id` goes to each `Device._target_seg()`. Both meet in
+`_per_ctrl_targets()`, which returns `{ctrl index: [ids]}` and is the
+only resolver: `seg()` and its shorthands, `offsets()` and `select()`
+all call it, so a preview can't disagree with a change. It checks every
+`seg_id` against each controller's segments before returning, so a bad
+id raises before any controller has anything queued.
 
 **Layouts.** `set_layout()` validates only against cached `maxseg`,
 stages via `Device.stage_layout()`, and defers the push to `sync()`;

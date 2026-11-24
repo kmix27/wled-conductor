@@ -32,9 +32,15 @@ With no selector at all, a call applies to every segment on every
 controller.
 
 A selector that matches nothing changes nothing, and doesn't raise.
-Check a selector before using it with
-[`names_with_tag()`][wled_conductor.installation.Installation.names_with_tag]
-or by looking at `inst.seg_idx`.
+To check one before using it,
+[`select()`][wled_conductor.installation.Installation.select] takes the
+same selectors and returns the names they match, without queuing
+anything. It resolves them the same way the calls above do, so the
+preview is exactly what a call would change:
+
+```python
+inst.select(seg_kwd="beam", where_tags="street")  # ['p0_s0_beam', 'p0_s1_beam']
+```
 
 ## Names
 

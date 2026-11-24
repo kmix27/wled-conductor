@@ -34,6 +34,15 @@ async def home():
 
 async def by_name(inst: Installation):
     # --8<-- [start:by_name]
+    print(inst.select(seg_kwd="beam"))
+    # ['p0_s0_beam', 'p0_s1_beam', 'p0_s2_beam', 'p0_s3_beam',
+    #  'p1_s0_beam', 'p1_s1_beam', 'p1_s2_beam', 'p1_s3_beam']
+    print(inst.select(seg_kwd="p1_s0"))                 # ['p1_s0_post', 'p1_s0_beam']
+    print(inst.select(seg_kwd=["p0_s0", "p1_s3"]))
+    # ['p0_s0_post', 'p0_s0_beam', 'p1_s3_post', 'p1_s3_beam']
+    print(inst.select(seg_kwd="post", exclude_kwd="p1_"))
+    # ['p0_s0_post', 'p0_s1_post', 'p0_s2_post', 'p0_s3_post']
+
     inst.seg(seg_kwd="beam", bri=200)                   # every beam
     inst.seg(seg_kwd="p1_", bri=90)                     # everything on p1
     inst.seg(seg_kwd=["_s0_", "_s3_"], bri=255)         # the end strings, both controllers
@@ -44,6 +53,13 @@ async def by_name(inst: Installation):
 
 async def by_tag(inst: Installation):
     # --8<-- [start:by_tag]
+    print(inst.select(seg_tags=["street"]))
+    # ['p0_s0_post', 'p0_s0_beam', 'p0_s1_post', 'p0_s1_beam']
+    print(inst.select(seg_tags=["street", "beam"], tag_mode="all"))  # ['p0_s0_beam', 'p0_s1_beam']
+    print(inst.select(where_tags="even & beam"))
+    # ['p0_s0_beam', 'p0_s2_beam', 'p1_s0_beam', 'p1_s2_beam']
+    print(inst.select(seg_kwd="beam", where_tags="street & odd"))  # ['p0_s1_beam']
+
     inst.seg(seg_tags=["street"], bri=255)                     # tagged street
     inst.seg(seg_tags=["street", "beam"], tag_mode="all", sx=200)  # street AND beam
     inst.seg(where_tags="(post | beam) & !street", bri=60)     # everything else
@@ -64,6 +80,10 @@ async def tagging(inst: Installation):
 
 async def per_controller(inst: Installation):
     # --8<-- [start:per_controller]
+    # Odd segment ids, on every controller:
+    print(inst.select(seg_id="odd"))
+    # ['p0_s0_beam', 'p0_s1_beam', 'p0_s2_beam', 'p0_s3_beam',
+    #  'p1_s0_beam', 'p1_s1_beam', 'p1_s2_beam', 'p1_s3_beam']
     inst.p0.set_seg_kwargs(seg_id="odd", bri=30)  # odd segment ids on p0 only
     inst.p1.set_effect(9, seg_id="p1_s0_beam")   # one named segment on p1
     await inst.sync()

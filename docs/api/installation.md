@@ -88,7 +88,7 @@ See what every controller shows, placed on a drawing of the installation. See [L
 
 ## Build a look
 
-Queue changes on the segments a selector picks, across every controller. Nothing is sent until [`sync()`](#wled_conductor.installation.Installation.sync). See [Building looks](../guides/looks.md) and [Selecting segments](../concepts/selectors.md).
+Queue changes on the segments a selector picks, across every controller, or preview what it picks with [`select()`](#wled_conductor.installation.Installation.select). Nothing is sent until [`sync()`](#wled_conductor.installation.Installation.sync). See [Building looks](../guides/looks.md) and [Selecting segments](../concepts/selectors.md).
 
 ::: wled_conductor.installation.Installation
     options:
@@ -98,6 +98,7 @@ Queue changes on the segments a selector picks, across every controller. Nothing
       summary: false
       members:
         - seg
+        - select
         - fx
         - eff
         - pal
