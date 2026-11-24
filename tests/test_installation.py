@@ -730,10 +730,9 @@ async def test_generate_layouts_skips_non_conforming_label_with_warning(fake_wle
 
 
 async def test_generate_layouts_names_ambiguous_region_from_both_stems(fake_wled, tmp_path):
-    # Two unrelated real landmarks with a gap between them and no shared
-    # stem -- neither side is the bus sentinel, so this can't be resolved
-    # to one clean region name. Should still produce something usable
-    # (not silently drop the region) and warn about the ambiguity.
+    # A region opened by one stem's `_start` and closed by another's
+    # `_end` can't be given one clean name. It still gets a usable
+    # segment (not silently dropped) and a warning.
     ip = "10.0.0.98"
     fake_wled._blobs[ip] = make_json_blob(
         ip, n_seg=1, seg_len=50, buses=[{"pin": [6], "start": 0, "len": 50}]
@@ -742,13 +741,13 @@ async def test_generate_layouts_names_ambiguous_region_from_both_stems(fake_wled
         {"t0": {"ip": ip}}, boundary_store_path=tmp_path / "boundaries.json"
     )
     await install.mark_bus_bounds("t0")
-    await install.mark_boundary("t0", "foo_end", 20)
-    await install.mark_boundary("t0", "bar_start", 25)
+    await install.mark_boundary("t0", "foo_start", 20)
+    await install.mark_boundary("t0", "bar_end", 25)
 
-    with pytest.warns(RuntimeWarning, match="ambiguous"):
+    with pytest.warns(RuntimeWarning, match="Ambiguous"):
         await install.generate_layouts("t0", overlay_bm=1, patterns=["boundary"])
 
-    assert "t0_s0_foo_to_bar" in [r[0] for r in _layout_rows(install, "t0", "boundary")]
+    assert ("t0_s0_foo_to_bar", 1, 20, 26) in [r[:4] for r in _layout_rows(install, "t0", "boundary")]
 
 
 async def test_generate_layouts_covers_every_controller_by_default(fake_wled, tmp_path):

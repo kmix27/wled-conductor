@@ -823,80 +823,91 @@ class Installation:
     ) -> list[tuple[str, int, int]]:
         """Reconstruct the named regions that partition one physical bus.
 
-        Every `<stem>_start`/`<stem>_end` marker is combined with two
-        sentinels at the bus's own first and last pixel (so this works
-        even without `mark_bus_bounds()`) and sorted by index. Consecutive
-        markers 1 apart are a seam; further apart, they bound a region
-        named after the non-sentinel stem (`"unnamed"` if there is none).
+        Every marker belongs to one side of the cut it makes: a
+        `<stem>_start` pixel to the region after it, a `<stem>_end` pixel
+        to the region before it. So the regions never overlap, and
+        `trunk_end` at 49 on a 100-LED bus gives `trunk` 0-49 and
+        `unnamed` 50-99. A region is named by its own markers, the
+        `_start` that opens it and the `_end` that closes it; the bus's
+        own first and last pixel bound it where no marker does (so this
+        works without `mark_bus_bounds()`, whose labels name nothing). A
+        `_end` and the `_start` on the next pixel make one seam with no
+        region between; two `_start`s or two `_end`s 1 apart make a
+        1-LED region. When a name repeats on one bus, later regions get
+        `_2`, `_3`, ... in index order.
 
         Args:
             bus: The physical bus.
             bus_boundaries: `{label: {"local": ..., "global": ...}}`
                 recorded on this bus.
-            bus_start_label: The label treated as the start sentinel.
-            bus_end_label: The label treated as the end sentinel.
+            bus_start_label: The label of the bus's first pixel, ignored.
+            bus_end_label: The label of the bus's last pixel, ignored.
 
         Returns:
             `[(region_name, local_start, local_end), ...]` sorted by start,
-            both ends inclusive (as boundaries are recorded).
+            both ends inclusive (as boundaries are recorded), covering
+            every LED of the bus exactly once.
 
         Warns:
             RuntimeWarning: For labels outside the `_start`/`_end`
-                convention (skipped), and for regions whose two sides name
-                different stems.
+                convention (skipped); for a region between markers that
+                both belong to its neighbors (named `"unnamed"`); and for
+                a region opened and closed by different stems (named
+                `"<a>_to_<b>"`).
         """
-        sentinel_stem = (
-            bus_start_label[: -len("_start")]
-            if bus_start_label.endswith("_start")
-            else bus_start_label
-        )
-
-        markers: dict[int, tuple[str, str]] = {
-            0: (sentinel_stem, "start"),
-            bus.len - 1: (sentinel_stem, "end"),
-        }
+        # A cut at p separates LED p-1 from LED p. `opens[p]` holds the
+        # `_start` markers at p, `closes[p]` the `_end` markers at p-1.
+        opens: dict[int, list[tuple[str, str]]] = defaultdict(list)
+        closes: dict[int, list[tuple[str, str]]] = defaultdict(list)
         for label, idx in bus_boundaries.items():
             if label in (bus_start_label, bus_end_label):
-                continue  # already covered by the synthetic sentinels above
+                continue  # the bus's own edges always bound it
+            local = idx["local"]
             if label.endswith("_start"):
-                stem, role = label[: -len("_start")], "start"
+                opens[local].append((label[: -len("_start")], f"{label}@{local}"))
             elif label.endswith("_end"):
-                stem, role = label[: -len("_end")], "end"
+                closes[local + 1].append((label[: -len("_end")], f"{label}@{local}"))
             else:
                 warnings.warn(
-                    f"generate_layouts: boundary label {label!r} "
-                    "doesn't match the '<stem>_start'/'<stem>_end' "
-                    "convention -- skipped, not consumed for segment "
-                    "generation.",
+                    f"Boundary label {label!r} doesn't match the "
+                    "'<stem>_start'/'<stem>_end' convention -- skipped, "
+                    "not used to partition the bus.",
                     RuntimeWarning,
                 )
-                continue
-            markers[idx["local"]] = (stem, role)
 
-        sorted_markers = sorted(markers.items())
+        cuts = sorted({0, bus.len, *opens, *closes})
         regions: list[tuple[str, int, int]] = []
-        for (i1, (stem1, role1)), (i2, (stem2, role2)) in zip(
-            sorted_markers, sorted_markers[1:]
-        ):
-            if i2 - i1 <= 1:
-                continue  # seam between two regions, no room for one of its own
-            candidates = [s for s in (stem1, stem2) if s != sentinel_stem]
-            uniq = list(dict.fromkeys(candidates))
-            if not uniq:
+        seen: dict[str, int] = {}
+        for lo, hi in zip(cuts, cuts[1:]):
+            own = opens.get(lo, []) + closes.get(hi, [])
+            stems = list(dict.fromkeys(stem for stem, _ in own))
+            if not stems:
                 name = "unnamed"
-            elif len(uniq) == 1:
-                name = uniq[0]
+                neighbors = closes.get(lo, []) + opens.get(hi, [])
+                if neighbors:
+                    warnings.warn(
+                        f"LEDs {lo}-{hi - 1} lie next to "
+                        f"{' and '.join(m for _, m in neighbors)}, but no "
+                        "marker of their own names them (a '_start' names "
+                        "the region after it, an '_end' the region before "
+                        f"it) -- named 'unnamed'. Mark '<stem>_start' at "
+                        f"{lo} or '<stem>_end' at {hi - 1} to name them.",
+                        RuntimeWarning,
+                    )
             else:
-                name = f"{uniq[0]}_to_{uniq[1]}"
-                warnings.warn(
-                    f"generate_layouts: ambiguous region between "
-                    f"{stem1}_{role1}@{i1} and {stem2}_{role2}@{i2} -- "
-                    f"neither side is the bus sentinel and they don't "
-                    f"share a stem, named {name!r}. Consider re-marking "
-                    "with a shared stem.",
-                    RuntimeWarning,
-                )
-            regions.append((name, i1, i2))
+                name = "_to_".join(stems)
+                if len(stems) > 1:
+                    warnings.warn(
+                        f"Ambiguous region {lo}-{hi - 1}: its markers "
+                        f"{' and '.join(m for _, m in own)} don't share a "
+                        f"stem -- named {name!r}. Consider re-marking with "
+                        "a shared stem.",
+                        RuntimeWarning,
+                    )
+            seen[name] = seen.get(name, 0) + 1
+            if seen[name] > 1:
+                name = f"{name}_{seen[name]}"
+            regions.append((name, lo, hi - 1))
         return regions
 
     async def _generate_segment_records(
@@ -1147,8 +1158,10 @@ class Installation:
                 is false.
 
         Warns:
-            RuntimeWarning: Once per skipped oversized pattern, and for
-                boundary labels that can't be turned into regions.
+            RuntimeWarning: Once per skipped oversized pattern, for
+                boundary labels that can't be turned into regions, and for
+                regions no marker of their own names (see
+                [Layouts and boundaries](../concepts/layouts.md#from-boundaries-to-regions)).
 
         Example:
             ```python
@@ -1672,7 +1685,7 @@ class Installation:
 
         Warns:
             RuntimeWarning: For boundary labels that can't be turned into
-                runs.
+                runs, and for runs no marker of their own names.
 
         See Also:
             - [`generate_view()`][generate_view]: a view from the runs.

@@ -45,28 +45,37 @@ switches between them.
 
 ## From boundaries to regions
 
-Label boundaries `<part>_start` and `<part>_end`. To build regions,
-every marker on a bus is sorted by position, together with the bus's
-own first and last pixel. The stretch between each pair of neighboring
-markers becomes a region named after the part:
+Label boundaries `<part>_start` and `<part>_end`. Each marker belongs
+to one side of the cut it makes: a `_start` pixel is the first pixel of
+the region after it, an `_end` pixel the last pixel of the region before
+it. The cuts split the bus into regions that never overlap, and each
+region is named after its own markers, the `_start` that opens it and
+the `_end` that closes it:
 
-| Markers on one string | Regions generated |
+| Markers on one 100-LED string | Regions generated |
 |---|---|
-| (bus start 0), `post_end` 39, `beam_start` 40, (bus end 99) | `post` 0–39, `beam` 40–99 |
-| (bus start 0), `post_end` 39, `beam_start` 40, `beam_end` 79, `cap_start` 80, (bus end 99) | `post` 0–39, `beam` 40–79, `cap` 80–99 |
-| (bus start 0), (bus end 99) | `unnamed` 0–99 |
+| `post_end` 39, `beam_start` 40 | `post` 0–39, `beam` 40–99 |
+| `post_end` 39, `beam_start` 40, `beam_end` 79, `cap_start` 80 | `post` 0–39, `beam` 40–79, `cap` 80–99 |
+| `post_end` 39 | `post` 0–39, `unnamed` 40–99 |
+| `post_end` 39, `beam_end` 79 | `post` 0–39, `beam` 40–79, `unnamed` 80–99 |
+| (none) | `unnamed` 0–99 |
 
-Two markers on neighboring pixels, like 39 and 40, form a seam with no
-region between them. The same regions, independent of any layout, are
-the [runs](../guides/live-view.md#runs-the-pieces-a-view-is-drawn-from)
-a live view is drawn from. A label that doesn't end in `_start` or `_end` is
-skipped with a warning.
+The bus's own first and last pixel bound the outer regions, so
+`post_end` alone names everything up to it. An `_end` and the next
+part's `_start` on neighboring pixels, like 39 and 40, make one cut, so
+nothing lies between them. The same regions, independent of any layout,
+are the [runs](../guides/live-view.md#runs-the-pieces-a-view-is-drawn-from)
+a live view is drawn from. A label that doesn't end in `_start` or `_end`
+is skipped with a warning.
 
 !!! warning "Mark both sides of every seam"
     Record the last pixel of one part (`post_end`) *and* the first pixel
-    of the next (`beam_start`). A lone marker doesn't make a seam: the
-    regions on both sides of it share its pixel and both take its part's
-    name. Segment names are `<controller>_s<string>_<region>`, with **strings numbered in the order they're configured in WLED, not by GPIO pin.**
+    of the next (`beam_start`). The pixels past a lone marker belong to no
+    part, so they're `unnamed`, with a warning that says which index to
+    mark. A region opened by one part's `_start` and closed by another's
+    `_end` is named `<a>_to_<b>`, also with a warning. When a
+    name repeats on one string, the later regions get `_2`, `_3`, ...
+    Segment names are `<controller>_s<string>_<region>`, with **strings numbered in the order they're configured in WLED, not by GPIO pin.**
 
 ## Where layouts come from
 

@@ -17,31 +17,6 @@ place.
 
 ## Known bugs
 
-- **Regions between markers ignore which side a marker belongs to.**
-  `_partition_bus_into_regions()` makes every gap of 2+ LEDs between
-  consecutive markers a region that includes both marker pixels, and
-  names it after any non-sentinel stem on either side, whatever the
-  markers' roles. It feeds the `boundary` layout, the overlay layouts
-  and `runs()`, so all three inherit it. On a 100-LED bus:
-  - a lone `trunk_end@49` gives `trunk` 0-49 *and* `trunk` 49-99: two
-    overlapping segments with the same name;
-  - `a_end@10`, `b_end@20` gives `a` 0-10, `a_to_b` 10-20 (with an
-    ambiguity warning) and `b` 20-29: the LEDs after `b_end` are named
-    `b`, and neighbors overlap by one LED.
-
-  Fix: a `_start` pixel belongs to the region after it and an `_end`
-  pixel to the region before it. A region is named by its own markers
-  (the `_start` on its left, the `_end` on its right) and is `unnamed`,
-  with a warning, when neither is its own. So `trunk_end@49` gives
-  `trunk` 0-49 and `unnamed` 50-99, and the second case gives `a` 0-10,
-  `b` 11-20 and `unnamed` 21-29. A `_start`/`_start` pair 1 apart then
-  gives a 1-LED region instead of being dropped as a seam. Tests: the
-  partition directly (lone `_start`, lone `_end`, `_end`/`_end`,
-  `_start`/`_start`, seams 1 apart, markers on the bus's first and last
-  pixel), plus the duplicate-name case through `generate_layouts()` and
-  `runs()`. Existing views and layouts store resolved indices and
-  don't move; regenerating them can shift a run edge by one LED where
-  the overlap was.
 - **A discarded binder keeps chasing.** A `ViewBinder`'s chase task
   sends UDP realtime frames (each held 2 s) to the current run's
   controller, and stops only once every run is bound or skipped, on

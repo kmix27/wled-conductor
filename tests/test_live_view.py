@@ -54,8 +54,8 @@ def test_run_id_and_geometry():
     assert 140 in run and 179 in run and 180 not in run
 
 
-def test_runs_for_bus_suffixes_repeated_names():
-    runs = runs_for_bus("c", BusIdentity((4,)), 100, [("unnamed", 0, 9), ("a", 10, 19), ("unnamed", 20, 29)])
+def test_runs_for_bus_offsets_regions_by_the_bus_start():
+    runs = runs_for_bus("c", BusIdentity((4,)), 100, [("unnamed", 0, 9), ("a", 10, 19), ("unnamed_2", 20, 29)])
     assert [(r.stem, r.start, r.stop) for r in runs] == [
         ("unnamed", 100, 110),
         ("a", 110, 120),

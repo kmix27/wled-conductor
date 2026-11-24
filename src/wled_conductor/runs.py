@@ -85,24 +85,20 @@ def runs_for_bus(
         bus_identity: The bus.
         bus_start: The bus's first global LED index.
         regions: `[(name, local_start, local_end), ...]` with inclusive
-            ends, as `Installation._partition_bus_into_regions()` returns.
+            ends and names unique on the bus, as
+            `Installation._partition_bus_into_regions()` returns.
 
     Returns:
-        The runs, in index order, with repeated names suffixed.
+        The runs, in index order.
     """
-    seen: dict[str, int] = {}
-    runs = []
-    for name, local_start, local_end in regions:
-        seen[name] = seen.get(name, 0) + 1
-        stem = name if seen[name] == 1 else f"{name}_{seen[name]}"
-        runs.append(
-            Run(
-                ctrl=ctrl,
-                bus=bus_identity,
-                stem=stem,
-                start=bus_start + local_start,
-                stop=bus_start + local_end + 1,
-                bus_start=bus_start,
-            )
+    return [
+        Run(
+            ctrl=ctrl,
+            bus=bus_identity,
+            stem=name,
+            start=bus_start + local_start,
+            stop=bus_start + local_end + 1,
+            bus_start=bus_start,
         )
-    return runs
+        for name, local_start, local_end in regions
+    ]

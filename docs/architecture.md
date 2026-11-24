@@ -350,10 +350,12 @@ updates `cfg` and registers layouts that fit `maxseg`
 (`_drop_oversized_layouts()` warns for the rest).
 
 **Generated layouts.** `_generate_segment_records()` partitions each bus
-into regions from `<stem>_start`/`<stem>_end` markers plus synthetic
-sentinels at the bus ends (`_partition_bus_into_regions()`), naming
-segments `<ctrl>_s<i>_<region>` with `<i>` in ascending bus `start`
-order. `_generate_basic_layout_records()` derives the five patterns from
+into regions from `<stem>_start`/`<stem>_end` markers
+(`_partition_bus_into_regions()`): each marker makes a cut on its own
+side (a `_start` before its pixel, an `_end` after it), the bus ends are
+always cuts, and each region takes the stems of the markers that are
+its own, so regions never overlap. Segments are named
+`<ctrl>_s<i>_<region>` with `<i>` in ascending bus `start` order. `_generate_basic_layout_records()` derives the five patterns from
 that. Primaries carry `bm=0` and `{"primary"}`; overlays carry
 `overlay_bm` and `{"overlay"}`, with each overlay's id right after what
 it covers (ascending id is WLED's compositing order). Tags exist because
