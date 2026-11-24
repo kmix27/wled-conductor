@@ -511,6 +511,15 @@ def _assert_black_between_each_light(calls):
 
 
 @pytest.fixture(autouse=True)
+def _reset_show_log():
+    """Undo any `show_log()` a test (or a docs example) turned on."""
+    yield
+    from wled_conductor import show_log
+
+    show_log(None)
+
+
+@pytest.fixture(autouse=True)
 def fake_wled(monkeypatch, tmp_path):
     FakeWLEDClient.reset()
     # Device.create() routes its /json*/presets.json fetches through

@@ -164,6 +164,7 @@ nav:
           - Palette builder: api/palette_builder.md
           - View binder: api/view_binder.md
       - Utilities:
+          - Log: api/log.md
           - Async helpers: api/async.md
           - Effect metadata: api/parse_effect_metadata.md
   - Glossary: glossary.md

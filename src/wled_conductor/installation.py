@@ -62,6 +62,7 @@ Example:
 
 from __future__ import annotations
 import asyncio
+import logging
 import random
 import warnings
 from collections import defaultdict
@@ -102,6 +103,8 @@ from wled_conductor.segment_diff import (
     layout_entries_changes,
 )
 from wled_conductor.tag_query import parse_tag_query
+
+logger = logging.getLogger(__name__)
 
 
 # What replay() queues from a logged state: segment fields that make up a
@@ -1820,6 +1823,7 @@ class Installation:
         # Before anything can raise: the cell's old widget is gone either way.
         if self._binder is not None:
             await self._binder.close("replaced by a newer bind_view()")
+            logger.info("bind_view(): closed the previous binder (view %r)", self._binder.name)
             self._binder = None
         if name in self.cfg.views and not overwrite:
             raise ValueError(f"view {name!r} already exists in the config -- pass overwrite=True to replace it")
@@ -2175,7 +2179,8 @@ class Installation:
         split. Answer `y` if the lit pixel is at or past the landmark, `n`
         if it's before, `q` to abort. Like `ruler_sweep()`, blacks out each
         previous pixel, restores the segment's exact state afterwards, and
-        keeps its own commands off `state_history`.
+        keeps its own commands off `state_history`. Logs the result, or the
+        abort, at `INFO` (see `show_log()`).
 
         Args:
             ctr_name: The controller.
@@ -2233,13 +2238,13 @@ class Installation:
                     elif raw in ("q", "quit"):
                         answer = "q"
                 if answer == "q":
-                    print(f"{ctr_name}[{seg_id}] bisect_boundary aborted")
+                    logger.info("%s[%s] bisect_boundary aborted", ctr_name, seg_id)
                     return None
                 elif answer == "y":
                     high = mid
                 else:
                     low = mid + 1
-            print(f"{ctr_name}[{seg_id}] converged: idx={low}")
+            logger.info("%s[%s] converged: idx=%s", ctr_name, seg_id, low)
             if label is not None:
                 await self.mark_boundary(ctr_name, label, low, seg_id=seg_id)
             return low
@@ -2465,6 +2470,7 @@ class Installation:
         it and call `sync_save(name, id=<existing id>, overwrite=True,
         ctrl_names=[<new ctrl>])`; the write joins that id's record.
         `sync_coverage()` shows which controllers are missing which ids.
+        Logs a one-line summary at `INFO` (see `show_log()`).
 
         Args:
             name: The preset name.
@@ -2636,7 +2642,7 @@ class Installation:
                     layouts[self.identity_by_ctrl[n].key] = rec
         self._synced_presets.mark_synced(_id, full_name, identity_keys, layouts)
 
-        print(f"Saved {full_name!r} to preset id {_id} on {len(targets)} controller(s): {targets}")
+        logger.info("Saved %r to preset id %s on %d controller(s): %s", full_name, _id, len(targets), targets)
 
     def sync_coverage(self) -> dict:
         """Report which controllers are missing each synced preset.
@@ -2696,7 +2702,8 @@ class Installation:
 
         Use it when you have the gradient in code. For a palette made in WLED's
         own editor, use `propagate_palette()`; to design one in a notebook,
-        `palette_builder()`.
+        `palette_builder()`. Logs a one-line summary at `INFO` (see
+        `show_log()`).
 
         Args:
             stops: Gradient stops, `[[pos, r, g, b], ...]` -- from
@@ -2827,9 +2834,10 @@ class Installation:
 
         palette = Palette(name, key or f"Custom{slot}", "custom")
         where = f"id {next(iter(ids.values()))}" if len(set(ids.values())) == 1 else f"ids {ids}"
-        print(
-            f"Pushed {palette.key} to custom palette slot {slot} ({where}) on {len(succeeded)} "
-            f"controller(s): {succeeded}" + (f"; failed: {failed}" if failed else "")
+        logger.info(
+            "Pushed %s to custom palette slot %s (%s) on %d controller(s): %s%s",
+            palette.key, slot, where, len(succeeded), succeeded,
+            f"; failed: {failed}" if failed else "",
         )
         return {
             "palette": palette,

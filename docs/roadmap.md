@@ -15,25 +15,6 @@ place.
   installation names (`t0`/`t1`, trunk/branch); the docs use the
   generic pergola example.
 
-## Known bugs
-
-- **The package prints instead of logging.** `Device.update()` prints
-  every command it sends, and `bisect_boundary()` progress and the
-  `sync_save()` and `push_palette()` summaries print too, so a caller
-  can't silence or redirect them. Background work makes this worse: a
-  print from a task lands in whichever notebook cell ran last, and the
-  browser live view will run in the background, so fix this before it.
-  Fix: a module logger (`logging.getLogger(__name__)`) for these
-  side-effect messages (commands at `DEBUG`, summaries and progress at
-  `INFO`), plus a one-call opt-in for notebooks that shows them as
-  today. Display methods (`show()`, the sync and palette reports,
-  `to_python()`) keep printing: printing is what they're for. Tests:
-  the messages reach the logger at the right level, nothing prints
-  without the opt-in, and the opt-in shows them. Docs: rewrite
-  `concepts/sync.md`'s "Every push prints the command it sent" around
-  the logger and the opt-in, and show the opt-in on the Getting started
-  page.
-
 ## Design questions
 
 - **Layout prefix for presets.** `Installation.curr_layout` is

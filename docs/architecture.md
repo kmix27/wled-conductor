@@ -378,6 +378,22 @@ supported. `end` is exclusive.
 another controller's rollback was still in flight. The first failure is
 raised; the rest are reported in one `RuntimeWarning`.
 
+**Messages.** Side-effect messages go to module loggers
+(`logging.getLogger(__name__)`, all under `wled_conductor`), never to
+`print()`: `Device.update()`'s command at `DEBUG`; `sync_save()`,
+`push_palette()`, `bisect_boundary()` and `bind_view()` closing a
+previous binder at `INFO`; `_fetch_sequential()`'s per-request
+summaries at `log.TRACE` (5), below `DEBUG`, so the notebook default
+shows what changed and not what was read. The package adds no handler
+and sets no level until `show_log()`, which adds one
+`_StdoutHandler` (bare `%(message)s`, written to whatever `sys.stdout`
+is at emit time, since notebooks and pytest swap it) and sets the
+`wled_conductor` logger's level; records still propagate, so an
+application's own handlers see them too. Display methods (`show()`,
+reports, `print_cfg()`, `ruler_sweep()`'s readout) and widget output
+areas print, because printing is their job. Things the caller must
+act on are `warnings`, not log records.
+
 **Drift.** `layout_drift()` does one concurrent fetch per controller and
 picks a layout per controller: explicit, else applied (`active` this
 session, `stored` from an earlier one), else the registered layout with

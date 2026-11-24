@@ -29,7 +29,7 @@ are for looking things up.
   [synced presets](preset_sync.md).
 - **Notebook widgets:** [boundary slider](boundary_slider.md),
   [palette builder](palette_builder.md). Both need the `widgets` extra.
-- **Utilities:** [constants](const.md), [async helpers](async.md),
+- **Utilities:** [constants](const.md), [logging](log.md), [async helpers](async.md),
   [effect metadata parsing](parse_effect_metadata.md).
 
 Every name in `wled_conductor`'s top level is importable directly:

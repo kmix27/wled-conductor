@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+import logging
 import math
 import warnings
 from typing import Optional, Union
@@ -57,6 +58,7 @@ from wled_conductor.palette_defs import Palettes
 from wled_conductor.palette_sync import SyncedPaletteStore, _ensure_terminal_stop
 from wled_conductor.palettes import Palette
 
+logger = logging.getLogger(__name__)
 
 REALTIME_UDP_PORT = 21324
 """WLED's UDP realtime port (`send_realtime()`)."""
@@ -1533,7 +1535,8 @@ class Device:
         to a few seconds).
 
         The single-controller counterpart of `Installation.sync()`, which calls
-        it on every controller at once.
+        it on every controller at once. Logs the command it sent at
+        `DEBUG` (see `show_log()`).
 
         Args:
             record_history: Whether to push the pre-command state onto
@@ -1597,7 +1600,7 @@ class Device:
             await self.status_update()
         if has_preset_updates:
             await self._await_preset_saved(command["psave"], command.get("n"))
-        print(f"{self!r} ran command: {command}")
+        logger.debug("%r ran command: %s", self, command)
         return self
 
     def _diff_command(self, target_state: dict) -> dict:

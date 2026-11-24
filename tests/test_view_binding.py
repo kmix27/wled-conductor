@@ -231,7 +231,7 @@ async def _two_pergolas(fake_wled, tmp_path):
     return inst
 
 
-async def test_a_second_bind_view_stops_the_first_and_releases_its_controller(fake_wled, tmp_path):
+async def test_a_second_bind_view_stops_the_first_and_releases_its_controller(fake_wled, tmp_path, caplog):
     pytest.importorskip("ipywidgets")
     pytest.importorskip("matplotlib")
     import matplotlib.pyplot as plt
@@ -242,8 +242,10 @@ async def test_a_second_bind_view_stops_the_first_and_releases_its_controller(fa
     p0 = fake_wled._blobs[IP]["_realtime"]
     assert p0 and p0[-1][0] == 2  # chasing p0
 
+    caplog.set_level("INFO", logger="wled_conductor")
     second = await inst.bind_view("b", LINES, ctrl_name="p1", chase_hz=200)
     assert p0[-1][0] == 0  # p0 handed back before the new binder started
+    assert "closed the previous binder (view 'a')" in caplog.text
     n = len(p0)
     await asyncio.sleep(0.03)
     assert len(p0) == n  # and the first binder sent nothing more

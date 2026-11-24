@@ -7,6 +7,8 @@ import logging
 from functools import wraps
 from wled import WLED
 
+from wled_conductor.log import TRACE
+
 logger = logging.getLogger(__name__)
 
 
@@ -79,7 +81,8 @@ async def _fetch_sequential(ip: str, uris: list[str]) -> list:
         results = [await h.request(uri=u, method="GET") for u in uris]
     finally:
         await h.close()
-    logger.debug(
+    logger.log(
+        TRACE,
         "_fetch_sequential(%s): %s",
         ip,
         "; ".join(_describe_result(u, r) for u, r in zip(uris, results)),

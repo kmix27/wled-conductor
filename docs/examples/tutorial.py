@@ -12,7 +12,9 @@ from wled_conductor import Installation
 
 async def connect():
     # --8<-- [start:connect]
-    from wled_conductor import Installation, InstallationConfig
+    from wled_conductor import Installation, InstallationConfig, show_log
+
+    show_log()  # show what each call does, under the cell
 
     CFG = {
         "p0": {"ip": "192.0.2.10"},

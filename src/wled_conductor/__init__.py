@@ -33,6 +33,7 @@ from .effects import Effect, EffectCatalog, EffectParam
 from .installation import Installation
 from .live_stream import LiveFeed, ViewStream
 from .live_view import Drawing, LiveFeedTimeout, LiveFrame, Stroke, View, ViewBinding, ViewCapture
+from .log import show_log
 from .models import Segment, State
 from .push_log import PushedController, PushLog, PushRecord, PushRecords
 from .recording import Recording, Recordings
@@ -109,6 +110,7 @@ __all__ = [
     "Verdict",
     "diff_segments",
     "diff_states",
+    "show_log",
     "APIRoutes"
 ]
 

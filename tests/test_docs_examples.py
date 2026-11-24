@@ -6,10 +6,11 @@ installation -- so the code on the site is code that works.
 
 Printed output is checked too: in an example, comment lines directly
 after a `print(...)` line (or a trailing comment on it, up to ` -- `), or
-starting with `# prints:` (output the package prints itself), are the
-expected output, compared with what the call actually printed,
-ignoring whitespace and the "ran command" line every push prints; `...`
-in the expected output matches anything.
+starting with `# prints:` (a message the package logs, which the
+tutorial's `show_log()` prints), are the expected output, compared with
+what the call actually printed, ignoring whitespace and the "ran
+command" line `show_log()` shows for every push; `...` in the expected
+output matches anything.
 Functions with no `print()` aren't checked. Interactive-only functions (a prompt, a notebook
 widget) are compiled but not run.
 """
@@ -146,7 +147,7 @@ async def _run(func, *args):
     source = inspect.getsource(func)
     if "print(" not in source and "# prints:" not in source:
         return result  # only the example's own prints are checked
-    # Device.update() logs every command it sends; examples don't show it.
+    # With show_log(), every push's command is printed; examples don't show it.
     printed = "".join(
         line for line in out.getvalue().splitlines(keepends=True) if " ran command: " not in line
     )

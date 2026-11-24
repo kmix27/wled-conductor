@@ -73,6 +73,12 @@ controller's [`Device`][wled_conductor.device.Device].
 `load()` changes nothing on the hardware. Whatever is running keeps
 running until you push something.
 
+[`show_log()`][wled_conductor.log.show_log] is optional: it prints what
+each call does, such as every command a push sends and a line for each
+preset saved. Without it the package stays quiet, which is what you
+want in a script. `show_log("INFO")` keeps the summaries and drops the
+commands. See [What a push reports](concepts/sync.md#what-a-push-reports).
+
 Each controller's physical outputs come from WLED's own LED config:
 
 ```python

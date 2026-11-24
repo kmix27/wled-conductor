@@ -62,9 +62,30 @@ concurrently, then updates the model from each controller's response.
 Pushing to every controller at the same moment keeps animations in step
 better than WLED's own UDP sync, which relays between nodes.
 
-Every push prints the command it sent, for example
+### What a push reports
+
+Every push logs the command it sent, for example
 `Device @192.0.2.10 ran command: {'seg': [...]}`, so you can see exactly
-what went over the wire.
+what went over the wire. The messages go to Python's
+[`logging`](https://docs.python.org/3/library/logging.html), under the
+`wled_conductor` logger: each command at `DEBUG`, and summaries and
+progress, such as `sync_save()`'s "Saved ... to preset id ..." and
+`push_palette()`'s "Pushed ...", at `INFO`. Nothing is shown unless you
+ask, so a script or a background task stays quiet.
+
+In a notebook, [`show_log()`][wled_conductor.log.show_log] prints them
+under the cell as plain lines:
+
+| Call | Shows |
+|---|---|
+| `show_log()` | every command and every summary |
+| `show_log("INFO")` | summaries and progress only |
+| `show_log(None)` | nothing again |
+
+Anywhere else, configure the logger as you would any library's, for
+example `logging.getLogger("wled_conductor").setLevel(logging.INFO)`
+with a handler of your own. Reports and `show()` methods aren't
+messages: they print whatever the logging setup.
 
 ### When a controller fails
 
