@@ -161,3 +161,58 @@ async def test_stream_widget_recolors_in_place_and_reports_status(fake_wled, tmp
     assert stream.status == "t0: stopped"
     stream.render()  # safe after stop
     plt.close("all")
+
+
+def _shaped_views(inst):
+    """Add a wide (250 x 100) and a tall (100 x 250) view of t0's runs."""
+    from wled_conductor.live_view import Stroke, View
+
+    def view(flip):
+        pts = [
+            ("t0.pin0.trunk", (0, 0), (100, 0)),
+            ("t0.pin0.branch", (100, 0), (250, 0)),
+            ("t0.pin1.trunk", (0, 100), (100, 100)),
+            ("t0.pin1.branch", (100, 100), (250, 100)),
+        ]
+        f = (lambda p: p[::-1]) if flip else (lambda p: p)
+        return View([Stroke(run, f(a), f(b)) for run, a, b in pts])
+
+    inst.cfg.views["wide"] = view(False)
+    inst.cfg.views["tall"] = view(True)
+
+
+def _figure_matches_axes(ax):
+    """The figure has the shape of the axes' data limits."""
+    w, h = ax.figure.get_size_inches()
+    (x0, x1), (y0, y1) = ax.get_xlim(), ax.get_ylim()
+    return h / w == pytest.approx((y1 - y0) / (x1 - x0), rel=1e-6)
+
+
+@pytest.mark.parametrize("name", ["wide", "tall"])
+async def test_stream_figure_takes_the_views_shape(fake_wled, tmp_path, name):
+    pytest.importorskip("ipywidgets")
+    pytest.importorskip("matplotlib")
+    import matplotlib.pyplot as plt
+
+    inst = await _tree(fake_wled, tmp_path)
+    _shaped_views(inst)
+    stream = await inst.stream_view(name, fps=1000)
+    stream.widget
+    await _until(lambda: stream._plot is not None)
+    w, h = stream.fig.get_size_inches()
+    assert (w > h) == (name == "wide")
+    assert _figure_matches_axes(stream._ax)
+    await stream.stop()
+    plt.close("all")
+
+
+@pytest.mark.parametrize("name", ["wide", "tall"])
+async def test_capture_plot_takes_the_views_shape(fake_wled, tmp_path, name):
+    pytest.importorskip("matplotlib")
+    import matplotlib.pyplot as plt
+
+    inst = await _tree(fake_wled, tmp_path)
+    _shaped_views(inst)
+    ax = (await inst.capture_view(name)).plot()
+    assert _figure_matches_axes(ax)
+    plt.close("all")

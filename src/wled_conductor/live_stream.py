@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Optional
 
 import aiohttp
 
-from .live_view import LiveFrame, View, ViewCapture, _ViewPlot
+from .live_view import LiveFrame, View, ViewCapture, _figure_size, _plot_bounds, _view_positions, _ViewPlot
 from .models import State
 from .recording import Recording
 from .recording import record as _record
@@ -352,8 +352,11 @@ class ViewStream:
         import ipywidgets as widgets  # optional dependency, lazy import
         import matplotlib.pyplot as plt
 
+        # The whole view's shape, known before any frame. Narrower than a
+        # capture's plot: a live canvas doesn't shrink to fit its cell.
+        lo, hi = _plot_bounds(_view_positions(self.view, self.runs))
         with plt.ioff():
-            self.fig, ax = plt.subplots(figsize=(10, 8))
+            self.fig, ax = plt.subplots(figsize=_figure_size(lo, hi, width=10.0))
         self._ax = ax
         self._interactive = isinstance(self.fig.canvas, widgets.DOMWidget)
         self._plot_output = widgets.Output()

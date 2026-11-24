@@ -482,7 +482,8 @@ ends it at once.
 pushed state; nothing polls `/json`. `ViewStream` renders on its own
 timer, at most `fps` times a second, and only when a feed's frame or
 state count moved. The plot (`_ViewPlot`, shared with
-`ViewCapture.plot()`) is drawn once; frames only call
+`ViewCapture.plot()`, which also share `_figure_size()`, so both
+figures take the view's shape) is drawn once; frames only call
 `set_facecolor()` on the two dot collections, and labels and ticks are
 redrawn only when a state push arrives. A feed with no frame for
 `stall_after` seconds is reported, never reclaimed automatically,

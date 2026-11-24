@@ -17,13 +17,6 @@ place.
 
 ## Known bugs
 
-- **`stream_view()` ignores the view's shape.** Its figure is always
-  10 x 8 inches, while `capture_view()`'s plot sizes the figure from the
-  view's aspect ratio. A wide view (the house is about 2.5:1) fills a
-  thin band of a mostly empty figure, and in VS Code the canvas can be
-  wider than the cell and get cropped. Fix: size the stream's figure
-  the way `ViewCapture.plot()` does, sharing one helper. Test: a wide
-  and a tall view each get a figure matching their aspect.
 - **The package prints instead of logging.** `Device.update()` prints
   every command it sends, and `bisect_boundary()` progress and the
   `sync_save()` and `push_palette()` summaries print too, so a caller

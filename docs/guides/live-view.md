@@ -67,7 +67,8 @@ To watch effects run, stream the view instead of capturing one frame:
 ```
 
 In a notebook, put the stream on its own as a cell's last line, and the
-figure keeps updating. Run `%matplotlib widget` in a cell of its own
+figure keeps updating. It takes the view's shape, as a captured frame's
+plot does, at most 10 inches wide. Run `%matplotlib widget` in a cell of its own
 first, so the dots are recolored in place up to `fps` times a second.
 Without it, the figure is redisplayed twice a second. Segment names
 follow layout switches and edits made in the WLED app, since WLED

@@ -803,6 +803,57 @@ class ViewCapture:
         return _ViewPlot(self, ax, labels=labels, size=size).ax
 
 
+def _view_positions(view: View, runs: dict[str, Run]) -> np.ndarray:
+    """Return where a view places every LED of its bound runs.
+
+    Args:
+        view: The view.
+        runs: `{run_id: Run}`; strokes on other runs are left out.
+
+    Returns:
+        `(n, 2)` positions.
+    """
+    xy = [s.positions(runs[s.run].len) for s in view.strokes if s.run in runs]
+    return np.concatenate(xy) if xy else np.zeros((0, 2))
+
+
+def _plot_bounds(xy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return the corners a plot of LED positions shows, with room to spare.
+
+    Args:
+        xy: `(n, 2)` LED positions.
+
+    Returns:
+        `(lo, hi)`: the lower-left and upper-right corners.
+    """
+    xy = xy if len(xy) else np.zeros((1, 2))
+    # Room for labels and ticks: a share of the longer side, so a flat view gets some too.
+    pad = 0.06 * max(float(np.ptp(xy, axis=0).max()), 10.0)
+    return xy.min(axis=0) - pad, xy.max(axis=0) + pad
+
+
+def _figure_size(lo: np.ndarray, hi: np.ndarray, *, width: float) -> tuple[float, float]:
+    """Return a figure size, in inches, with the shape of a plot's bounds.
+
+    The figure fits in `width` by 16 inches, so a tall view gets a
+    narrower figure rather than a squashed one. It is at least 3 inches
+    tall, which leaves a very flat view room for its title.
+
+    Args:
+        lo: The bounds' lower-left corner, from `_plot_bounds()`.
+        hi: The bounds' upper-right corner.
+        width: The widest the figure may be.
+
+    Returns:
+        `(width, height)`.
+    """
+    aspect = (hi[1] - lo[1]) / (hi[0] - lo[0])
+    max_height = 16.0
+    if width * aspect > max_height:
+        return max_height / aspect, max_height
+    return width, max(width * aspect, 3.0)
+
+
 class _ViewPlot:
     """A drawn capture whose colors and labels can be updated in place.
 
@@ -825,14 +876,9 @@ class _ViewPlot:
         self.labels = labels
         self.size = size
         leds = capture.leds()
-        xy = leds["xy"] if len(leds["xy"]) else np.zeros((1, 2))
-        # Room for labels and ticks: a share of the longer side, so a flat view gets some too.
-        pad = 0.06 * max(float(np.ptp(xy, axis=0).max()), 10.0)
-        lo, hi = xy.min(axis=0) - pad, xy.max(axis=0) + pad
+        lo, hi = _plot_bounds(leds["xy"])
         if ax is None:
-            width = 12.0
-            aspect = (hi[1] - lo[1]) / (hi[0] - lo[0])
-            _, ax = plt.subplots(figsize=(width, min(max(width * aspect, 3.0), 16.0)))
+            _, ax = plt.subplots(figsize=_figure_size(lo, hi, width=12.0))
         self.ax = ax
         ax.set_facecolor("#111111")
         ax.set_aspect("equal")
