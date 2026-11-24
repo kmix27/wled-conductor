@@ -17,22 +17,90 @@ place.
 
 ## Known bugs
 
-- **A lone boundary marker produces overlapping, duplicate-named
-  regions.** `_partition_bus_into_regions()` names the regions on both
-  sides of a single `trunk_end` "trunk", and both include the marker's
-  pixel, so `generate_layouts()` emits two overlapping segments with the
-  same name. The docs tell users to mark both sides of a seam; the
-  generator should either make a lone marker a seam or warn.
+- **Regions between markers ignore which side a marker belongs to.**
+  `_partition_bus_into_regions()` makes every gap of 2+ LEDs between
+  consecutive markers a region that includes both marker pixels, and
+  names it after any non-sentinel stem on either side, whatever the
+  markers' roles. It feeds the `boundary` layout, the overlay layouts
+  and `runs()`, so all three inherit it. On a 100-LED bus:
+  - a lone `trunk_end@49` gives `trunk` 0-49 *and* `trunk` 49-99: two
+    overlapping segments with the same name;
+  - `a_end@10`, `b_end@20` gives `a` 0-10, `a_to_b` 10-20 (with an
+    ambiguity warning) and `b` 20-29: the LEDs after `b_end` are named
+    `b`, and neighbors overlap by one LED.
+
+  Fix: a `_start` pixel belongs to the region after it and an `_end`
+  pixel to the region before it. A region is named by its own markers
+  (the `_start` on its left, the `_end` on its right) and is `unnamed`,
+  with a warning, when neither is its own. So `trunk_end@49` gives
+  `trunk` 0-49 and `unnamed` 50-99, and the second case gives `a` 0-10,
+  `b` 11-20 and `unnamed` 21-29. A `_start`/`_start` pair 1 apart then
+  gives a 1-LED region instead of being dropped as a seam. Tests: the
+  partition directly (lone `_start`, lone `_end`, `_end`/`_end`,
+  `_start`/`_start`, seams 1 apart, markers on the bus's first and last
+  pixel), plus the duplicate-name case through `generate_layouts()` and
+  `runs()`. Existing views and layouts store resolved indices and
+  don't move; regenerating them can shift a run edge by one LED where
+  the overlap was.
+- **A discarded binder keeps chasing.** A `ViewBinder`'s chase task
+  sends UDP realtime frames (each held 2 s) to the current run's
+  controller, and stops only once every run is bound or skipped, on
+  "Stop lights", or when the kernel stops. A binder that's discarded
+  mid-binding, such as the first widget when the `bind_view()` cell is
+  run again, keeps chasing its current run (run 0 if it never got a
+  click), so that controller stays in realtime mode for as long as the
+  kernel runs: WLED reports `live` from the notebook machine, the WLED
+  app shows "receiving live UDP data", and the controller's own effects
+  don't show. On the house, h0 was held this way after the view was
+  saved. Fix: the installation keeps its current binder, and
+  `bind_view()` stops it (cancel the chase, release the controller)
+  before starting a new one; the chase also stops after an idle period
+  with no binding (a few minutes), saying so in the widget, and "Stop
+  lights" becomes a toggle that can light the current run again. Tests:
+  a second `bind_view()` cancels the first binder's chase and releases
+  its controller; the idle stop releases and the toggle resumes.
+  Workaround: cancel the tasks whose coroutine is `ViewBinder._chase`,
+  then `release_realtime()` that controller, or restart the kernel.
+- **`stream_view()` ignores the view's shape.** Its figure is always
+  10 x 8 inches, while `capture_view()`'s plot sizes the figure from the
+  view's aspect ratio. A wide view (the house is about 2.5:1) fills a
+  thin band of a mostly empty figure, and in VS Code the canvas can be
+  wider than the cell and get cropped. Fix: size the stream's figure
+  the way `ViewCapture.plot()` does, sharing one helper. Test: a wide
+  and a tall view each get a figure matching their aspect.
+- **No public way to preview a selection.** Nothing answers "which
+  segments would this selector change?" without changing them; the
+  answer lives in the private `_select_names()` (names) and
+  `_resolve_selector()` (per-controller ids). Fix: `Installation.select()`
+  taking exactly `seg()`'s selectors (`seg_kwd`, `seg_id`, `seg_tags`,
+  `tag_mode`, `where_tags`, `exclude_kwd`) and returning the matched
+  names in controller and id order. It resolves through the same code
+  path `seg()` uses, so a preview can't disagree with what a call would
+  target. With `seg_id` alone, which matches by id rather than by name,
+  it returns the names of the segments at those ids. Docs: the
+  Addressing guide shows it next to each selector form; the API page
+  lists it. Tests: every selector form, combined selectors, an empty
+  match, and agreement with the ids `seg()` queues for the same
+  selector.
+- **The package prints instead of logging.** `Device.update()` prints
+  every command it sends, and `bisect_boundary()` progress and the
+  `sync_save()` and `push_palette()` summaries print too, so a caller
+  can't silence or redirect them. Background work makes this worse: a
+  print from a task lands in whichever notebook cell ran last, and the
+  browser live view will run in the background, so fix this before it.
+  Fix: a module logger (`logging.getLogger(__name__)`) for these
+  side-effect messages (commands at `DEBUG`, summaries and progress at
+  `INFO`), plus a one-call opt-in for notebooks that shows them as
+  today. Display methods (`show()`, the sync and palette reports,
+  `to_python()`) keep printing: printing is what they're for. Tests:
+  the messages reach the logger at the right level, nothing prints
+  without the opt-in, and the opt-in shows them. Docs: rewrite
+  `concepts/sync.md`'s "Every push prints the command it sent" around
+  the logger and the opt-in, and show the opt-in on the Getting started
+  page.
 
 ## Design questions
 
-- **Command logging.** `Device.update()` prints every command it sends.
-  A library should log instead (`logging`), with the notebook workflow
-  opting in.
-- **Previewing a selection.** There's no public way to ask "which
-  segments does this selector match?" without changing anything. A
-  `select(...) -> set[str]` on `Installation` (wrapping
-  `_select_names()`) would help users and the docs.
 - **Layout prefix for presets.** `Installation.curr_layout` is
   installation-wide (set even by `set_layout(name, ctrl_name)`) and only
   `sync_save(prepend_layout=...)` uses it; the per-controller truth is
@@ -75,10 +143,7 @@ place.
   Then a non-contiguous entry is just an ordered run list, and a
   re-marked boundary can be detected (the entry's indices no longer
   match its runs) instead of silently drifting. Open: how
-  `generate_layouts()` entries record theirs. Known quirk: when two
-  markers are 2+ apart but not a `_end`/`_start` pair, the region
-  between them includes both marker pixels, so neighboring runs
-  overlap by one LED.
+  `generate_layouts()` entries record theirs.
 - **Live spatial view: what's left.** `capture_view()` reads one live
   frame per controller over the WebSocket feed and plots it on a view
   (strokes bound to runs, stored under `"views"` in the config), with
@@ -101,12 +166,16 @@ place.
   - *Streaming, what's left.* `stream_view()` streams every
     controller (about 19 frames/s each on the tree) and redraws in
     place (about 0.09 s per redraw of the tree's 2080 dots with Agg).
-    Not yet used in a notebook with `ipympl`, where redraw cost and
-    frame drops at `fps=10` need checking. No auto-reconnect after a
-    dropped connection: "Reclaim feed" reconnects by hand.
-  - *Hover readout* (controller, LED, segment, effect, RGB, sampled or
-    not), and generating views from a layout's tags rather than only
-    as columns.
+    Used with `ipympl` on the house: the plot fills a small band of the
+    figure, ipympl's zoom and pan are clunky, and the segment labels
+    pile up wherever runs are short and close together (the porch
+    window), hiding the dots. Redraw cost and frame drops at `fps=10`
+    under `ipympl` still need measuring. No auto-reconnect after a
+    dropped connection: "Reclaim feed" reconnects by hand. The
+    browser live view (below) is the planned way to watch;
+    `stream_view()` stays as the in-notebook option.
+  - *Generating views from a layout's tags* rather than only as
+    columns.
   - *Ledmaps.* With a ledmap active, segments are in mapped index order
     while runs are physical; labels should map through the active
     ledmap (today `capture_view()` warns instead). Needs hardware
@@ -133,6 +202,94 @@ place.
     whether it was limiting. WLED's `info.leds.pwr` (estimated mA)
     arrives with every state push and could be kept alongside.
   - Not yet used in a notebook alongside an `ipympl` stream's redraws.
+- **Browser live view.** A notebook cell is the wrong place to watch a
+  view: matplotlib draws a fixed-size picture, `ipympl` sends every
+  frame to the notebook as an image, zoom and pan are toolbar modes,
+  and labels are fixed text over the dots. A local web page fixes all
+  of these.
+  - *Shape.* `await inst.serve_view(name=None, *, host="127.0.0.1",
+    port=0, open_browser=True)` starts an aiohttp server on the
+    kernel's event loop (aiohttp is already installed, as a dependency
+    of `wled`) and opens a tab; the returned server's `stop()` closes
+    it and its feeds. The server holds each controller's live feed once
+    (the `LiveFeed`s `stream_view()` uses) and fans frames out to every
+    open tab, so any number of tabs watch without fighting over WLED's
+    one-feed-per-controller limit. A `stream_view()` in the same kernel
+    should share those feeds rather than take them over.
+  - *Wire format.* The view (strokes, runs, segment names and bounds,
+    each controller's layout) as JSON when a tab connects and again on
+    every state change WLED pushes (layout switch, segment edit); frames
+    as binary messages, per controller: id, stride, RGB bytes (about
+    1.5 KB per controller at stride 2, about 20 a second). The server
+    checks each WebSocket's `Origin`.
+  - *The page.* One static HTML file with plain JavaScript, shipped as
+    package data, no build step. A header shows each controller's
+    active layout, updated as WLED pushes changes, and says when a
+    controller's live segments don't match the layout last applied (as
+    `capture_view()`'s title does). A canvas of dots fitted to the window;
+    wheel to zoom, drag to pan, double-click to fit. No labels by
+    default: hovering shows the controller, LED, run, segment, effect,
+    palette and RGB, and whether the LED was sampled or interpolated.
+    Toggles for segment edges and names; per-controller frame rate and
+    feed status, with Reclaim feed.
+  - *Recording from the page.* Record and Stop, with a label and a
+    destination folder; the page shows elapsed time, frame count and
+    size while recording, and the recording's path once written. Needs
+    two `record()` changes first: a destination per recording (today
+    every recording goes under the installation's `recording_dir`),
+    and open-ended recording (start now, stop later, instead of fixed
+    `seconds`), which also wants the chunked writes listed under
+    "Recording a stream". Because the page can make the server write
+    files, destinations stay inside a root set in Python
+    (`serve_view(recordings_root=...)`, defaulting to the recordings
+    directory), and the page picks a folder under it; that limit holds
+    when serving beyond `127.0.0.1` (a phone on the LAN).
+  - *Stages,* each usable alone: (1) the viewer and recording, replacing
+    `stream_view()` for real use; (2) binding in the page: click a line
+    while its run chases, a slower chase on short runs (a 10-LED run at
+    12 Hz is over in a few frames, which invites mis-clicks), and a
+    prompt when one run lights two lines; replaces `bind_view()`'s
+    matplotlib picker; (3) editing a view's strokes in place (drag
+    ends, add, delete) instead of round-tripping an SVG; (4) recording
+    playback with a scrubber.
+  - *Several installations at once* (the tree and the house). The unit
+    is one installation's page, served at its own path
+    (`/view/house`, `/view/tree`); the trade-off is between giving each
+    its own window and showing them together in one.
+    - A window per installation: the page stays simple; the window
+      manager arranges them (a tall tree and a wide house each fill
+      their own window, or their own monitor); Record is unambiguous;
+      one installation's stalled feed can't disturb the other's page.
+      Costs: more windows, no single overview, and recording both at
+      once means pressing Record twice, on two timelines.
+    - One window for every active installation: one place to look, and
+      a combined recording on one timeline becomes possible. Costs:
+      tiling wastes space when shapes differ (or a switcher hides one
+      at a time), every control has to say which installation it acts
+      on, and the page has to find every server.
+    - The deciding constraint is the process. An `Installation` lives in
+      a kernel: the tree and the house loaded in one kernel share one
+      server, and both options are easy. In two notebooks they're two
+      servers on two ports, and one window needs discovery: each server
+      registers itself (pid, port, installations) in
+      `~/.wled_conductor/servers.json`, removes itself on `stop()`, and
+      is pruned when its pid is gone. The page reads view and frames
+      over WebSockets, which browsers allow across ports, so a page
+      from one server can show another's installation. The registry
+      also lets a second kernel's `serve_view()` of an installation
+      that's already served refuse and link to the first, instead of
+      taking over its feeds.
+    - Plan: the per-installation page first (a window each works from
+      day one); then the registry and an index page at `/` listing
+      every served installation on this machine; then an "all" page
+      that tiles the per-installation pages, as a thin layer over the
+      same component.
+  - *Stays:* `capture_view()`'s matplotlib plot (stills, the docs site)
+    and `stream_view()` for watching inside a notebook.
+  - *Tests:* the server, the wire format and the recording endpoints,
+    with aiohttp's test client in pytest. Tests of the page itself in a
+    browser are deferred. Docs: a section on the Live view guide, and
+    `serve_view()` on the API page.
 - **Parameter sweep helpers: invisible harvesting.** Run many looks in
   turn, each recorded with `ViewStream.record()`, without the
   installation visibly changing. The live feed reflects the effect render whatever the
