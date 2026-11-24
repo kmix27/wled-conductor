@@ -158,6 +158,14 @@ first point, ●). "Skip run" leaves a run out, "Undo" steps back, and
 "Save view" writes the view to the config file. The chase doesn't touch
 segments or the running look: the lights go back to it when binding is
 done, on "Stop lights", or within 2 seconds if the notebook stops.
+"Stop lights" then reads "Light run", which lights the current run
+again. The chase also stops by itself after 5 minutes with no binding
+(`idle_stop=` changes that), and the widget says so.
+
+Only one binder lights the hardware at a time. Running the
+`bind_view()` cell again closes the previous widget first: its chase
+stops, its controller goes back to the running look, and its buttons
+are disabled.
 
 If one run lights up two lines, a boundary between them isn't marked
 yet: mark it (with [`boundary_slider()`](../getting-started.md#3-find-the-boundaries),

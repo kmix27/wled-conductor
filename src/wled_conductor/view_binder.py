@@ -9,6 +9,7 @@ it, bind by line number instead.
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Optional
 
 from .live_view import Drawing, ViewBinding
@@ -30,8 +31,10 @@ class ViewBinder:
     from, or pick its number. "Skip run" leaves a run out, "Undo" steps
     back, "Save view" writes the view into the config (and the config
     file, when there is one). The lights go back to normal when every
-    run is done, on "Stop lights", or within 2 seconds if the kernel
-    stops.
+    run is done, on "Stop lights" (which then reads "Light run" and
+    lights the current run again), after a few minutes with no binding,
+    when `bind_view()` makes a new binder, or within 2 seconds if the
+    kernel stops.
 
     Example:
         ```python
@@ -49,6 +52,7 @@ class ViewBinder:
         runs: list[Run],
         *,
         chase_hz: float = 12.0,
+        idle_stop: float = 300.0,
     ):
         """Build the widget and start lighting the first run.
 
@@ -58,6 +62,8 @@ class ViewBinder:
             drawing: The lines to bind.
             runs: The runs to bind, in order.
             chase_hz: Chase frames per second.
+            idle_stop: Seconds the chase runs with no binding, skip or
+                undo before it stops by itself.
         """
         import ipywidgets as widgets  # optional dependency, lazy import
         import matplotlib.pyplot as plt
@@ -68,6 +74,10 @@ class ViewBinder:
         self.binding = ViewBinding(drawing, runs)
         """The binding state; see `ViewBinding`."""
         self._chase_hz = chase_hz
+        self._idle_stop = idle_stop
+        self._last_change = time.monotonic()
+        self._paused = False
+        self._closed = False
         self._chase_task: Optional[asyncio.Task] = None
         self._lit_ctrl: Optional[str] = None
         self._last_task: Optional[asyncio.Task] = None
@@ -94,7 +104,7 @@ class ViewBinder:
         self.skip_button.on_click(lambda _b: self._act(self.binding.skip))
         self.undo_button.on_click(lambda _b: self._act(self.binding.undo))
         self.save_button.on_click(lambda _b: self.save())
-        self.stop_button.on_click(lambda _b: self.stop())
+        self.stop_button.on_click(lambda _b: self._toggle_lights())
 
         canvas = self.fig.canvas if self._interactive else self.plot_output
         self.widget = widgets.VBox(
@@ -132,6 +142,7 @@ class ViewBinder:
             change()
         except ValueError as e:
             self._say(str(e))
+        self._last_change = time.monotonic()
         self._refresh()
 
     def save(self) -> None:
@@ -150,6 +161,55 @@ class ViewBinder:
 
     def stop(self) -> "asyncio.Task":
         """Stop the chase and hand the lights back to WLED at once.
+
+        The "Stop lights" button. Binding can go on with the lights off;
+        `resume()` (the same button, now "Light run") lights the current
+        run again.
+
+        Returns:
+            The scheduled task that releases the controller.
+        """
+        self._paused = True
+        self.stop_button.description = "Light run"
+        return self._halt()
+
+    def resume(self) -> None:
+        """Light the current run again after `stop()` or an idle stop."""
+        if self._closed:
+            return
+        self._paused = False
+        self._last_change = time.monotonic()
+        self.stop_button.description = "Stop lights"
+        self._refresh()
+
+    async def close(self, reason: str = "closed") -> None:
+        """Stop the chase for good, release the controller, and disable it.
+
+        `bind_view()` calls it on the binder it replaces, so a widget
+        left behind by re-running the cell can't keep a controller in
+        realtime mode. The binding so far stays in `binding`.
+
+        Args:
+            reason: Why, shown in the widget.
+        """
+        self._closed = True
+        for control in (
+            self.line_pick, self.bind_first, self.bind_second, self.skip_button,
+            self.undo_button, self.save_button, self.stop_button,
+        ):
+            control.disabled = True
+        await self._halt()
+        self._say(f"{reason}; this binder no longer lights anything")
+
+    def _toggle_lights(self) -> None:
+        """Stop the lights, or light the current run again."""
+        if self._paused:
+            self.resume()
+        else:
+            self.stop()
+
+    def _halt(self) -> "asyncio.Task":
+        """Cancel the chase and schedule handing the lights back.
 
         Returns:
             The scheduled task.
@@ -170,10 +230,12 @@ class ViewBinder:
         self._draw(run)
         if run is None:
             if self._chase_task is not None:
-                self.stop()
+                self._halt()
             self._say("every run is bound or skipped; save the view" + "".join(
                 f"\n  {p}" for p in self.binding.problems()
             ))
+        elif self._closed or self._paused:
+            return
         elif self._chase_task is None or self._chase_task.done():
             self._chase_task = self._schedule(self._chase())
 
@@ -238,10 +300,18 @@ class ViewBinder:
         return self._last_task
 
     async def _chase(self) -> None:
-        """Chase along the current run until binding moves past every run."""
+        """Chase along the current run until every run is done or it idles."""
         step = 0
         try:
             while (run := self.binding.current) is not None:
+                if time.monotonic() - self._last_change > self._idle_stop:
+                    self._paused = True
+                    self.stop_button.description = "Light run"
+                    self._say(
+                        f"lights stopped after {_duration(self._idle_stop)} idle; "
+                        "press \"Light run\" to light the run again"
+                    )
+                    break
                 device = self._installation._ctrl[run.ctrl]
                 if self._lit_ctrl not in (None, run.ctrl):
                     await self._release()
@@ -252,8 +322,9 @@ class ViewBinder:
                 for k in range(max(1, run.len // 12)):
                     if head - k >= 0:
                         colors[run.start + head - k] = _HEAD
-                await device.send_realtime(colors, timeout=2)
+                # Recorded first, so a cancel mid-send still releases it.
                 self._lit_ctrl = run.ctrl
+                await device.send_realtime(colors, timeout=2)
                 step += 1
                 await asyncio.sleep(1 / self._chase_hz)
         except asyncio.CancelledError:
@@ -278,3 +349,15 @@ class ViewBinder:
         from IPython.display import display
 
         display(self.widget)
+
+
+def _duration(seconds: float) -> str:
+    """Return a duration for a message, e.g. `"5 min"` or `"30 s"`.
+
+    Args:
+        seconds: The duration.
+
+    Returns:
+        Minutes from a minute up, else seconds.
+    """
+    return f"{seconds / 60:g} min" if seconds >= 60 else f"{seconds:g} s"

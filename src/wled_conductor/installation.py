@@ -189,6 +189,8 @@ class Installation:
         """
         self.identity_by_ctrl: dict[str, DeviceIdentity] = {}
         """`{ctrl_name: DeviceIdentity}` for connected controllers."""
+        # The ViewBinder bind_view() made last, closed when it's replaced.
+        self._binder = None
         self.ctrl_by_identity_key: dict[str, str] = {}
         """`{DeviceIdentity.key: ctrl_name}`, the reverse of the above."""
         self.fx: Effects = Effects.lazy(
@@ -1757,6 +1759,7 @@ class Installation:
         ctrl_name: Optional[str] = None,
         overwrite: bool = False,
         chase_hz: float = 12.0,
+        idle_stop: float = 300.0,
     ):
         """Bind a drawing's lines to runs, with each run lit in turn.
 
@@ -1774,6 +1777,12 @@ class Installation:
         the `ipympl` backend (`%matplotlib widget`), and without it you
         bind by line number.
 
+        One binder lights the hardware at a time: a new `bind_view()`
+        first closes the previous binder (see `ViewBinder.close()`), so
+        re-running the cell never leaves a controller in realtime mode.
+        The chase also stops by itself after `idle_stop` seconds with no
+        binding; "Light run" starts it again.
+
         Use it for any installation that isn't parallel strings; for
         those, `generate_view()` needs no drawing.
 
@@ -1784,6 +1793,8 @@ class Installation:
                 every connected controller.
             overwrite: Allow replacing an existing view of that name.
             chase_hz: Chase frames per second.
+            idle_stop: Seconds the chase runs with no binding, skip or
+                undo before it stops by itself.
 
         Returns:
             A `ViewBinder`; display it in a notebook cell.
@@ -1806,10 +1817,17 @@ class Installation:
         """
         from .view_binder import ViewBinder
 
+        # Before anything can raise: the cell's old widget is gone either way.
+        if self._binder is not None:
+            await self._binder.close("replaced by a newer bind_view()")
+            self._binder = None
         if name in self.cfg.views and not overwrite:
             raise ValueError(f"view {name!r} already exists in the config -- pass overwrite=True to replace it")
         runs = await self.runs(ctrl_name)
-        return ViewBinder(self, name, drawing, runs, chase_hz=chase_hz)
+        self._binder = ViewBinder(
+            self, name, drawing, runs, chase_hz=chase_hz, idle_stop=idle_stop
+        )
+        return self._binder
 
     async def capture_view(self, name: str, *, timeout: float = 3.0) -> ViewCapture:
         """Capture what every controller in a view shows, right now.

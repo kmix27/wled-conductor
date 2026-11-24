@@ -462,6 +462,12 @@ nearest free line within 5% of the drawing's size. `ViewBinder` drives
 it: one chase task loops while `binding.current` isn't `None`, reading
 the current run each frame, so binding moves the chase with no
 restart; a run on another controller first releases the previous one.
+The loop also ends once `idle_stop` seconds pass with no binding
+change, leaving the binder paused until "Light run" (`resume()`). The
+installation holds the binder it made last (`_binder`), and
+`bind_view()` awaits its `close()` (cancel, release, disable) before
+anything else, so a widget orphaned by a re-run cell can't keep a
+controller in realtime mode.
 
 **Pointing at LEDs.** The chase uses UDP realtime (DNRGB, port 21324,
 489 LEDs per packet), not segments: a realtime frame overrides the

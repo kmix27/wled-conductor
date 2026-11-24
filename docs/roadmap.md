@@ -17,25 +17,6 @@ place.
 
 ## Known bugs
 
-- **A discarded binder keeps chasing.** A `ViewBinder`'s chase task
-  sends UDP realtime frames (each held 2 s) to the current run's
-  controller, and stops only once every run is bound or skipped, on
-  "Stop lights", or when the kernel stops. A binder that's discarded
-  mid-binding, such as the first widget when the `bind_view()` cell is
-  run again, keeps chasing its current run (run 0 if it never got a
-  click), so that controller stays in realtime mode for as long as the
-  kernel runs: WLED reports `live` from the notebook machine, the WLED
-  app shows "receiving live UDP data", and the controller's own effects
-  don't show. On the house, h0 was held this way after the view was
-  saved. Fix: the installation keeps its current binder, and
-  `bind_view()` stops it (cancel the chase, release the controller)
-  before starting a new one; the chase also stops after an idle period
-  with no binding (a few minutes), saying so in the widget, and "Stop
-  lights" becomes a toggle that can light the current run again. Tests:
-  a second `bind_view()` cancels the first binder's chase and releases
-  its controller; the idle stop releases and the toggle resumes.
-  Workaround: cancel the tasks whose coroutine is `ViewBinder._chase`,
-  then `release_realtime()` that controller, or restart the kernel.
 - **`stream_view()` ignores the view's shape.** Its figure is always
   10 x 8 inches, while `capture_view()`'s plot sizes the figure from the
   view's aspect ratio. A wide view (the house is about 2.5:1) fills a
