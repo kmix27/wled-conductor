@@ -83,6 +83,8 @@ class ViewBinder:
         """How many changes the binding has had; see `BindingChanged`."""
         self.message = ""
         """The last thing the binder reported: idle stop, done, saved, an error."""
+        self.saved_step: Optional[int] = None
+        """The `step` the view was last saved at; `None` before any save."""
         self.chase_hz = chase_hz
         """Chase frames per second."""
         self.idle_stop = idle_stop
@@ -231,6 +233,7 @@ class ViewBinder:
         if cfg.path is not None:
             inst.save_cfg()
             where = str(cfg.path)
+        self.saved_step = self.step
         strokes = len(cfg.views[self.name].strokes)
         logger.info("bind %s: saved view %r (%d strokes) to %s", self.name, self.name, strokes, where)
         self._say(

@@ -1709,11 +1709,33 @@ class Installation:
                 f"Installation (have: {list(self._ctrl)})."
             )
         targets = [ctrl_name] if ctrl_name is not None else list(self._ctrl)
+        for name in targets:
+            if self._ctrl[name].buses is None:
+                await self._ctrl[name].fetch_buses()
+        return self._runs_now(targets, bus_start_label, bus_end_label)
+
+    def _runs_now(
+        self, targets: list[str], bus_start_label: str = "bus_start", bus_end_label: str = "bus_end"
+    ) -> list[Run]:
+        """Return `runs()` for controllers whose buses are already fetched.
+
+        Never awaits, so a caller can catch its warnings without the
+        catch spanning other tasks' work.
+
+        Args:
+            targets: The controllers, in order.
+            bus_start_label: The label treated as each bus's start.
+            bus_end_label: The label treated as each bus's end.
+
+        Returns:
+            The runs, as `runs()` returns them.
+
+        Warns:
+            RuntimeWarning: As `runs()` does.
+        """
         out: list[Run] = []
         for name in targets:
             device = self._ctrl[name]
-            if device.buses is None:
-                await device.fetch_buses()
             all_boundaries = self.boundaries.get_all_buses(self._identity_for(name))
             for bus in sorted(device.buses, key=lambda b: b.start):
                 bus_id = BusIdentity.from_bus(bus)
@@ -1826,20 +1848,63 @@ class Installation:
             - [`generate_view()`][generate_view]: no drawing needed.
             - [Live view](../guides/live-view.md#draw-and-bind-any-other-shape)
         """
-        from .view_binder import BinderWidget, ViewBinder
+        from .view_binder import BinderWidget
 
-        # Before anything can raise: the cell's old binder is gone either way.
+        binder = await self._new_binder(
+            name, drawing, ctrl_name=ctrl_name, overwrite=overwrite, chase_hz=chase_hz, idle_stop=idle_stop
+        )
+        return BinderWidget(binder)
+
+    async def _new_binder(
+        self,
+        name: str,
+        drawing: Drawing,
+        *,
+        ctrl_name: Optional[str] = None,
+        overwrite: bool = False,
+        chase_hz: float = 12.0,
+        idle_stop: float = 300.0,
+        reason: str = "replaced by a newer bind_view()",
+        runs: Optional[list[Run]] = None,
+    ):
+        """Close the last binder, then make and keep a new one.
+
+        One binder lights the hardware at a time, whatever shows it (a
+        notebook widget, a page).
+
+        Args:
+            name: The view's name in `cfg.views`.
+            drawing: The lines to bind.
+            ctrl_name: This controller's runs only. Defaults to every
+                connected controller.
+            overwrite: Allow replacing an existing view of that name.
+            chase_hz: Chase frames per second.
+            idle_stop: Seconds with no binding change before the chase
+                stops by itself.
+            reason: What the closed binder is told.
+            runs: The runs to bind, already listed. Defaults to
+                `runs(ctrl_name)`.
+
+        Returns:
+            The new `ViewBinder`, also kept as `_binder`.
+
+        Raises:
+            ValueError: If the view exists and `overwrite` is false.
+            KeyError: If `ctrl_name` isn't a connected controller.
+        """
+        from .view_binder import ViewBinder
+
+        # Before anything can raise: the old binder is gone either way.
         if self._binder is not None:
-            await self._binder.close("replaced by a newer bind_view()")
-            logger.info("bind_view(): closed the previous binder (view %r)", self._binder.name)
-            self._binder = None
+            old, self._binder = self._binder, None
+            await old.close(reason)
+            logger.info("bind_view(): closed the previous binder (view %r)", old.name)
         if name in self.cfg.views and not overwrite:
             raise ValueError(f"view {name!r} already exists in the config -- pass overwrite=True to replace it")
-        runs = await self.runs(ctrl_name)
-        self._binder = ViewBinder(
-            self, name, drawing, runs, chase_hz=chase_hz, idle_stop=idle_stop
-        )
-        return BinderWidget(self._binder)
+        if runs is None:
+            runs = await self.runs(ctrl_name)
+        self._binder = ViewBinder(self, name, drawing, runs, chase_hz=chase_hz, idle_stop=idle_stop)
+        return self._binder
 
     async def capture_view(self, name: str, *, timeout: float = 3.0) -> ViewCapture:
         """Capture what every controller in a view shows, right now.
@@ -2177,9 +2242,42 @@ class Installation:
     async def _view_runs(self, name: str, caller: str) -> tuple[View, list[str], dict[str, Run]]:
         """Look up a view, its connected controllers and the runs it binds.
 
+        Fetches the controllers' buses first where needed.
+
         Args:
             name: The view's name in `cfg.views`.
             caller: The public method's name, for the warning.
+
+        Returns:
+            `(view, ctrl_names, {run_id: Run})`.
+
+        Raises:
+            KeyError: If there's no view of that name.
+            ValueError: If a stroke names a run the boundaries don't
+                produce.
+
+        Warns:
+            RuntimeWarning: For a controller in the view that isn't
+                connected.
+        """
+        if name in self.cfg.views:
+            wanted = {s.run.split(".", 1)[0] for s in self.cfg.views[name].strokes}
+            for c in wanted & set(self._ctrl):
+                if self._ctrl[c].buses is None:
+                    await self._ctrl[c].fetch_buses()
+        return self._view_runs_now(name, caller, stacklevel=4)
+
+    def _view_runs_now(
+        self, name: str, caller: str = "serve_view", *, stacklevel: int = 3
+    ) -> tuple[View, list[str], dict[str, Run]]:
+        """Return `_view_runs()` for controllers whose buses are fetched.
+
+        Never awaits, so a caller can catch its warnings.
+
+        Args:
+            name: The view's name in `cfg.views`.
+            caller: The public method's name, for the warning.
+            stacklevel: The warning's stack level.
 
         Returns:
             `(view, ctrl_names, {run_id: Run})`.
@@ -2202,12 +2300,10 @@ class Installation:
             warnings.warn(
                 f"{caller}({name!r}): {missing} not connected; left out.",
                 RuntimeWarning,
-                stacklevel=3,
+                stacklevel=stacklevel,
             )
         ctrls = [c for c in self._ctrl if c in wanted]
-        runs = {}
-        for c in ctrls:
-            runs.update({r.id: r for r in await self.runs(c)})
+        runs = {r.id: r for r in self._runs_now(ctrls)}
         unknown = sorted(
             s.run for s in view.strokes if s.run.split(".", 1)[0] in ctrls and s.run not in runs
         )

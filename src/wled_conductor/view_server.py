@@ -21,6 +21,9 @@ A tab opens the page at `/view/<installation>` and a WebSocket at
   (frame pixel `k` is LED `k * stride`);
 - a JSON `status` message twice a second: each feed's state and frame
   rate, and the open tabs;
+- a JSON `binding` message on connect and after every change to a
+  binding in progress (below), or `{"type": "binding", "active":
+  false}` when there is none;
 - a JSON `closed` message when the server stops, with the reason (and
   `moved_to`, the newer server's page, when one replaced it).
 
@@ -51,6 +54,32 @@ its controller, index, run, segment, effect, palette and color.
 `GET /` redirects to it. `POST /view/<installation>/reclaim` asks
 every stalled or ended feed for the live feed again.
 
+The page binds a drawing to runs through `POST` endpoints under
+`/view/<installation>/bind`, each answering with `{"binding": ...}`,
+the binding message: `/bind` starts (`{"name", "svg"` (the SVG text)
+or `"lines", "ctrl", "overwrite"}`), `/bind/click` (`{"x", "y",
+"step"}`) and `/bind/line` (`{"line", "start_end", "step"}`) bind the
+current run, `/bind/skip` and `/bind/undo` (`{"step"}`) step through
+the runs, `/bind/lights` (`{"on"}`) stops or restarts the chase,
+`/bind/save` writes the view, and `/bind/end` goes back to watching.
+`step` is the binding step the action was made on: an out-of-date one
+is refused with 409 and `"stale": true` (see `BindingChanged`), and an
+action the binding refuses (no free line near a click) with 422. While
+binding, the page shows the binding instead of a view: the `view`
+message carries the strokes bound so far, the bounds of the whole
+drawing, and the binding's controllers.
+
+```json
+{"type": "binding", "active": true, "name": "house", "step": 1,
+ "lines": [[[0, 0], [0, 40]], [[60, 40], [0, 40]]],
+ "bound": [{"line": 0, "run": "h0.pin0.post", "start_end": 0}],
+ "skipped": [],
+ "current": {"run": "h0.pin0.beam", "ctrl": 0, "start": 40,
+   "stop": 100, "len": 60, "number": 2},
+ "runs": 4, "done": 1, "lit": true, "paused": false, "saved": false,
+ "message": "", "problems": ["not bound yet: [...]"]}
+```
+
 Every request's `Host` must be this machine (an IP address,
 `localhost`, or the machine's name), and a request carrying an
 `Origin` must come from the page's own origin; anything else is
@@ -65,23 +94,28 @@ import importlib.resources
 import ipaddress
 import json
 import logging
+import math
 import socket
+import warnings
 import webbrowser
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Optional
 from urllib.parse import quote
 
+import numpy as np
 from aiohttp import WSCloseCode, WSMsgType, web
 from yarl import URL
 
 from .live_stream import ViewStream
-from .live_view import LiveFeedTimeout, ViewCapture, _plot_bounds, _view_positions
+from .live_view import Drawing, LiveFeedTimeout, ViewCapture, _plot_bounds, _view_positions
 from .models import State
 from .recording import PART, SIDECAR, Recorder, look_of
+from .view_binder import BindingChanged
 
 if TYPE_CHECKING:
     from .live_view import LiveFrame, View
     from .runs import Run
+    from .view_binder import ViewBinder
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +123,10 @@ FIRST_FRAME_TIMEOUT = 3.0
 """Seconds `serve_view()` waits for every controller's first frame."""
 STATUS_PERIOD = 0.5
 """Seconds between status messages."""
+MAX_BODY = 32 * 1024 * 1024
+"""The largest request body accepted, in bytes: room for an SVG with images."""
+MAX_LINES = 10_000
+"""The most lines a drawing sent from the page may have."""
 _WILDCARD = {"", "0.0.0.0", "::"}
 
 
@@ -153,6 +191,13 @@ class ViewServer:
         self._recording_folder = ""
         self._last: Optional[dict] = None
         self._recording_lock = asyncio.Lock()
+        self.binder: Optional["ViewBinder"] = None
+        """The binder the page is binding with, or `None` while it only watches."""
+        # What the page watched before binding began: shown again when it ends.
+        self._watching: Optional[tuple] = None
+        self._bounds: Optional[list] = None
+        self._view_lock = asyncio.Lock()
+        self._tasks: set[asyncio.Task] = set()
 
     # -- public --
 
@@ -223,6 +268,12 @@ class ViewServer:
         if self._status_task is not None:
             self._status_task.cancel()
             self._status_task = None
+        binder, self.binder = self.binder, None
+        if binder is not None:
+            binder.remove_listener(self._on_binder)
+            await binder.close(reason)
+            if self._installation._binder is binder:
+                self._installation._binder = None
         message = {"type": "closed", "reason": reason}
         if moved_to is not None:
             message["moved_to"] = moved_to
@@ -241,6 +292,8 @@ class ViewServer:
 
     def on_frame(self, ctrl: str, frame: "LiveFrame") -> None:
         """Send a frame to every tab; a new stride also resends the view."""
+        if ctrl not in self._index:
+            return  # a feed this server has just stopped showing
         if frame.stride != self._strides.get(ctrl):
             self._strides[ctrl] = frame.stride
             self._post_view()
@@ -255,10 +308,14 @@ class ViewServer:
 
     # -- the view message --
 
-    def _post_view(self) -> None:
-        """Rebuild the view message and post it to every tab, if it changed."""
+    def _post_view(self, force: bool = False) -> None:
+        """Rebuild the view message and post it to every tab, if it changed.
+
+        Args:
+            force: Post it even if it didn't change.
+        """
         text = self._build_view()
-        if text == self._view_text:
+        if text == self._view_text and not force:
             return
         self._view_text = text
         for tab in self._tabs:
@@ -304,13 +361,17 @@ class ViewServer:
                 "applied": device.active_layout,
             })
         view, runs = stream.view, stream.runs
-        lo, hi = _plot_bounds(_view_positions(view, runs))
+        if self._bounds is not None:
+            bounds = self._bounds
+        else:
+            lo, hi = _plot_bounds(_view_positions(view, runs))
+            bounds = [_point(lo), _point(hi)]
         capture = ViewCapture(self.name, view, runs, {}, all_segments, layouts, names)
         message = {
             "type": "view",
             "installation": self.installation,
             "view": self.name,
-            "bounds": [_point(lo), _point(hi)],
+            "bounds": bounds,
             "controllers": controllers,
             "runs": {
                 rid: {"ctrl": self._index[r.ctrl], "start": r.start, "stop": r.stop}
@@ -379,7 +440,7 @@ class ViewServer:
 
     async def _listen(self) -> None:
         """Build the app and start listening; set `port`, `url` and `urls`."""
-        app = web.Application(middlewares=[self._check_request])
+        app = web.Application(middlewares=[self._check_request], client_max_size=MAX_BODY)
         app.router.add_get("/", self._root)
         app.router.add_get(self._path, self._page)
         app.router.add_get(self._path + "/ws", self._websocket)
@@ -399,10 +460,19 @@ class ViewServer:
         self.url = self.urls[0]
 
     def _routes(self, app: web.Application) -> None:
-        """Add the recording routes."""
+        """Add the recording and binding routes."""
         app.router.add_get(self._path + "/recording", self._recording_info)
         app.router.add_post(self._path + "/recording", self._recording_start)
         app.router.add_post(self._path + "/recording/stop", self._recording_stop)
+        bind = self._path + "/bind"
+        app.router.add_post(bind, self._bind_start)
+        app.router.add_post(bind + "/click", self._bind_click)
+        app.router.add_post(bind + "/line", self._bind_line)
+        app.router.add_post(bind + "/skip", self._bind_skip)
+        app.router.add_post(bind + "/undo", self._bind_undo)
+        app.router.add_post(bind + "/lights", self._bind_lights)
+        app.router.add_post(bind + "/save", self._bind_save)
+        app.router.add_post(bind + "/end", self._bind_end)
 
     # -- recording from the page --
 
@@ -468,6 +538,8 @@ class ViewServer:
         async with self._recording_lock:
             if self._recorder is not None and self._recorder.running:
                 return web.json_response({"error": "already recording"}, status=409)
+            if self.binder is not None:
+                return web.json_response({"error": "binding in progress; end it before recording"}, status=409)
             try:
                 destination = self._destination(folder)
             except PermissionError as e:
@@ -577,6 +649,7 @@ class ViewServer:
             await ws.close(code=WSCloseCode.GOING_AWAY)
             return ws
         tab = _Tab(ws)
+        tab.post(("binding",), json.dumps(self._binding_message()))
         tab.post(("view",), self._view_text)
         for ctrl, feed in self.stream.feeds.items():
             if feed.frame is not None:
@@ -593,6 +666,394 @@ class ViewServer:
             tab.stop()
             logger.debug("serve_view(%s): tab disconnected (%d open)", self.installation, len(self._tabs))
         return ws
+
+    # -- what the page shows: a view, or a binding --
+
+    async def _show(self, name: str, view: "View", runs: dict, ctrls: list[str], bounds=None) -> None:
+        """Switch the page to another view, keeping shared feeds open.
+
+        The new stream acquires its feeds before the old one releases
+        its own, so a controller both show never reconnects.
+
+        Args:
+            name: The view's name.
+            view: The view.
+            runs: Every run the view binds, by id.
+            ctrls: The controllers to stream.
+            bounds: The bounds to fit, as the view message sends them.
+                Defaults to the view's own.
+        """
+        old = self.stream
+        new = ViewStream(self._installation, name, view, runs, ctrls).start()
+        for feed in new.feeds.values():
+            feed._sinks.add(self)
+        kept = {id(f) for f in new.feeds.values()}
+        for feed in old.feeds.values():
+            if id(feed) not in kept:
+                feed._sinks.discard(self)
+        self.stream, self.name, self._bounds = new, name, bounds
+        self._index = {c: i for i, c in enumerate(ctrls)}
+        self._strides = {c: f.frame.stride if f.frame is not None else None for c, f in new.feeds.items()}
+        for tab in self._tabs:
+            for key in [k for k in tab.pending if k[0] == "frame"]:
+                del tab.pending[key]  # numbered by the old view's controllers
+        await old.stop()
+        self._post_view(force=True)
+        for ctrl, feed in new.feeds.items():
+            if feed.frame is not None:
+                message = _frame_message(self._index[ctrl], feed.frame)
+                for tab in self._tabs:
+                    tab.post(("frame", ctrl), message)
+
+    async def _bind(self, binder: "ViewBinder") -> None:
+        """Show a binder's binding on the page, and follow its changes.
+
+        Args:
+            binder: The binder, already the installation's `_binder`.
+        """
+        async with self._view_lock:
+            old = self.binder
+            if old is not None:
+                old.remove_listener(self._on_binder)
+            else:
+                stream = self.stream
+                self._watching = (self.name, stream.view, stream.runs, list(stream.ctrls), self._bounds)
+            self.binder = binder
+            binder.add_listener(self._on_binder)
+            runs = {r.id: r for r in binder.binding.runs}
+            wanted = {r.ctrl for r in runs.values()}
+            ctrls = [c for c in self._installation._ctrl if c in wanted]
+            await self._show(binder.name, binder.binding.view(), runs, ctrls, bounds=_drawing_bounds(binder))
+            self._post_binding()
+        logger.info("serve_view(%s): binding %r in the page (%d runs)", self.installation, binder.name,
+                    len(binder.binding.runs))
+
+    def _on_binder(self, binder: "ViewBinder") -> None:
+        """Follow a change to the binder: resend the binding and the view."""
+        if binder is not self.binder:
+            return
+        if binder.closed:
+            self._spawn(self._end_binding(binder))
+            return
+        self.stream.view = binder.binding.view()
+        self._post_binding()
+        self._post_view()
+
+    async def _end_binding(self, binder: "ViewBinder") -> None:
+        """Go back to watching once a binder closes.
+
+        The saved view, if the binder saved one; otherwise what the page
+        watched before binding began.
+
+        Args:
+            binder: The binder that closed.
+        """
+        async with self._view_lock:
+            if binder is not self.binder or not self._running:
+                return
+            binder.remove_listener(self._on_binder)
+            self.binder = None
+            if self._installation._binder is binder:
+                self._installation._binder = None
+            self._post_binding()
+            target = self._watching
+            if binder.saved_step is not None and binder.name in self._installation.cfg.views:
+                try:
+                    with warnings.catch_warnings(record=True) as caught:
+                        warnings.simplefilter("always")
+                        view, ctrls, runs = self._installation._view_runs_now(binder.name)
+                    for w in caught:
+                        logger.warning("serve_view(%s): %s", self.installation, w.message)
+                    target = (binder.name, view, runs, ctrls, None)
+                except (KeyError, ValueError):
+                    logger.exception("serve_view(%s): showing the saved view %r failed", self.installation, binder.name)
+            self._watching = None
+            await self._show(*target)
+        logger.info("serve_view(%s): binding %r ended; showing %r", self.installation, binder.name, self.name)
+
+    def _spawn(self, coro) -> None:
+        """Run a coroutine in the background, logging it if it fails."""
+        task = asyncio.ensure_future(coro)
+        self._tasks.add(task)
+
+        def done(t: asyncio.Task) -> None:
+            self._tasks.discard(t)
+            if not t.cancelled() and t.exception() is not None:
+                logger.error("serve_view(%s): a background task failed", self.installation, exc_info=t.exception())
+
+        task.add_done_callback(done)
+
+    def _binding_message(self) -> dict:
+        """Return the binding message: drawing, bindings, current run."""
+        binder = self.binder
+        if binder is None:
+            return {"type": "binding", "active": False}
+        binding = binder.binding
+        current = binding.current
+        done = len(binding.bound) + len(binding.skipped)
+        return {
+            "type": "binding",
+            "active": True,
+            "name": binder.name,
+            "step": binder.step,
+            "lines": [[_point(a), _point(b)] for a, b in binding.drawing.lines],
+            "bound": [
+                {"line": line, "run": run_id, "start_end": start_end}
+                for run_id, (line, start_end) in binding.bound.items()
+            ],
+            "skipped": [r.id for r in binding.runs if r.id in binding.skipped],
+            "current": None if current is None else {
+                "run": current.id,
+                "ctrl": self._index.get(current.ctrl),
+                "start": current.start,
+                "stop": current.stop,
+                "len": current.len,
+                "number": done + 1,
+            },
+            "runs": len(binding.runs),
+            "done": done,
+            "lit": binder.lit,
+            "paused": binder.paused,
+            "saved": binder.saved_step is not None and binder.saved_step == binder.step,
+            "message": binder.message,
+            "problems": binding.problems(),
+        }
+
+    def _post_binding(self) -> None:
+        """Send the binding message to every tab."""
+        text = json.dumps(self._binding_message())
+        for tab in self._tabs:
+            tab.post(("binding",), text)
+
+    # -- binding from the page --
+
+    async def _bind_start(self, request: web.Request) -> web.Response:
+        """Start binding: `{"name", "svg" or "lines", "ctrl", "overwrite"}`."""
+        inst = self._installation
+        try:
+            body = await _json_body(request)
+            name = body.get("name")
+            if not isinstance(name, str) or not name.strip():
+                raise _BadRequest("a view name is needed")
+            name = name.strip()[:100]
+            ctrl = body.get("ctrl") or None
+            if ctrl is not None and not isinstance(ctrl, str):
+                raise _BadRequest("ctrl must be a controller's name")
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                drawing = _drawing_from(body)
+        except _BadRequest as e:
+            return self._refuse(request, 400, str(e))
+        except ValueError as e:
+            return self._refuse(request, 400, f"not a drawing: {e}")
+        if ctrl is not None and ctrl not in inst._ctrl:
+            return self._refuse(request, 404, f"{ctrl!r} isn't a connected controller (have: {list(inst._ctrl)})")
+        if name in inst.cfg.views and body.get("overwrite") is not True:
+            return self._refuse(request, 409, f"view {name!r} already exists; send overwrite to replace it")
+        if self._recorder is not None and self._recorder.running:
+            return self._refuse(request, 409, "recording in progress; stop it before binding")
+        targets = [ctrl] if ctrl is not None else list(inst._ctrl)
+        for c in targets:
+            if inst._ctrl[c].buses is None:
+                await inst._ctrl[c].fetch_buses()
+        with warnings.catch_warnings(record=True) as more:
+            warnings.simplefilter("always")
+            runs = inst._runs_now(targets)
+        reported = [str(w.message) for w in [*caught, *more]]
+        for message in reported:
+            logger.warning("serve_view(%s): binding %r: %s", self.installation, name, message)
+        binder = await inst._new_binder(
+            name, drawing, ctrl_name=ctrl, overwrite=True, runs=runs, reason="replaced by a newer binding"
+        )
+        await self._bind(binder)
+        return web.json_response({"binding": self._binding_message(), "warnings": reported})
+
+    async def _bind_click(self, request: web.Request) -> web.Response:
+        """Bind the current run to the line nearest `{"x", "y", "step"}`."""
+        def act(binder, body, step):
+            run, line, start_end = binder.click(_number(body, "x"), _number(body, "y"), step=step)
+            return {"bound": {"run": run, "line": line, "start_end": start_end}}
+        return await self._bind_act(request, act)
+
+    async def _bind_line(self, request: web.Request) -> web.Response:
+        """Bind the current run to `{"line", "start_end", "step"}`."""
+        def act(binder, body, step):
+            line, start_end = _integer(body, "line"), _integer(body, "start_end")
+            run = binder.binding.current
+            binder.bind(line, start_end, step=step)
+            return {"bound": {"run": run.id, "line": line, "start_end": start_end}}
+        return await self._bind_act(request, act)
+
+    async def _bind_skip(self, request: web.Request) -> web.Response:
+        """Skip the current run, made on `"step"`."""
+        def act(binder, body, step):
+            binder.skip(step=step)
+            return {}
+        return await self._bind_act(request, act)
+
+    async def _bind_undo(self, request: web.Request) -> web.Response:
+        """Undo the last bind or skip, made on `"step"`."""
+        def act(binder, body, step):
+            return {"undone": binder.undo(step=step)}
+        return await self._bind_act(request, act)
+
+    async def _bind_lights(self, request: web.Request) -> web.Response:
+        """Stop the chase (`{"on": false}`) or light the current run again."""
+        def act(binder, body, step):
+            on = body.get("on")
+            if not isinstance(on, bool):
+                raise _BadRequest("on must be true or false")
+            if on:
+                binder.resume()
+            else:
+                binder.stop()
+            return {}
+        return await self._bind_act(request, act, needs_step=False)
+
+    async def _bind_save(self, request: web.Request) -> web.Response:
+        """Save the view: into the config, and its file if it has one."""
+        binder = self.binder
+        if binder is None:
+            return self._refuse(request, 409, "not binding")
+        try:
+            message = binder.save()
+        except OSError as e:
+            logger.exception("serve_view(%s): saving view %r failed", self.installation, binder.name)
+            return web.json_response({"error": f"saving failed: {e}", "binding": self._binding_message()}, status=500)
+        return web.json_response({"message": message, "binding": self._binding_message()})
+
+    async def _bind_end(self, request: web.Request) -> web.Response:
+        """End binding and go back to watching the saved or earlier view."""
+        binder = self.binder
+        if binder is None:
+            return self._refuse(request, 409, "not binding")
+        await binder.close("binding ended from the page")
+        await self._end_binding(binder)
+        return web.json_response({"view": self.name})
+
+    async def _bind_act(self, request: web.Request, act, *, needs_step: bool = True) -> web.Response:
+        """Apply a binding action from the page, answering with the binding.
+
+        Args:
+            request: The request; its JSON body goes to `act`.
+            act: `act(binder, body, step)`, returning extra fields for
+                the answer.
+            needs_step: Whether the body must carry the `step` it was
+                made on.
+
+        Returns:
+            200 with the binding; 409 if it isn't binding or the step is
+            out of date; 422 if the binder refused; 400 for a bad body.
+        """
+        binder = self.binder
+        if binder is None:
+            return self._refuse(request, 409, "not binding")
+        try:
+            body = await _json_body(request)
+            step = body.get("step")
+            if needs_step and (not isinstance(step, int) or isinstance(step, bool)):
+                raise _BadRequest("step must be the binding step the action was made on")
+            extra = act(binder, body, step if needs_step else None)
+        except _BadRequest as e:
+            return self._refuse(request, 400, str(e))
+        except BindingChanged as e:
+            logger.info("serve_view(%s): %s %s refused: %s", self.installation, request.method, request.path, e)
+            return web.json_response({"error": str(e), "stale": True, "binding": self._binding_message()}, status=409)
+        except ValueError as e:
+            logger.info("serve_view(%s): %s refused: %s", self.installation, request.path, e)
+            return web.json_response({"error": str(e), "binding": self._binding_message()}, status=422)
+        return web.json_response({**extra, "binding": self._binding_message()})
+
+    def _refuse(self, request: web.Request, status: int, error: str) -> web.Response:
+        """Log a refused request at WARNING and answer it with the error."""
+        logger.warning("serve_view(%s): refused %s %s: %s", self.installation, request.method, request.path, error)
+        return web.json_response({"error": error}, status=status)
+
+
+class _BadRequest(Exception):
+    """A request body the page shouldn't have sent."""
+
+
+async def _json_body(request: web.Request) -> dict:
+    """Return a request's JSON object body.
+
+    Raises:
+        _BadRequest: If it isn't a JSON object.
+    """
+    try:
+        body = await request.json()
+    except ValueError:
+        raise _BadRequest("the body must be JSON") from None
+    if not isinstance(body, dict):
+        raise _BadRequest("the body must be a JSON object")
+    return body
+
+
+def _number(body: dict, key: str) -> float:
+    """Return a finite number from a request body.
+
+    Raises:
+        _BadRequest: If it's missing or not a finite number.
+    """
+    value = body.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise _BadRequest(f"{key} must be a number")
+    return float(value)
+
+
+def _integer(body: dict, key: str) -> int:
+    """Return an integer from a request body.
+
+    Raises:
+        _BadRequest: If it's missing or not an integer.
+    """
+    value = body.get(key)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise _BadRequest(f"{key} must be an integer")
+    return value
+
+
+def _drawing_from(body: dict) -> Drawing:
+    """Return the drawing a start request sends: `"svg"` text or `"lines"`.
+
+    SVG is only ever parsed as text: `Drawing.from_svg()` would read a
+    string that isn't markup as a file's path.
+
+    Raises:
+        _BadRequest: If neither is sent, or either is malformed.
+        ValueError: If the SVG can't be parsed or has no lines.
+    """
+    svg, lines = body.get("svg"), body.get("lines")
+    if svg is not None:
+        if not isinstance(svg, str) or not svg.lstrip().startswith("<"):
+            raise _BadRequest("svg must be the SVG text itself, starting with '<'")
+        return Drawing.from_svg(svg)
+    if lines is not None:
+        bad = _BadRequest(f"lines must be a list of up to {MAX_LINES} [[x0, y0], [x1, y1]] pairs of numbers")
+        if not isinstance(lines, list) or not 0 < len(lines) <= MAX_LINES:
+            raise bad
+        out = []
+        for line in lines:
+            if not isinstance(line, list) or len(line) != 2:
+                raise bad
+            points = []
+            for p in line:
+                if not isinstance(p, list) or len(p) != 2:
+                    raise bad
+                try:
+                    points.append((_number({"v": p[0]}, "v"), _number({"v": p[1]}, "v")))
+                except _BadRequest:
+                    raise bad from None
+            out.append(tuple(points))
+        return Drawing(out)
+    raise _BadRequest("send the drawing as svg (the SVG text) or lines")
+
+
+def _drawing_bounds(binder: "ViewBinder") -> list:
+    """Return the bounds a binding's page fits: the drawing, with room."""
+    points = np.array([p for line in binder.binding.drawing.lines for p in line], dtype=float)
+    lo, hi = _plot_bounds(points)
+    return [_point(lo), _point(hi)]
 
 
 class _Tab:
