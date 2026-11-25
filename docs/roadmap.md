@@ -151,11 +151,9 @@ place.
   - *Recording from the page.* Record and Stop, with a label and a
     destination folder; the page shows elapsed time, frame count and
     size while recording, and the recording's path once written. Needs
-    two `record()` changes first: a destination per recording (today
-    every recording goes under the installation's `recording_dir`),
-    and open-ended recording (start now, stop later, instead of fixed
+    open-ended recording first (start now, stop later, instead of fixed
     `seconds`), which also wants the chunked writes listed under
-    "Recording a stream". Because the page can make the server write
+    "Recording a stream"; a destination per recording is `folder=`. Because the page can make the server write
     files, destinations stay inside a root set in Python
     (`serve_view(recordings_root=...)`, defaulting to the recordings
     directory), and the page picks a folder under it; that limit holds
@@ -227,9 +225,9 @@ place.
   their results may later come back as simple rules (e.g. parameter
   ranges that work per effect). Still open: fixed dwell vs.
   wait-for-advance vs. a live widget slider for manual sweeps, which
-  the same machinery serves; how a sweep groups its recordings (a
-  sweep directory with an index, probably, each sample a recording as
-  today); how long a dwell a look needs (one that cycles over time,
+  the same machinery serves; whether a sweep simply records into a
+  folder of its own (`folder=`, whose `index.jsonl` it can resume
+  from), each sample a recording as today; how long a dwell a look needs (one that cycles over time,
   like Colorloop, needs more than one cycle, or its frames depend on
   when they were taken); and how long a transition and settle time to
   wait before recording (recordings stamp every push and state change, so a

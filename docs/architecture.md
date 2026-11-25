@@ -527,8 +527,14 @@ state against the starting state is equal. `Recording.push` is a
 own rules (`effect_relevance()`, `PALETTE_COLOR_SLOTS`, `lc`), keying
 parameters by name so a hash survives slot moves between releases;
 `look_hash` hashes each controller's canonical segments at the start.
-`index.jsonl` is append-only and rebuilt from the sidecars when
-missing, so `repeat` never reads every sidecar.
+Each folder of recordings has its own `index.jsonl`, append-only, of
+the recordings directly in it, rebuilt from their sidecars when
+missing, so `repeat` (a count within the folder) never reads every
+sidecar. Keeping the index per folder rather than per installation
+makes a folder self-contained: a sweep's folder is its own index to
+resume from, and moving or deleting a folder can't leave rows pointing
+elsewhere. `Installation._recordings_folder()` resolves `folder=`
+(relative: under `<recording_dir>/<installation>/`).
 
 **Capture.** `Device.fetch_live_frame()` opens `/ws`, sends
 `{"lv": true}`, skips the JSON state message WLED sends first, and

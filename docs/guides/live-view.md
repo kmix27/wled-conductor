@@ -93,7 +93,9 @@ The stream keeps drawing while it records.
 
 A recording is a directory under
 `~/.wled_conductor/recordings/<installation>/`, named by when it
-started. `frames.npz` holds each controller's frames as numpy arrays,
+started. `folder=` puts it somewhere else: a relative folder is under
+that one (`folder="rain"` writes to `.../recordings/<installation>/rain/`),
+an absolute one is used as is. `frames.npz` holds each controller's frames as numpy arrays,
 with when each arrived and where each pixel sits on the view.
 `recording.json` holds everything needed to read and replay them:
 
@@ -107,7 +109,7 @@ with when each arrived and where each pixel sits on the view.
   slots it or its palette draws from, by the same rules as
   [drift](../concepts/drift.md#verdicts)), and a hash of it, so two
   recordings of the same look share a `look_hash` whatever the
-  brightness, and `repeat` counts the earlier ones;
+  brightness, and `repeat` counts the earlier ones in the same folder;
 - each effect's controls: slot, label, range and default;
 - every state change and every push made while recording, each with
   its time;
@@ -123,8 +125,9 @@ WLED pushes it, up to a second after the frames show it.
 
 `fps=` keeps fewer frames (about 20 a second arrive). From a script,
 [`record_view()`][wled_conductor.installation.Installation.record_view]
-opens a stream, records and closes it. List recordings, and bring a
-recorded look back:
+opens a stream, records and closes it. List recordings (one folder's
+at a time: `inst.recordings(folder="rain")`), and bring a recorded look
+back:
 
 ```python
 --8<-- "docs/examples/live_view.py:recordings"

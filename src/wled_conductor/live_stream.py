@@ -20,7 +20,8 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from typing import TYPE_CHECKING, Optional
+from pathlib import Path
+from typing import TYPE_CHECKING, Optional, Union
 
 import aiohttp
 
@@ -264,13 +265,13 @@ class ViewStream:
         *,
         fps: Optional[float] = None,
         label: Optional[str] = None,
+        folder: Union[str, Path, None] = None,
     ) -> Recording:
         """Record the stream for a while, with what produced it, to disk.
 
         Keeps every frame each controller sends (or at most `fps` a
         second), each state WLED pushes and each push the installation
-        makes, then writes a recording under
-        `~/.wled_conductor/recordings/<installation>/` (see
+        makes, then writes a recording in `folder` (see
         `wled_conductor.recording`). The stream keeps running, and
         drawing, while it records. Frames are stored as sent: with a
         stride, the LEDs between sampled ones aren't stored.
@@ -283,6 +284,12 @@ class ViewStream:
             fps: The most frames kept per second per controller.
                 Defaults to every frame (about 20 a second).
             label: A free-text label stored with it.
+            folder: Where the recording's directory goes: a relative
+                path is under the installation's folder, an absolute
+                one is used as is. Defaults to the installation's
+                folder, `~/.wled_conductor/recordings/<installation>/`.
+                Each folder keeps its own index, and `repeat` counts
+                the same look's earlier recordings in that folder.
 
         Returns:
             The recording.
@@ -310,7 +317,7 @@ class ViewStream:
         try:
             return await _record(
                 self, seconds, fps=fps, label=label,
-                directory=self._installation._recording_dir,
+                folder=self._installation._recordings_folder(folder),
             )
         finally:
             self._recording_until = None

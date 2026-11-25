@@ -261,3 +261,45 @@ async def test_repeats_count_recordings_made_before_the_index(fake_wled, tmp_pat
     (first.path.parent / "index.jsonl").unlink()
     second = await inst.record_view("columns", 0.02)
     assert second.meta["repeat"] == 1
+
+
+# --- where a recording goes ------------------------------------------------------
+
+
+async def test_a_relative_folder_is_under_the_installations_recordings(fake_wled, tmp_path):
+    inst = await _tree(fake_wled, tmp_path)
+    home = await inst.record_view("columns", 0.02)
+    rain = await inst.record_view("columns", 0.02, label="rain", folder="rain/takes")
+
+    root = tmp_path / ".wled_conductor" / "recordings" / "tree"
+    assert home.path.parent == root
+    assert rain.path.parent == root / "rain" / "takes"
+    # Each folder lists, and indexes, only its own recordings.
+    assert [r.id for r in inst.recordings()] == [home.id]
+    assert [r.id for r in inst.recordings(folder="rain/takes")] == [rain.id]
+    index = (rain.path.parent / "index.jsonl").read_text().splitlines()
+    assert [json.loads(row)["id"] for row in index] == [rain.id]
+    assert [json.loads(row)["id"] for row in (root / "index.jsonl").read_text().splitlines()] == [home.id]
+
+
+async def test_an_absolute_folder_is_used_as_is(fake_wled, tmp_path):
+    inst = await _tree(fake_wled, tmp_path)
+    stream = await inst.stream_view("columns")
+    rec = await stream.record(0.02, folder=tmp_path / "elsewhere")
+    await stream.stop()
+    assert rec.path.parent == tmp_path / "elsewhere"
+    assert (tmp_path / "elsewhere" / "index.jsonl").is_file()
+    assert [r.id for r in inst.recordings(folder=tmp_path / "elsewhere")] == [rec.id]
+
+
+async def test_repeats_count_within_the_folder(fake_wled, tmp_path):
+    inst = await _rich_tree(fake_wled, tmp_path)
+    home = await inst.record_view("columns", 0.02)
+    first = await inst.record_view("columns", 0.02, folder="sweep")
+    second = await inst.record_view("columns", 0.02, folder="sweep")
+    assert home.meta["look_hash"] == first.meta["look_hash"] == second.meta["look_hash"]
+    assert [r.meta["repeat"] for r in (home, first, second)] == [0, 0, 1]
+    # A folder's index rebuilds from its own sidecars.
+    (second.path.parent / "index.jsonl").unlink()
+    third = await inst.record_view("columns", 0.02, folder="sweep")
+    assert third.meta["repeat"] == 2

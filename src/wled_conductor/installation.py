@@ -79,7 +79,7 @@ from wled_conductor.palette_sync import SyncedPaletteStore
 from wled_conductor.palettes import _FALLBACK_KEY, Palette, _palette_fix, _palette_key
 from wled_conductor.device_state import DeviceStateStore
 from wled_conductor.push_log import PushedController, PushLog, PushRecord, PushRecords
-from wled_conductor.recording import Recording, Recordings, list_recordings
+from wled_conductor.recording import Recording, Recordings, installation_folder, list_recordings
 from wled_conductor.config import InstallationConfig, LayoutEntry, stem_tags
 from wled_conductor.colors import Color
 from wled_conductor.named_colors import Colors
@@ -366,8 +366,9 @@ class Installation:
                 to `~/.wled_conductor/device_state.json`.
             push_log_dir: Where the push log is kept. Defaults to
                 `~/.wled_conductor/push_log/`.
-            recording_dir: Where recordings are written. Defaults to
-                `~/.wled_conductor/recordings/`.
+            recording_dir: The recordings root; each installation's
+                recordings go in a folder of its own under it by default.
+                Defaults to `~/.wled_conductor/recordings/`.
 
         Returns:
             The installation.
@@ -1960,6 +1961,7 @@ class Installation:
         *,
         fps: Optional[float] = None,
         label: Optional[str] = None,
+        folder: Union[str, Path, None] = None,
         timeout: float = 3.0,
     ) -> Recording:
         """Record a view for a while, with what produced it, to disk.
@@ -1978,6 +1980,10 @@ class Installation:
             fps: The most frames kept per second per controller.
                 Defaults to every frame (about 20 a second).
             label: A free-text label stored with it.
+            folder: Where the recording's directory goes: a relative
+                path is under the installation's folder, an absolute
+                one is used as is. Defaults to the installation's
+                folder, `~/.wled_conductor/recordings/<installation>/`.
             timeout: Seconds to wait for every controller's first frame.
 
         Returns:
@@ -2006,18 +2012,22 @@ class Installation:
         """
         stream = await self.stream_view(name, timeout=timeout)
         try:
-            return await stream.record(seconds, fps=fps, label=label)
+            return await stream.record(seconds, fps=fps, label=label, folder=folder)
         finally:
             await stream.stop()
 
-    def recordings(self, last: Optional[int] = 20) -> Recordings:
-        """Return the most recent recordings, oldest first.
+    def recordings(self, last: Optional[int] = 20, *, folder: Union[str, Path, None] = None) -> Recordings:
+        """Return the most recent recordings in a folder, oldest first.
 
         Printed, each is one line: its id, label, view, length and frame
-        counts.
+        counts. Lists one folder's recordings, not its subfolders'.
 
         Args:
             last: How many to return. `None` returns every one.
+            folder: The folder, as `record_view()` takes it: relative
+                paths are under the installation's folder. Defaults to
+                the installation's folder,
+                `~/.wled_conductor/recordings/<installation>/`.
 
         Returns:
             The recordings, a list of `Recording`s.
@@ -2026,7 +2036,22 @@ class Installation:
             - [`record_view()`][record_view]: make one.
             - [Live view](../guides/live-view.md#record-it)
         """
-        return list_recordings(self.cfg.name or "unnamed", self._recording_dir, last=last)
+        return list_recordings(self._recordings_folder(folder), last=last)
+
+    def _recordings_folder(self, folder: Union[str, Path, None] = None) -> Path:
+        """Resolve a recordings folder as `record_view()` takes it.
+
+        Args:
+            folder: A folder; relative paths are under the installation's
+                folder. Defaults to the installation's folder.
+
+        Returns:
+            The folder's path.
+        """
+        base = installation_folder(self.cfg.name or "unnamed", self._recording_dir)
+        if folder is None:
+            return base
+        return base / Path(folder).expanduser()
 
     async def _view_runs(self, name: str, caller: str) -> tuple[View, list[str], dict[str, Run]]:
         """Look up a view, its connected controllers and the runs it binds.

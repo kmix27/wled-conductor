@@ -2,8 +2,10 @@
 
 `ViewStream.record()` (or `Installation.record_view()`) keeps every
 frame each controller in a view sends for a while, then writes one
-directory per recording under
-`~/.wled_conductor/recordings/<installation>/<id>/`:
+directory per recording, `<folder>/<id>/`. The folder defaults to the
+installation's, `~/.wled_conductor/recordings/<installation>/`; a
+recording can go anywhere else (`folder=`), and a relative folder is
+under the installation's:
 
 - `frames.npz`: per controller, `frames_<ctrl>` (an `(n, pixels, 3)`
   uint8 array of the frames as sent), `t_<ctrl>` (each frame's arrival,
@@ -14,8 +16,11 @@ directory per recording under
 - `recording.json`: everything needed to interpret and replay it (see
   `Recording.meta`).
 
-The installation's directory also holds `index.jsonl`, one row per
-recording (id, look hash, label, view).
+Every folder that holds recordings also holds `index.jsonl`, one row
+per recording in it (id, look hash, label, view). A folder is
+self-contained: its index describes only its own recordings, and is
+rebuilt from their sidecars if it goes missing, so a folder can be
+moved, shared or deleted whole.
 
 ```json
 {"schema": 1, "id": "20261027-203558-123", "installation": "tree",
@@ -43,7 +48,7 @@ recording (id, look hash, label, view).
 Each segment's `canonical` look keeps only the fields that change what
 it renders (see `canonical_look()`), so `look_hash` is the same for the
 same look whatever its brightness or dormant settings, and `repeat`
-counts the earlier recordings of it.
+counts the earlier recordings of it in the same folder.
 
 The frames are the live feed: what WLED computed, before color gamma
 and the current limiter. `output` holds each controller's settings for
@@ -74,7 +79,7 @@ if TYPE_CHECKING:
     from .live_view import LiveFrame
 
 DEFAULT_DIR = DATA_DIR / "recordings"
-"""Where recordings live by default, one subdirectory per installation."""
+"""Where recordings live by default, one folder per installation."""
 SCHEMA_VERSION = 1
 """The sidecar schema this version reads and writes."""
 SIDECAR = "recording.json"
@@ -82,7 +87,7 @@ SIDECAR = "recording.json"
 FRAMES = "frames.npz"
 """The frames' file name in a recording's directory."""
 INDEX = "index.jsonl"
-"""The index's file name in an installation's recordings directory."""
+"""The index's file name in a folder of recordings."""
 
 
 STRUCTURAL_LOOK_FIELDS = ("grp", "spc", "of", "rev", "mi", "bm")
@@ -404,26 +409,37 @@ class Recordings(list):
         p.text(str(self))
 
 
-def list_recordings(
-    installation: str, directory: Optional[Path] = None, last: Optional[int] = None
-) -> Recordings:
-    """Return one installation's recordings, oldest first.
-
-    Directories without a readable sidecar are skipped.
+def installation_folder(installation: str, root: Optional[Path] = None) -> Path:
+    """Return the folder an installation's recordings go in by default.
 
     Args:
         installation: The installation's name.
-        directory: The recordings root. Defaults to
+        root: The recordings root. Defaults to
             `~/.wled_conductor/recordings/`.
+
+    Returns:
+        `<root>/<installation>`.
+    """
+    return (Path(root) if root is not None else DEFAULT_DIR) / installation
+
+
+def list_recordings(folder: Path, last: Optional[int] = None) -> Recordings:
+    """Return the recordings in one folder, oldest first.
+
+    Only the folder's own recording directories count, not its
+    subfolders'. Directories without a readable sidecar are skipped.
+
+    Args:
+        folder: The folder.
         last: How many of the newest to return. Defaults to all.
 
     Returns:
         The recordings.
     """
-    directory = (Path(directory) if directory is not None else DEFAULT_DIR) / installation
-    if not directory.is_dir():
+    folder = Path(folder)
+    if not folder.is_dir():
         return Recordings()
-    paths = sorted(p for p in directory.iterdir() if (p / SIDECAR).is_file())
+    paths = sorted(p for p in folder.iterdir() if (p / SIDECAR).is_file())
     if last is not None:
         paths = paths[-last:] if last > 0 else []
     out = Recordings()
@@ -518,7 +534,7 @@ async def record(
     *,
     fps: Optional[float] = None,
     label: Optional[str] = None,
-    directory: Optional[Path] = None,
+    folder: Path,
 ) -> Recording:
     """Record a running stream for a while and write it to disk.
 
@@ -529,7 +545,7 @@ async def record(
         seconds: How long to record.
         fps: The most frames kept per second per controller.
         label: A free-text label stored with it.
-        directory: The recordings root.
+        folder: The folder the recording's directory goes in.
 
     Returns:
         The recording.
@@ -547,9 +563,8 @@ async def record(
     finally:
         recorder.stop()
 
-    root = Path(directory) if directory is not None else DEFAULT_DIR
     rec_id = f"{started_at.astimezone():%Y%m%d-%H%M%S}-{started_at.microsecond // 1000:03d}"
-    path = root / (inst.cfg.name or "unnamed") / rec_id
+    path = Path(folder) / rec_id
     path.mkdir(parents=True, exist_ok=False)
     start_hash = _hash({s["ctrl"]: s["hash"] for s in recorder.states if s["t"] == 0.0})
 
@@ -630,17 +645,18 @@ async def record(
     return Recording(path, json.loads(json.dumps(meta)), dict(arrays))
 
 
-def _index_rows(directory: Path) -> list[dict]:
-    """Return an installation's recording index, building it if missing.
+def _index_rows(folder: Path) -> list[dict]:
+    """Return a folder's recording index, building it if missing.
 
-    The index (`index.jsonl`, one row per recording: id, look hash,
-    label, view) lets `repeat` be counted without reading every sidecar.
+    The index (`index.jsonl`, one row per recording in the folder: id,
+    look hash, label, view) lets `repeat` be counted without reading
+    every sidecar.
     """
-    index = directory / INDEX
+    index = folder / INDEX
     if not index.is_file():
         rows = [
             {"id": r.id, "look_hash": r.meta.get("look_hash"), "label": r.label, "view": r.meta["view"]["name"]}
-            for r in list_recordings(directory.name, directory.parent)
+            for r in list_recordings(folder)
         ]
         if rows:
             index.write_text("".join(json.dumps(row) + "\n" for row in rows))
@@ -654,14 +670,14 @@ def _index_rows(directory: Path) -> list[dict]:
     return rows
 
 
-def _repeats(directory: Path, look: str) -> int:
-    """Return how many earlier recordings have the same canonical look."""
-    return sum(1 for row in _index_rows(directory) if row.get("look_hash") == look)
+def _repeats(folder: Path, look: str) -> int:
+    """Return how many earlier recordings in a folder have the same canonical look."""
+    return sum(1 for row in _index_rows(folder) if row.get("look_hash") == look)
 
 
-def _index_append(directory: Path, row: dict) -> None:
-    """Add a finished recording to the installation's index."""
-    with open(directory / INDEX, "a", encoding="utf-8") as f:
+def _index_append(folder: Path, row: dict) -> None:
+    """Add a finished recording to its folder's index."""
+    with open(folder / INDEX, "a", encoding="utf-8") as f:
         f.write(json.dumps(row) + "\n")
 
 
