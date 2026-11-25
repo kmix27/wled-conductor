@@ -295,3 +295,32 @@ async def test_reclaim_asks_for_the_feed_again(fake_wled, tmp_path, http):
     assert _sockets(fake_wled, "t0")[-1].sent == [{"lv": True}, {"lv": True}]
     await _until(lambda: not server.stream.stalled("t0"))
     await server.stop()
+
+
+# --- the page ---------------------------------------------------------------------
+
+
+async def test_the_page_is_served_and_root_redirects_to_it(fake_wled, tmp_path, http):
+    inst = await _tree(fake_wled, tmp_path)
+    server = await _serve(inst)
+    resp = await http.get(server.url)
+    assert resp.status == 200 and resp.content_type == "text/html"
+    page = await resp.text()
+    assert "<canvas" in page and "/ws" in page
+    assert "default-src 'none'" in resp.headers["Content-Security-Policy"]
+    root = server.url.split("/view/")[0] + "/"
+    resp = await http.get(root, allow_redirects=False)
+    assert resp.status == 302 and resp.headers["Location"] == "/view/tree"
+    await server.stop()
+
+
+def test_the_page_ships_as_package_data():
+    import importlib.resources
+    import tomllib
+    from pathlib import Path
+
+    page = importlib.resources.files("wled_conductor") / "static" / "view.html"
+    assert page.is_file()
+    pyproject = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())
+    globs = pyproject["tool"]["setuptools"]["package-data"]["wled_conductor"]
+    assert any(Path("static/view.html").match(g) for g in globs)

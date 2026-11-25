@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live view</title>
+<style>
+  :root { color-scheme: dark; --bg: #111; --panel: #1b1b1b; --line: #333; --text: #ddd; --dim: #888; --warn: #e0a040; --bad: #e06060; --ok: #7c7; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { display: flex; flex-direction: column; }
+  header { background: var(--panel); border-bottom: 1px solid var(--line); padding: 6px 10px;
+    display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; }
+  header h1 { font-size: 14px; margin: 0; font-weight: 600; }
+  #ctrls { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+  .ctrl b { font-weight: 600; }
+  .warn { color: var(--warn); } .bad { color: var(--bad); } .dim { color: var(--dim); }
+  .tools { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; margin-left: auto; }
+  label { white-space: nowrap; }
+  button { background: #2a2a2a; color: var(--text); border: 1px solid #444; border-radius: 4px; padding: 2px 9px; font: inherit; cursor: pointer; }
+  button:hover { background: #333; } button:disabled { opacity: .5; cursor: default; }
+  input[type=text] { background: #222; color: var(--text); border: 1px solid #444; border-radius: 4px; padding: 2px 6px; font: inherit; width: 9em; }
+  #rec { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+  #rec.on #record { background: #6a2020; border-color: #a33; }
+  #stage { position: relative; flex: 1; min-height: 0; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+  canvas.drag { cursor: grabbing; }
+  #tip { position: absolute; pointer-events: none; background: rgba(20,20,20,.95); border: 1px solid #444; border-radius: 4px;
+    padding: 4px 7px; white-space: pre; font: 12px/1.35 ui-monospace, Menlo, monospace; display: none; z-index: 2; }
+  #banner { position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); background: var(--panel); border: 1px solid #555;
+    border-radius: 6px; padding: 14px 18px; text-align: center; display: none; z-index: 3; max-width: 80%; }
+  #banner a { color: #8bf; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Live view</h1>
+  <div id="ctrls"></div>
+  <div class="tools">
+    <label><input type="checkbox" id="edges"> segment edges</label>
+    <label><input type="checkbox" id="names"> segment names</label>
+    <button id="reclaim" title="Ask WLED for the live feed again, taking it back from another client (an open Peek)" hidden>Reclaim feed</button>
+    <div id="rec" hidden>
+      <input type="text" id="rec-label" placeholder="label" title="A free-text label stored with the recording">
+      <input type="text" id="rec-folder" list="rec-folders" placeholder="folder" title="A folder under the recordings root; empty for the root itself">
+      <datalist id="rec-folders"></datalist>
+      <button id="record">Record</button>
+      <span id="rec-status" class="dim"></span>
+    </div>
+  </div>
+</header>
+<div id="stage">
+  <canvas id="canvas"></canvas>
+  <div id="tip"></div>
+  <div id="banner"></div>
+</div>
+<script>
+"use strict";
+// Everything about the view comes from the server (see wled_conductor.view_server):
+// the page only places LEDs along strokes, colors them from frames, and draws.
+const $ = (id) => document.getElementById(id);
+const canvas = $("canvas"), ctx = canvas.getContext("2d");
+const base = location.pathname.replace(/\/+$/, "");
+const wsURL = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + base + "/ws";
+
+let view = null;          // the latest view message
+let leds = null;          // {n, x, y, ctrl, index, run, rgb, sampled, spacing}
+let byCtrl = [];          // per controller: indices into leds
+let frames = [];          // per controller: {stride, rgb} of the latest frame
+let status = null;        // the latest status message
+let cam = null;           // {scale, ox, oy}: screen = (ox + x*scale, oy - y*scale)
+let fitted = true, dirty = true, closed = false;
+const show = { edges: false, names: false };
+
+// -- geometry: the view message's strokes, placed as the notebook places them --
+
+function buildLeds(v) {
+  const xs = [], ys = [], cs = [], is = [], rs = [];
+  let spacing = Infinity;
+  for (const s of v.strokes) {
+    const r = v.runs[s.run];
+    if (!r) continue;
+    const n = r.stop - r.start;
+    const dx = s.end[0] - s.start[0], dy = s.end[1] - s.start[1];
+    if (n > 0) spacing = Math.min(spacing, Math.hypot(dx, dy) / n || Infinity);
+    for (let i = 0; i < n; i++) {
+      const t = (i + 0.5) / n;   // the middle of each LED's share of the stroke
+      xs.push(s.start[0] + t * dx); ys.push(s.start[1] + t * dy);
+      cs.push(r.ctrl); is.push(r.start + i); rs.push(s.run);
+    }
+  }
+  const n = xs.length;
+  leds = { n, x: Float64Array.from(xs), y: Float64Array.from(ys), ctrl: Uint8Array.from(cs),
+           index: Int32Array.from(is), run: rs, rgb: new Uint8ClampedArray(n * 3), sampled: new Uint8Array(n),
+           spacing: isFinite(spacing) ? spacing : 1 };
+  byCtrl = v.controllers.map(() => []);
+  for (let j = 0; j < n; j++) byCtrl[leds.ctrl[j]].push(j);
+  frames.forEach((f, c) => f && colorCtrl(c));
+}
+
+// -- colors: as LiveFrame.led_colors() interpolates between sampled LEDs --
+
+function colorCtrl(c) {
+  const f = frames[c];
+  if (!leds || !f || !byCtrl[c]) return;
+  const st = f.stride, px = f.rgb, last = px.length / 3 - 1;
+  for (const j of byCtrl[c]) {
+    const i = leds.index[j];
+    const k = Math.min(Math.floor(i / st), last), kn = Math.min(k + 1, last);
+    const frac = kn > k ? Math.min(Math.max((i - k * st) / st, 0), 1) : 0;
+    for (let ch = 0; ch < 3; ch++) {
+      const lo = px[3 * k + ch], hi = px[3 * kn + ch];
+      leds.rgb[3 * j + ch] = lo + frac * (hi - lo);
+    }
+    leds.sampled[j] = (i % st === 0 && i / st <= last) ? 1 : 0;
+  }
+  dirty = true;
+}
+
+function onFrame(buf) {
+  const b = new Uint8Array(buf);
+  if (b[0] !== 70) return;            // "F"
+  const c = b[1], stride = (b[2] << 8) | b[3];
+  frames[c] = { stride, rgb: b.subarray(4) };
+  colorCtrl(c);
+}
+
+// -- the header --
+
+function ordinal(n) {
+  const s = n % 100 >= 11 && n % 100 <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th");
+  return n + s;
+}
+
+function renderHeader() {
+  if (!view) return;
+  $("title").textContent = view.installation + " · " + view.view;
+  document.title = view.installation + " · live view";
+  const box = $("ctrls");
+  box.replaceChildren();
+  let needReclaim = false;
+  view.controllers.forEach((c, i) => {
+    const el = document.createElement("span");
+    el.className = "ctrl";
+    const name = document.createElement("b");
+    name.textContent = c.name + ": ";
+    el.append(name);
+    const layout = document.createElement("span");
+    if (c.layout) layout.textContent = c.layout;
+    else if (c.applied) { layout.textContent = "live segments don't match " + c.applied + ", the layout last applied"; layout.className = "warn"; }
+    else { layout.textContent = "no known layout"; layout.className = "dim"; }
+    el.append(layout);
+    const parts = [];
+    if (c.stride) parts.push(c.stride === 1 ? "every LED sent" : "every " + ordinal(c.stride) + " LED sent");
+    const feed = status && status.feeds[c.name];
+    const st = document.createElement("span");
+    if (feed) {
+      if (feed.status === "ok") parts.push(feed.fps.toFixed(0) + " frames/s");
+      else if (feed.status === "stalled") { st.textContent = " · no frames: another client (an open Peek?) has the feed"; st.className = "bad"; needReclaim = true; }
+      else if (feed.status === "ended") { st.textContent = " · feed ended" + (feed.error ? " (" + feed.error + ")" : ""); st.className = "bad"; needReclaim = true; }
+      else if (feed.status === "connecting") { st.textContent = " · connecting"; st.className = "dim"; }
+      else { st.textContent = " · " + feed.status; st.className = "dim"; }
+    } else if (!c.frame) { st.textContent = " · no frame yet"; st.className = "warn"; }
+    const extra = document.createElement("span");
+    extra.className = "dim";
+    extra.textContent = parts.length ? " · " + parts.join(" · ") : "";
+    el.append(extra, st);
+    box.append(el);
+  });
+  $("reclaim").hidden = !needReclaim;
+}
+
+// -- drawing --
+
+function resize() {
+  const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.max(1, Math.round(r.width * dpr));
+  canvas.height = Math.max(1, Math.round(r.height * dpr));
+  if (fitted) fit(); else dirty = true;
+}
+
+function fit() {
+  if (!view) return;
+  const [[lx, ly], [hx, hy]] = view.bounds;
+  const w = canvas.width, h = canvas.height;
+  const scale = Math.min(w / (hx - lx), h / (hy - ly));
+  cam = { scale, ox: w / 2 - scale * (lx + hx) / 2, oy: h / 2 + scale * (ly + hy) / 2 };
+  fitted = true; dirty = true;
+}
+
+const sx = (x) => cam.ox + x * cam.scale, sy = (y) => cam.oy - y * cam.scale;
+
+function draw() {
+  requestAnimationFrame(draw);
+  if (!dirty || !cam) return;
+  dirty = false;
+  const dpr = window.devicePixelRatio || 1;
+  ctx.fillStyle = "#111";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (!leds) return;
+  if (show.edges && view.edges.length) {
+    ctx.strokeStyle = "#bbb"; ctx.lineWidth = 0.8 * dpr;
+    ctx.beginPath();
+    for (const [a, b] of view.edges) { ctx.moveTo(sx(a[0]), sy(a[1])); ctx.lineTo(sx(b[0]), sy(b[1])); }
+    ctx.stroke();
+  }
+  // Sampled LEDs full size, interpolated ones smaller, as the notebook plot draws them.
+  const r = Math.max(1.2 * dpr, Math.min(0.42 * leds.spacing * cam.scale, 14 * dpr));
+  for (let j = 0; j < leds.n; j++) {
+    const k = 3 * j;
+    ctx.fillStyle = "rgb(" + leds.rgb[k] + "," + leds.rgb[k + 1] + "," + leds.rgb[k + 2] + ")";
+    const rr = leds.sampled[j] ? r : r * 0.6;
+    ctx.beginPath();
+    ctx.arc(sx(leds.x[j]), sy(leds.y[j]), rr, 0, 2 * Math.PI);
+    ctx.fill();
+  }
+  if (show.names) {
+    ctx.fillStyle = "#ddd"; ctx.font = (11 * dpr) + "px system-ui, sans-serif";
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    for (const lab of view.labels) {
+      const a = lab.angle * Math.PI / 180, up = a + Math.PI / 2, off = 9 * dpr;
+      ctx.save();
+      ctx.translate(sx(lab.at[0]) + off * Math.cos(up), sy(lab.at[1]) - off * Math.sin(up));
+      ctx.rotate(-a);
+      ctx.fillText(lab.name, 0, 0);
+      ctx.restore();
+    }
+  }
+}
+
+// -- zoom, pan, fit, hover --
+
+canvas.addEventListener("wheel", (e) => {
+  if (!cam) return;
+  e.preventDefault();
+  const dpr = window.devicePixelRatio || 1, px = e.offsetX * dpr, py = e.offsetY * dpr;
+  const f = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015));
+  cam.ox = px - (px - cam.ox) * f; cam.oy = py - (py - cam.oy) * f; cam.scale *= f;
+  fitted = false; dirty = true; hover(e);
+}, { passive: false });
+
+let drag = null;
+canvas.addEventListener("pointerdown", (e) => {
+  drag = { x: e.clientX, y: e.clientY }; canvas.setPointerCapture(e.pointerId); canvas.classList.add("drag");
+});
+canvas.addEventListener("pointermove", (e) => {
+  if (drag && cam) {
+    const dpr = window.devicePixelRatio || 1;
+    cam.ox += (e.clientX - drag.x) * dpr; cam.oy += (e.clientY - drag.y) * dpr;
+    drag = { x: e.clientX, y: e.clientY }; fitted = false; dirty = true; $("tip").style.display = "none";
+  } else hover(e);
+});
+const endDrag = () => { drag = null; canvas.classList.remove("drag"); };
+canvas.addEventListener("pointerup", endDrag);
+canvas.addEventListener("pointercancel", endDrag);
+canvas.addEventListener("pointerleave", () => { $("tip").style.display = "none"; });
+canvas.addEventListener("dblclick", fit);
+
+function segmentAt(c, i) {
+  return view.segments.find((s) => s.ctrl === c && s.start <= i && i < s.stop);
+}
+
+function hover(e) {
+  const tip = $("tip");
+  if (!leds || !cam || !leds.n) { tip.style.display = "none"; return; }
+  const dpr = window.devicePixelRatio || 1, px = e.offsetX * dpr, py = e.offsetY * dpr;
+  let best = -1, bd = Infinity;
+  for (let j = 0; j < leds.n; j++) {
+    const d = (sx(leds.x[j]) - px) ** 2 + (sy(leds.y[j]) - py) ** 2;
+    if (d < bd) { bd = d; best = j; }
+  }
+  const reach = Math.max(8 * dpr, leds.spacing * cam.scale);
+  if (best < 0 || bd > reach * reach) { tip.style.display = "none"; return; }
+  const c = leds.ctrl[best], i = leds.index[best], seg = segmentAt(c, i), k = 3 * best;
+  const lines = [
+    view.controllers[c].name + "  LED " + i + (frames[c] ? (leds.sampled[best] ? "  (sampled)" : "  (interpolated)") : "  (no frame yet)"),
+    "run      " + leds.run[best],
+    "segment  " + (seg ? seg.name + " (id " + seg.id + (seg.on ? "" : ", off") + ")" : "none"),
+    "effect   " + (seg && seg.fx ? seg.fx : "-"),
+    "palette  " + (seg && seg.pal ? seg.pal : "-"),
+    "rgb      " + leds.rgb[k] + ", " + leds.rgb[k + 1] + ", " + leds.rgb[k + 2],
+  ];
+  tip.textContent = lines.join("\n");
+  tip.style.display = "block";
+  const stage = $("stage").getBoundingClientRect();
+  let left = e.offsetX + 14, top = e.offsetY + 14;
+  if (left + tip.offsetWidth > stage.width) left = e.offsetX - tip.offsetWidth - 14;
+  if (top + tip.offsetHeight > stage.height) top = e.offsetY - tip.offsetHeight - 14;
+  tip.style.left = Math.max(0, left) + "px"; tip.style.top = Math.max(0, top) + "px";
+}
+
+// -- toggles and buttons --
+
+for (const key of ["edges", "names"]) {
+  const box = $(key);
+  box.checked = localStorage.getItem("wled_conductor.view." + key) === "1";
+  show[key] = box.checked;
+  box.addEventListener("change", () => {
+    show[key] = box.checked; dirty = true;
+    localStorage.setItem("wled_conductor.view." + key, box.checked ? "1" : "0");
+  });
+}
+
+async function post(path, body) {
+  const resp = await fetch(base + path, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(data.error || resp.statusText);
+  return data;
+}
+
+$("reclaim").addEventListener("click", () => post("/reclaim").catch((e) => banner("Reclaim failed: " + e.message, true)));
+
+function banner(text, transient, link) {
+  const b = $("banner");
+  b.replaceChildren(document.createTextNode(text));
+  if (link) {
+    const a = document.createElement("a");
+    a.href = link; a.textContent = link;
+    b.append(document.createElement("br"), a);
+  }
+  b.style.display = "block";
+  if (transient) setTimeout(() => { if (!closed) b.style.display = "none"; }, 4000);
+}
+
+// -- the connection --
+
+function connect() {
+  const ws = new WebSocket(wsURL);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => { if (!closed) $("banner").style.display = "none"; };
+  ws.onmessage = (e) => {
+    if (typeof e.data !== "string") { onFrame(e.data); return; }
+    const m = JSON.parse(e.data);
+    if (m.type === "view") {
+      const first = !view;
+      view = m; buildLeds(m);
+      if (first || fitted) fit();
+      renderHeader(); dirty = true;
+    } else if (m.type === "status") {
+      status = m; renderHeader();
+      if (window.onRecordingStatus) window.onRecordingStatus(m.recording);
+    } else if (m.type === "closed") {
+      closed = true;
+      banner(m.moved_to ? "This page's server was replaced (" + m.reason + "). The new page:" : "Stopped: " + m.reason + ".",
+             false, m.moved_to);
+    }
+  };
+  ws.onclose = () => {
+    if (closed) return;
+    banner("Disconnected from the server; retrying…");
+    setTimeout(connect, 2000);
+  };
+}
+
+window.addEventListener("resize", resize);
+resize();
+requestAnimationFrame(draw);
+connect();
+</script>
+</body>
+</html>

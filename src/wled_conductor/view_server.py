@@ -41,8 +41,15 @@ A tab opens the page at `/view/<installation>` and a WebSocket at
 A run's LEDs sit at the middles of equal shares of its stroke: LED
 `run.start + i` of `n` is at `start + (i + 0.5) / n * (end - start)`.
 
-`POST /view/<installation>/reclaim` asks every stalled or ended feed
-for the live feed again.
+`GET /view/<installation>` is the page: one static file
+(`static/view.html`, package data), plain JavaScript with no build
+step. It places each run's LEDs along its stroke, colors them from the
+frames (interpolating between sampled LEDs as `LiveFrame.led_colors()`
+does), fits the view's bounds to the window, and draws; wheel zooms,
+dragging pans, a double-click fits again, and hovering an LED shows
+its controller, index, run, segment, effect, palette and color.
+`GET /` redirects to it. `POST /view/<installation>/reclaim` asks
+every stalled or ended feed for the live feed again.
 
 Every request's `Host` must be this machine (an IP address,
 `localhost`, or the machine's name), and a request carrying an
@@ -54,6 +61,7 @@ allowed.
 from __future__ import annotations
 
 import asyncio
+import importlib.resources
 import ipaddress
 import json
 import logging
@@ -357,6 +365,7 @@ class ViewServer:
         """Build the app and start listening; set `port`, `url` and `urls`."""
         app = web.Application(middlewares=[self._check_request])
         app.router.add_get("/", self._root)
+        app.router.add_get(self._path, self._page)
         app.router.add_get(self._path + "/ws", self._websocket)
         app.router.add_post(self._path + "/reclaim", self._reclaim)
         self._routes(app)
@@ -398,6 +407,18 @@ class ViewServer:
     async def _root(self, request: web.Request) -> web.StreamResponse:
         """Redirect `/` to the page."""
         raise web.HTTPFound(self._path)
+
+    async def _page(self, request: web.Request) -> web.Response:
+        """Serve the page: one static file, its script inline."""
+        csp = (
+            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+            f"connect-src 'self' ws://{request.host}; img-src 'self' data:; base-uri 'none'; "
+            "form-action 'none'; frame-ancestors 'none'"
+        )
+        return web.Response(
+            text=_page_html(), content_type="text/html",
+            headers={"Content-Security-Policy": csp, "Cache-Control": "no-store"},
+        )
 
     async def _reclaim(self, request: web.Request) -> web.Response:
         """Ask every stalled or ended feed for the live feed again."""
@@ -492,6 +513,11 @@ class _Tab:
         except Exception:
             logger.exception("serve_view(%s): sending to a tab failed", server.installation)
             await self.ws.close()
+
+
+def _page_html() -> str:
+    """Return the page, from the package's `static/view.html`."""
+    return (importlib.resources.files("wled_conductor") / "static" / "view.html").read_text(encoding="utf-8")
 
 
 def _frame_message(index: int, frame: "LiveFrame") -> bytes:

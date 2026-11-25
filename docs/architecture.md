@@ -556,6 +556,18 @@ its tabs get a `closed` message naming the new page. With a fixed
 then serves regardless, logging the controllers still without one; the
 view message marks each controller's `frame` and `state`.
 
+**The page.** `static/view.html` (package data, served with a CSP that
+allows nothing but its own inline script and a WebSocket to its own
+host) has no logic of its own beyond geometry and drawing: it places
+LEDs with the same formula as `Stroke.positions()`, colors them with
+the same interpolation as `LiveFrame.led_colors()`, and fits
+`view.bounds` to the canvas with y up, as matplotlib does. Every
+string from WLED (segment names) goes through `textContent` or canvas
+text, never HTML. It redraws on `requestAnimationFrame` only when a
+frame or the camera changed; hover is a linear nearest-LED scan in
+screen space. Nothing in it is tested in a browser: the wire-format
+tests cover what it receives.
+
 **Recording.** `ViewStream.record()` attaches a `_Recorder` to each
 `LiveFeed` (`LiveFeed._sinks`), which hands it every frame and state
 message as it arrives, so frames between redraws aren't missed; the

@@ -102,6 +102,21 @@ sends every tab every frame. A `stream_view()`, `record_view()` or
 `capture_view()` in the same kernel shares those connections too, so
 none of them takes the live feed from another.
 
+The view fills the window, shaped as the notebook plot is. Scroll to
+zoom (at the pointer), drag to pan, and double-click to fit it again.
+There are no labels by default: hover over an LED to see its
+controller, index, run, segment, effect, palette and color, and
+whether the controller sent that LED or it's drawn in a color blended
+from its neighbors (drawn smaller, as in the notebook). "Segment
+edges" and "segment names" turn on the ticks and names, and the page
+remembers them.
+
+The header shows each controller's layout, how many of its LEDs the
+feed sends, and its frames per second. When a controller's live
+segments no longer match the layout last applied (an edit in the WLED
+app, say), it says so. If another client takes a controller's feed,
+the header says that too, and "Reclaim feed" takes it back.
+
 Calling `serve_view()` again (re-running the cell) stops the previous
 server first: its tabs say so and link to the new page.
 

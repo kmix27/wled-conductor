@@ -40,6 +40,9 @@ widgets = [
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+wled_conductor = ["static/*.html"]  # serve_view()'s page
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
