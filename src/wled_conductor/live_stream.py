@@ -65,8 +65,10 @@ class LiveFeed:
         """State messages received since `start()`."""
         self.error: Optional[BaseException] = None
         """Why the feed ended, if it ended on an error."""
-        # Recorders: told of every frame and state as it arrives.
+        # Recorders and servers: told of every frame and state as it arrives.
         self._sinks: set = set()
+        # Sinks that have raised: logged once each, and still called.
+        self._failed: set[int] = set()
         self._ws = None
         self._task: Optional[asyncio.Task] = None
         self._last_frame_at = 0.0
@@ -78,6 +80,11 @@ class LiveFeed:
         return self._task is not None and not self._task.done()
 
     @property
+    def quiet_for(self) -> float:
+        """Seconds since the last frame (or since connecting, before the first)."""
+        return time.monotonic() - (self._last_frame_at or self._started_at)
+
+    @property
     def stalled(self) -> bool:
         """Whether a running feed has gone `stall_after` seconds with no frame.
 
@@ -86,7 +93,7 @@ class LiveFeed:
         """
         if not self.running:
             return False
-        return time.monotonic() - (self._last_frame_at or self._started_at) > self.stall_after
+        return self.quiet_for > self.stall_after
 
     def start(self) -> asyncio.Task:
         """Connect and start receiving, in the background.
@@ -123,6 +130,16 @@ class LiveFeed:
             except (asyncio.CancelledError, Exception):
                 pass
 
+    def _tell(self, method: str, value) -> None:
+        """Hand a frame or state to every sink; one that raises can't end the feed."""
+        for sink in list(self._sinks):
+            try:
+                getattr(sink, method)(self.device.ctrl_name, value)
+            except Exception:
+                if id(sink) not in self._failed:
+                    self._failed.add(id(sink))
+                    logger.exception("%s: live feed: %s.%s() failed", self.device.ctrl_name, type(sink).__name__, method)
+
     async def _run(self) -> None:
         """Receive frames and state pushes until stopped or disconnected."""
         led_count = self.device._led_count()
@@ -136,15 +153,13 @@ class LiveFeed:
                         self.frame = LiveFrame.parse(msg.data, led_count)
                         self.frame_count += 1
                         self._last_frame_at = time.monotonic()
-                        for sink in list(self._sinks):
-                            sink.on_frame(self.device.ctrl_name, self.frame)
+                        self._tell("on_frame", self.frame)
                     elif msg.type == aiohttp.WSMsgType.TEXT:
                         data = json.loads(msg.data)
                         if isinstance(data, dict) and isinstance(data.get("state"), dict):
                             self.state = data["state"]
                             self.state_count += 1
-                            for sink in list(self._sinks):
-                                sink.on_state(self.device.ctrl_name, self.state)
+                            self._tell("on_state", self.state)
                     elif msg.type in (
                         aiohttp.WSMsgType.CLOSE,
                         aiohttp.WSMsgType.CLOSED,
@@ -204,8 +219,16 @@ class ViewStream:
         """The view being streamed."""
         self.runs = runs
         """Every run the view binds, by id."""
-        self.feeds = {c: LiveFeed(installation._ctrl[c], stall_after=stall_after) for c in ctrls}
-        """`{ctrl_name: LiveFeed}`."""
+        self.ctrls = list(ctrls)
+        """The controllers streamed."""
+        self.feeds: dict[str, LiveFeed] = {}
+        """`{ctrl_name: LiveFeed}`, once started.
+
+        The installation's own feeds, shared with every other stream,
+        server and recording of it (see `Installation.stream_view()`).
+        """
+        self.stall_after = stall_after
+        """Seconds without a frame before a feed counts as stalled."""
         self.fps = fps
         """The most redraws per second."""
         self.labels = labels
@@ -221,15 +244,22 @@ class ViewStream:
         self._recorders: set[Recorder] = set()
         self.rates: dict[str, float] = {}
         """`{ctrl_name: frames per second}` over the last whole second."""
+        self._active = False
+
+    @property
+    def running(self) -> bool:
+        """Whether the stream is started and not yet stopped."""
+        return self._active
 
     def start(self) -> "ViewStream":
-        """Connect every feed.
+        """Connect every feed, or share the installation's open ones.
 
         Returns:
             This stream, for chaining.
         """
-        for feed in self.feeds.values():
-            feed.start()
+        if not self._active:
+            self.feeds = {c: self._installation._acquire_feed(c) for c in self.ctrls}
+            self._active = True
         return self
 
     async def stop(self) -> None:
@@ -246,12 +276,30 @@ class ViewStream:
         if self._render_task is not None:
             self._render_task.cancel()
             self._render_task = None
-        await asyncio.gather(*(f.stop() for f in self.feeds.values()))
+        if self._active:
+            self._active = False
+            await asyncio.gather(*(self._installation._release_feed(c) for c in self.feeds))
         self._update_status()
+
+    def stalled(self, ctrl: str) -> bool:
+        """Return whether a controller's feed has gone `stall_after` seconds with no frame.
+
+        Args:
+            ctrl: The controller.
+
+        Returns:
+            Whether it's stalled; `False` for a feed that isn't running.
+        """
+        feed = self.feeds.get(ctrl)
+        return feed is not None and feed.running and feed.quiet_for > self.stall_after
 
     async def reclaim(self) -> None:
         """Ask every stalled or ended feed for the live feed again."""
-        await asyncio.gather(*(f.reclaim() for f in self.feeds.values() if f.stalled or not f.running))
+        if not self._active:
+            return
+        await asyncio.gather(*(
+            f.reclaim() for c, f in self.feeds.items() if self.stalled(c) or not f.running
+        ))
 
     async def wait_for_frames(self, timeout: float = 3.0) -> None:
         """Wait until every feed has a frame and a state.
@@ -490,12 +538,15 @@ class ViewStream:
             self.rates = {c: (f.frame_count - counts.get(c, 0)) / (now - then) for c, f in self.feeds.items()}
             self._rate_mark = (now, {c: f.frame_count for c, f in self.feeds.items()})
         parts = []
-        for c, feed in self.feeds.items():
-            if feed.error is not None:
+        for c in self.ctrls:
+            feed = self.feeds.get(c)
+            if not self._active or feed is None:
+                parts.append(f"{c}: stopped")
+            elif feed.error is not None:
                 parts.append(f"{c}: ended ({feed.error})")
             elif not feed.running:
                 parts.append(f"{c}: stopped")
-            elif feed.stalled:
+            elif self.stalled(c):
                 parts.append(f"{c}: no frames -- another client (an open Peek?) has the feed; Reclaim")
             elif c in self.rates and feed.frame_count:
                 parts.append(f"{c}: {self.rates[c]:.0f} frames/s")

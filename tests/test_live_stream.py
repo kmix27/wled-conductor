@@ -152,7 +152,7 @@ async def test_stream_widget_recolors_in_place_and_reports_status(fake_wled, tmp
 
     await _until(lambda: "frames/s" in stream.status, timeout=2.0)
     fake_wled._blobs[IP]["_live_taken"] = True
-    stream.feeds["t0"].stall_after = 0.05
+    stream.stall_after = 0.05
     await _until(lambda: "another client" in stream.status)
     await stream.reclaim()
     await _until(lambda: "another client" not in stream.status, timeout=2.0)
@@ -216,3 +216,97 @@ async def test_capture_plot_takes_the_views_shape(fake_wled, tmp_path, name):
     ax = (await inst.capture_view(name)).plot()
     assert _figure_matches_axes(ax)
     plt.close("all")
+
+
+# --- shared feeds ----------------------------------------------------------------
+
+
+def _sockets(fake_wled):
+    return fake_wled._blobs[IP].get("_live_sockets", [])
+
+
+async def test_streams_share_one_feed_per_controller(fake_wled, tmp_path):
+    inst = await _tree(fake_wled, tmp_path)
+    a = await inst.stream_view("columns")
+    b = await inst.stream_view("columns")
+    assert a.feeds["t0"] is b.feeds["t0"] and len(_sockets(fake_wled)) == 1
+
+    # Stopping one leaves the feed to the other.
+    await a.stop()
+    assert "stopped" in a.status
+    feed = b.feeds["t0"]
+    n = feed.frame_count
+    await _until(lambda: feed.frame_count > n)
+    assert feed.running
+
+    await b.stop()
+    assert not feed.running and inst._feeds == {}
+    # A new stream opens a new feed.
+    c = await inst.stream_view("columns")
+    assert c.feeds["t0"] is not feed and len(_sockets(fake_wled)) == 2
+    await c.stop()
+
+
+async def test_stopping_a_stream_twice_releases_once(fake_wled, tmp_path):
+    inst = await _tree(fake_wled, tmp_path)
+    a = await inst.stream_view("columns")
+    b = await inst.stream_view("columns")
+    await a.stop()
+    await a.stop()
+    assert b.feeds["t0"].running
+    await b.stop()
+
+
+async def test_a_recording_keeps_its_feed_when_another_stream_stops(fake_wled, tmp_path):
+    inst = await _tree(fake_wled, tmp_path)
+    watching = await inst.stream_view("columns")
+    recording = await inst.stream_view("columns")
+    recorder = await recording.start_recording()
+    await watching.stop()
+    n = recorder.frames["t0"]
+    await _until(lambda: recorder.frames["t0"] > n)
+    rec = await recorder.stop()
+    await recording.stop()
+    assert rec.meta["controllers"]["t0"]["frames"] > n
+
+
+async def test_record_view_and_capture_view_use_a_running_feed(fake_wled, tmp_path):
+    inst = await _tree(fake_wled, tmp_path)
+    stream = await inst.stream_view("columns")
+    rec = await inst.record_view("columns", 0.05)
+    assert rec.meta["controllers"]["t0"]["frames"] > 0
+    assert stream.feeds["t0"].running and len(_sockets(fake_wled)) == 1
+
+    # A one-off frame fetch would take the feed from the stream; the
+    # capture reads the stream's feed instead.
+    fake_wled._blobs[IP]["_live_timeout"] = True
+    fake_wled._blobs[IP]["state"]["seg"][0]["col"] = [[0, 0, 255]]
+    await _until(lambda: stream.feeds["t0"].state["seg"][0]["col"][0] == [0, 0, 255])
+    cap = await inst.capture_view("columns")
+    assert cap.layouts == {"t0": "string"}
+    assert (cap.leds()["rgb"][0] == [0, 0, 255]).all()
+    await stream.stop()
+
+
+async def test_a_failing_sink_doesnt_end_the_feed(fake_wled, tmp_path, caplog):
+    import logging
+
+    caplog.set_level(logging.ERROR, logger="wled_conductor")
+    inst = await _tree(fake_wled, tmp_path)
+    stream = await inst.stream_view("columns")
+    feed = stream.feeds["t0"]
+
+    class Broken:
+        def on_frame(self, ctrl, frame):
+            raise RuntimeError("boom")
+
+        def on_state(self, ctrl, state):
+            raise RuntimeError("boom")
+
+    feed._sinks.add(Broken())
+    n = feed.frame_count
+    await _until(lambda: feed.frame_count > n + 3)
+    assert feed.running and feed.error is None
+    errors = [r for r in caplog.records if "boom" in str(r.exc_info)]
+    assert len(errors) == 1  # logged once, not per frame
+    await stream.stop()

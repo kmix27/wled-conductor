@@ -493,11 +493,27 @@ nothing to snapshot or restore, and a crashed kernel leaves the lights
 right within 2 seconds. `release_realtime()` sends timeout 0, which
 ends it at once.
 
-**Streaming.** A `LiveFeed` keeps one WebSocket per controller
+**Feeds.** A `LiveFeed` keeps one WebSocket per controller
 (`Device._live_socket()`), storing the latest frame and the latest
-pushed state; nothing polls `/json`. `ViewStream` renders on its own
+pushed state; nothing polls `/json`. WLED gives its live feed to one
+client at a time, so the installation owns the feeds
+(`Installation._feeds`), one per controller, reference-counted:
+`_acquire_feed()` opens one for its first user (or restarts one that
+ended) and `_release_feed()` closes it when the last user gives it
+back. Every `ViewStream` acquires in `start()` and releases once in
+`stop()`, and recorders attach to whatever feeds their stream holds
+(`LiveFeed._sinks`), so streams and recordings in one kernel never
+fight over a controller. A sink that raises is logged once
+(`logger.exception`) and kept; it can't end the feed. `capture_view()`
+takes its next frame and latest state from an open feed
+(`_feed_frame()`) instead of a one-off fetch, which would take the
+feed away from its users.
+
+**Streaming.** `ViewStream` renders on its own
 timer, at most `fps` times a second, and only when a feed's frame or
-state count moved. The plot (`_ViewPlot`, shared with
+state count moved. Stall detection is the stream's own
+(`ViewStream.stall_after` against `LiveFeed.quiet_for`), since one
+feed serves streams with different thresholds. The plot (`_ViewPlot`, shared with
 `ViewCapture.plot()`, which also share `_figure_size()`, so both
 figures take the view's shape) is drawn once; frames only call
 `set_facecolor()` on the two dot collections, and labels and ticks are

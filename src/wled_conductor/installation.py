@@ -87,7 +87,7 @@ from wled_conductor.device import Device
 from wled_conductor.effects import Effect
 from wled_conductor.effect_defs import Effects
 from wled_conductor.layout_plan import LayoutPlan
-from wled_conductor.live_stream import ViewStream
+from wled_conductor.live_stream import LiveFeed, ViewStream
 from wled_conductor.live_view import Drawing, View, ViewCapture, check_segment_order
 from wled_conductor.models import Segment, State
 from wled_conductor.runs import Run, runs_for_bus
@@ -255,6 +255,10 @@ class Installation:
         self._recording_dir: Optional[Path] = kwargs.get("recording_dir")
         # Recordings in progress: each push is told to them.
         self._recorders: set = set()
+        # The live feeds, one per controller, shared by every stream,
+        # server and recording; closed when the last user releases it.
+        self._feeds: dict = {}
+        self._feed_users: dict[str, int] = {}
 
     def _available_preset_sync_slots(self, ctrl_names=None) -> set:
         """Return preset ids free on every targeted controller.
@@ -1839,6 +1843,9 @@ class Installation:
 
         Reads one live frame, then the live segments, from each controller
         the view's strokes bind (controllers concurrently); read-only.
+        Where a stream of this installation already has a controller's
+        feed open, the capture takes its next frame and
+        latest state from that feed rather than taking the feed away.
         Plot the result with `ViewCapture.plot()`. A controller that isn't
         connected is left out of the capture. Segments are labeled with
         the applied layout's names, and only when that layout is known to
@@ -1871,17 +1878,22 @@ class Installation:
         view, ctrls, runs = await self._view_runs(name, "capture_view")
 
         async def _one(c):
+            # A feed already open (a stream, a server) has both, and a
+            # one-off fetch would take the live feed away from it.
+            shared = await self._feed_frame(c, timeout)
+            if shared is not None:
+                return shared
             device = self._ctrl[c]
             # One at a time: WLED sends no live frame while a /json request is in flight.
             frame = await device.fetch_live_frame(timeout)
-            return frame, await device.fetch_live()
+            return frame, (await device.fetch_live())["state"]
 
         results = await asyncio.gather(*(_one(c) for c in ctrls))
         frames, segments, layouts, names = {}, {}, {}, {}
-        for c, (frame, base) in zip(ctrls, results):
-            check_segment_order(base["state"], c)
+        for c, (frame, state) in zip(ctrls, results):
+            check_segment_order(state, c)
             frames[c] = frame
-            segments[c] = State.from_json(base["state"]).seg or []
+            segments[c] = State.from_json(state).seg or []
             layouts[c], names[c] = self._live_layout(c, segments[c])
         return ViewCapture(name, view, runs, frames, segments, layouts, names)
 
@@ -1899,7 +1911,11 @@ class Installation:
         Keeps one WebSocket open per controller, taking the live feed
         (about 20 frames a second) and the state WLED pushes on every
         change, so segment labels follow layout switches and edits in
-        the WLED app. Read-only. Display the result in a notebook cell;
+        the WLED app. Read-only. The feeds are the installation's own,
+        shared with every other stream and recording of it, since WLED
+        feeds one client at a time: a second
+        stream opens nothing new, and stopping one leaves the feeds to
+        the others. Display the result in a notebook cell;
         with the `ipympl` backend (`%matplotlib widget`) the figure
         updates in place, otherwise it's redisplayed twice a second.
         "Stop" (or `await stream.stop()`) closes the feeds. WLED feeds
@@ -2096,6 +2112,73 @@ class Installation:
                 f"produce (have: {sorted(runs)})"
             )
         return view, ctrls, runs
+
+    def _acquire_feed(self, ctrl_name: str) -> LiveFeed:
+        """Return a controller's live feed, opening it for the first user.
+
+        WLED sends its live feed to one client at a time, so every
+        stream, server and recording of this installation shares one
+        feed per controller. Each `_acquire_feed()` must be matched by
+        one `_release_feed()`.
+
+        Args:
+            ctrl_name: The controller.
+
+        Returns:
+            The feed, started (or restarted, if it had ended).
+        """
+        feed = self._feeds.get(ctrl_name)
+        if feed is None:
+            feed = self._feeds[ctrl_name] = LiveFeed(self._ctrl[ctrl_name])
+        self._feed_users[ctrl_name] = self._feed_users.get(ctrl_name, 0) + 1
+        if not feed.running:
+            feed.start()
+        return feed
+
+    async def _release_feed(self, ctrl_name: str) -> None:
+        """Give back a feed from `_acquire_feed()`; the last user closes it.
+
+        Args:
+            ctrl_name: The controller.
+        """
+        users = self._feed_users.get(ctrl_name, 0) - 1
+        if users > 0:
+            self._feed_users[ctrl_name] = users
+            return
+        self._feed_users.pop(ctrl_name, None)
+        feed = self._feeds.pop(ctrl_name, None)
+        if feed is not None:
+            await feed.stop()
+
+    async def _feed_frame(self, ctrl_name: str, timeout: float):
+        """Return a fresh frame and the state from a controller's running feed.
+
+        Args:
+            ctrl_name: The controller.
+            timeout: Seconds to wait for a frame newer than the call.
+
+        Returns:
+            `(frame, state)`, or `None` when no feed is running.
+
+        Raises:
+            LiveFeedTimeout: If no new frame arrives in time.
+        """
+        from .live_view import LiveFeedTimeout
+
+        feed = self._feeds.get(ctrl_name)
+        if feed is None or not feed.running or feed.state is None:
+            return None
+        seen = feed.frame_count
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while feed.frame_count == seen or feed.frame is None:
+            if loop.time() > deadline:
+                raise LiveFeedTimeout(
+                    f"{ctrl_name}: no live frame within {timeout:g}s on the open feed. WLED "
+                    "feeds one live client at a time; close any WLED UI with Peek open."
+                )
+            await asyncio.sleep(0.01)
+        return feed.frame, feed.state
 
     def _live_layout(self, ctrl_name: str, segments: list[Segment]) -> tuple[Optional[str], dict[int, str]]:
         """Return the layout live segments are on, and its segment names.

@@ -75,8 +75,11 @@ follow layout switches and edits made in the WLED app, since WLED
 pushes every state change on the same connection. "Stop" (or
 `await stream.stop()`) closes it.
 
-The status line under the figure shows each controller's frames per
-second. If another client takes a controller's feed (the WLED app's
+A second stream of the same installation (or a recording, or a
+capture) shares the first one's connection to each controller, since
+WLED feeds one client at a time; stopping one stream leaves the
+connection to the others. The status line under the figure shows each
+controller's frames per second. If another client takes a controller's feed (the WLED app's
 Peek, say), WLED doesn't give it back, even after that client closes.
 The status line says so, and "Reclaim feed" (or `await
 stream.reclaim()`) takes it back.
