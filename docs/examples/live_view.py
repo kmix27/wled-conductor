@@ -100,6 +100,15 @@ async def serve_root(inst: Installation):  # opens a browser: compiled, not run
     await server.stop()
 
 
+async def serve_lan(inst: Installation):  # opens a browser: compiled, not run
+    # --8<-- [start:serve_lan]
+    server = await inst.serve_view(host="0.0.0.0", port=8765)
+    print(server.urls)
+    # ['http://127.0.0.1:8765/view/pergola', 'http://192.0.2.20:8765/view/pergola']
+    # --8<-- [end:serve_lan]
+    await server.stop()
+
+
 async def svg(inst: Installation):
     # --8<-- [start:svg]
     from wled_conductor import Drawing

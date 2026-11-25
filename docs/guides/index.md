@@ -36,8 +36,9 @@ output shown are current.
 
 -   **[Live view](live-view.md)**
 
-    See what every controller shows, laid out the way the LEDs sit,
-    with segment names on top.
+    See what every controller shows, laid out the way the LEDs sit:
+    a still, a live figure, a live page in the browser, and
+    recordings.
 
 -   **[One controller](single-device.md)**
 

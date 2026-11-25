@@ -60,7 +60,9 @@ neighbors, so one lit LED between two dark ones doesn't show.
 
 ## Stream it
 
-To watch effects run, stream the view instead of capturing one frame:
+To watch effects run in a notebook, stream the view instead of
+capturing one frame (or [view it in a browser](#view-it-in-a-browser),
+which fits the window and zooms):
 
 ```python
 --8<-- "docs/examples/live_view.py:stream"
@@ -79,70 +81,11 @@ A second stream of the same installation (or a recording, or a
 capture) shares the first one's connection to each controller, since
 WLED feeds one client at a time; stopping one stream leaves the
 connection to the others. The status line under the figure shows each
-controller's frames per second. If another client takes a controller's feed (the WLED app's
-Peek, say), WLED doesn't give it back, even after that client closes.
+controller's frames per second. If another client takes a
+controller's feed (the WLED app's Peek, say), WLED doesn't give it
+back, even after that client closes.
 The status line says so, and "Reclaim feed" (or `await
 stream.reclaim()`) takes it back.
-
-## View it in a browser
-
-A notebook figure is a fixed-size picture. To watch a view the way you
-watch the installation, serve it as a web page:
-
-```python
---8<-- "docs/examples/live_view.py:serve"
-```
-
-`serve_view()` starts a small web server inside the kernel, opens the
-page in your browser and returns; the kernel stays free. The page
-updates with every frame the controllers send (about 20 a second) and
-follows layout switches and edits in the WLED app. Open it in as many
-tabs as you like: the server holds one connection per controller and
-sends every tab every frame. A `stream_view()`, `record_view()` or
-`capture_view()` in the same kernel shares those connections too, so
-none of them takes the live feed from another.
-
-The view fills the window, shaped as the notebook plot is. Scroll to
-zoom (at the pointer), drag to pan, and double-click to fit it again.
-There are no labels by default: hover over an LED to see its
-controller, index, run, segment, effect, palette and color, and
-whether the controller sent that LED or it's drawn in a color blended
-from its neighbors (drawn smaller, as in the notebook). "Segment
-edges" and "segment names" turn on the ticks and names, and the page
-remembers them.
-
-The header shows each controller's layout, how many of its LEDs the
-feed sends, and its frames per second. When a controller's live
-segments no longer match the layout last applied (an edit in the WLED
-app, say), it says so. If another client takes a controller's feed,
-the header says that too, and "Reclaim feed" takes it back.
-
-Calling `serve_view()` again (re-running the cell) stops the previous
-server first: its tabs say so and link to the new page.
-
-### Record from the page
-
-"Record" starts a recording of everything the page shows, with the
-label and folder typed beside it, and "Stop" writes it; meanwhile the
-page shows how long it has run, the frames kept and their size so far,
-and then the written recording's path and size, with any problem (a
-controller that sent no frames, say). It's the same
-recording as [`start_recording()`](#record-it) makes, listed by
-`inst.recordings(folder=...)`.
-
-Because the page makes the server write files, it can only write under
-one folder, `recordings_root`, which only Python sets. The page's
-folder is relative to it (empty for the root itself); an absolute
-path, a `..` or a symlink leading out is refused. By default the root
-is the installation's own recordings folder:
-
-```python
---8<-- "docs/examples/live_view.py:serve_root"
-```
-
-One recording runs at a time per server, whichever tab started it, and
-every tab shows its progress. Stopping the server writes a recording
-that's still running.
 
 ## Record it
 
@@ -157,9 +100,10 @@ The stream keeps drawing while it records.
 A recording is a directory under
 `~/.wled_conductor/recordings/<installation>/`, named by when it
 started. `folder=` puts it somewhere else: a relative folder is under
-that one (`folder="rain"` writes to `.../recordings/<installation>/rain/`),
-an absolute one is used as is. `frames.npz` holds each controller's frames as numpy arrays,
-with when each arrived and where each pixel sits on the view.
+that one (`folder="rain"` writes to
+`.../recordings/<installation>/rain/`), an absolute one is used as is.
+`frames.npz` holds each controller's frames as numpy arrays, with when
+each arrived and where each pixel sits on the view.
 `recording.json` holds everything needed to read and replay them:
 
 - the look as authored: each segment's effect and palette by name,
@@ -215,6 +159,89 @@ its `recording.json` only when it's written, so a directory without
 one is a recording still running (or cut off by a crash), and
 `recordings()` leaves it out. Stopping the stream writes a recording
 that's still open.
+
+## View it in a browser
+
+A notebook figure is a fixed-size picture. To watch a view the way you
+watch the installation, serve it as a web page:
+
+```python
+--8<-- "docs/examples/live_view.py:serve"
+```
+
+`serve_view()` starts a small web server inside the kernel, opens the
+page in your browser and returns; the kernel stays free. The page
+updates with every frame the controllers send (about 20 a second) and
+follows layout switches and edits in the WLED app. Open it in as many
+tabs as you like: the server holds one connection per controller and
+sends every tab every frame. A `stream_view()`, `record_view()` or
+`capture_view()` in the same kernel shares those connections too, so
+none of them takes the live feed from another.
+
+The view fills the window, shaped as the notebook plot is. Scroll to
+zoom (at the pointer), drag to pan, and double-click to fit it again.
+There are no labels by default: hover over an LED to see its
+controller, index, run, segment, effect, palette and color, and
+whether the controller sent that LED or it's drawn in a color blended
+from its neighbors (drawn smaller, as in the notebook). "Segment
+edges" and "segment names" turn on the ticks and names, and the page
+remembers them.
+
+The header shows each controller's layout, how many of its LEDs the
+feed sends, and its frames per second. When a controller's live
+segments no longer match the layout last applied (an edit in the WLED
+app, say), it says so. If another client takes a controller's feed,
+the header says that too, and "Reclaim feed" takes it back.
+
+Calling `serve_view()` again (re-running the cell) stops the previous
+server first: its tabs say so and link to the new page.
+
+### Record from the page
+
+"Record" starts a recording of everything the page shows, with the
+label and folder typed beside it, and "Stop" writes it; meanwhile the
+page shows how long it has run, the frames kept and their size so far,
+and then the written recording's path and size, with any problem (a
+controller that sent no frames, say). It's the same recording
+[`start_recording()`](#record-it) makes, listed by
+`inst.recordings(folder=...)`.
+
+Because the page makes the server write files, it can only write under
+one folder, `recordings_root`, which only Python sets. The page's
+folder is relative to it (empty for the root itself); an absolute
+path, a `..` or a symlink leading out is refused. By default the root
+is the installation's own recordings folder:
+
+```python
+--8<-- "docs/examples/live_view.py:serve_root"
+```
+
+One recording runs at a time per server, whichever tab started it, and
+every tab shows its progress. Stopping the server writes a recording
+that's still running.
+
+### Beyond this machine
+
+By default the server only accepts this machine. To watch from a phone
+or another computer on the LAN, listen on every interface:
+
+```python
+--8<-- "docs/examples/live_view.py:serve_lan"
+```
+
+The LAN address is logged with the local one (`show_log()` prints
+both) and kept in `server.urls`. Anyone on the network who can reach
+the port can then watch, reclaim feeds and record, so do this on a
+network you trust; recordings still go only under `recordings_root`.
+The server refuses pages from other sites (a request's `Origin` must be
+its own page) and names that aren't this machine, so a web page
+elsewhere can't use it through your browser.
+
+!!! note "WLED's app and the page"
+    The page, `stream_view()` and recordings in one kernel share each
+    controller's feed, but WLED's own app is another client: opening
+    its Peek takes the feed away from all of them, and the header says
+    so. Close Peek and press "Reclaim feed".
 
 ## Draw and bind any other shape
 
@@ -293,7 +320,10 @@ In the config file, the view reads:
   [`bind_view()`][wled_conductor.installation.Installation.bind_view],
   [`capture_view()`][wled_conductor.installation.Installation.capture_view],
   [`stream_view()`][wled_conductor.installation.Installation.stream_view],
+  [`serve_view()`][wled_conductor.installation.Installation.serve_view],
+  [`ViewServer`][wled_conductor.view_server.ViewServer],
   [`record_view()`][wled_conductor.installation.Installation.record_view],
+  [`start_recording()`][wled_conductor.live_stream.ViewStream.start_recording],
   [`Recording`][wled_conductor.recording.Recording],
   [`ViewCapture.plot()`][wled_conductor.live_view.ViewCapture.plot],
   [`View`][wled_conductor.live_view.View],

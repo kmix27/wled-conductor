@@ -87,9 +87,9 @@ place.
     pile up wherever runs are short and close together (the porch
     window), hiding the dots. Redraw cost and frame drops at `fps=10`
     under `ipympl` still need measuring. No auto-reconnect after a
-    dropped connection: "Reclaim feed" reconnects by hand. The
-    browser live view (below) is the planned way to watch;
-    `stream_view()` stays as the in-notebook option.
+    dropped connection: "Reclaim feed" reconnects by hand.
+    `serve_view()`'s page is the way to watch; `stream_view()` stays
+    as the in-notebook option.
   - *Generating views from a layout's tags* rather than only as
     columns.
   - *Ledmaps.* With a ledmap active, segments are in mapped index order
@@ -103,11 +103,13 @@ place.
     selectors, distance-based effects, or generated ledmaps (order runs
     left to right for a sweep; rasterize the view into a 2D ledmap so
     WLED's 2D effects play across the house).
-- **Recording a stream: what's left.** `ViewStream.record()` and
-  `record_view()` write a view's frames (`.npz`, as sent, stride gaps
-  left out) and a sidecar with the look by name, the command where the
-  push log still matches, every state change and push while recording,
-  and per-controller firmware, stride, gamma and limiter settings.
+- **Recording a stream: what's left.** `ViewStream.record()`,
+  `start_recording()` (open-ended, written in chunks), `record_view()`
+  and the browser page write a view's frames (`.npz`, as sent, stride
+  gaps left out) into a folder of choice, and a sidecar with the look
+  by name, the command where the push log still matches, every state
+  change and push while recording, and per-controller firmware,
+  stride, gamma and limiter settings.
   Measured on the tree (WLED 16.0.1): 19 frames/s per controller, and
   about 85 KB for 5 seconds of both controllers, compressed. Remaining:
   - *Playback:* a recorded frame back as a `ViewCapture` to plot, and
@@ -116,90 +118,63 @@ place.
     whether it was limiting. WLED's `info.leds.pwr` (estimated mA)
     arrives with every state push and could be kept alongside.
   - Not yet used in a notebook alongside an `ipympl` stream's redraws.
-- **Browser live view.** A notebook cell is the wrong place to watch a
-  view: matplotlib draws a fixed-size picture, `ipympl` sends every
-  frame to the notebook as an image, zoom and pan are toolbar modes,
-  and labels are fixed text over the dots. A local web page fixes all
-  of these.
-  - *Shape.* `await inst.serve_view(name=None, *, host="127.0.0.1",
-    port=0, open_browser=True)` starts an aiohttp server on the
-    kernel's event loop (aiohttp is already installed, as a dependency
-    of `wled`) and opens a tab; the returned server's `stop()` closes
-    it and its feeds. The server holds each controller's live feed once
-    (the `LiveFeed`s `stream_view()` uses) and fans frames out to every
-    open tab, so any number of tabs watch without fighting over WLED's
-    one-feed-per-controller limit. A `stream_view()` in the same kernel
-    should share those feeds rather than take them over.
-  - *Wire format.* The view (strokes, runs, segment names and bounds,
-    each controller's layout) as JSON when a tab connects and again on
-    every state change WLED pushes (layout switch, segment edit); frames
-    as binary messages, per controller: id, stride, RGB bytes (about
-    1.5 KB per controller at stride 2, about 20 a second). The server
-    checks each WebSocket's `Origin`.
-  - *The page.* One static HTML file with plain JavaScript, shipped as
-    package data, no build step. A header shows each controller's
-    active layout, updated as WLED pushes changes, and says when a
-    controller's live segments don't match the layout last applied (as
-    `capture_view()`'s title does). A canvas of dots fitted to the window;
-    wheel to zoom, drag to pan, double-click to fit. No labels by
-    default: hovering shows the controller, LED, run, segment, effect,
-    palette and RGB, and whether the LED was sampled or interpolated.
-    Toggles for segment edges and names; per-controller frame rate and
-    feed status, with Reclaim feed.
-  - *Recording from the page.* Record and Stop, with a label and a
-    destination folder; the page shows elapsed time, frame count and
-    size while recording, and the recording's path once written, on
-    top of `start_recording()` and `folder=`. Because the page can make the server write
-    files, destinations stay inside a root set in Python
-    (`serve_view(recordings_root=...)`, defaulting to the recordings
-    directory), and the page picks a folder under it; that limit holds
-    when serving beyond `127.0.0.1` (a phone on the LAN).
-  - *Stages,* each usable alone: (1) the viewer and recording, replacing
-    `stream_view()` for real use; (2) binding in the page: click a line
-    while its run chases, a slower chase on short runs (a 10-LED run at
-    12 Hz is over in a few frames, which invites mis-clicks), and a
-    prompt when one run lights two lines; replaces `bind_view()`'s
-    matplotlib picker; (3) editing a view's strokes in place (drag
-    ends, add, delete) instead of round-tripping an SVG; (4) recording
-    playback with a scrubber.
+  - *Recordings in progress after a crash:* a directory without a
+    sidecar keeps its `frames_<ctrl>.part` files, which nothing
+    recovers or cleans up yet.
+- **Browser live view: what's left.** `serve_view()` serves one
+  installation's view at `/view/<installation>`: any number of tabs on
+  the installation's shared feeds, zoom/pan/hover, layout and feed
+  status in the header, and recording from the page under
+  `recordings_root`. Remaining, each usable alone:
+  - *Binding in the page:* click a line while its run chases, a slower
+    chase on short runs (a 10-LED run at 12 Hz is over in a few frames,
+    which invites mis-clicks), and a prompt when one run lights two
+    lines; replaces `bind_view()`'s matplotlib picker.
+  - *Editing a view's strokes in place* (drag ends, add, delete)
+    instead of round-tripping an SVG.
+  - *Recording playback* in the page, with a scrubber (with
+    "Recording a stream"'s playback).
   - *Several installations at once* (the tree and the house). The unit
-    is one installation's page, served at its own path
-    (`/view/house`, `/view/tree`); the trade-off is between giving each
-    its own window and showing them together in one.
-    - A window per installation: the page stays simple; the window
-      manager arranges them (a tall tree and a wide house each fill
-      their own window, or their own monitor); Record is unambiguous;
-      one installation's stalled feed can't disturb the other's page.
-      Costs: more windows, no single overview, and recording both at
-      once means pressing Record twice, on two timelines.
+    stays one installation's page; the trade-off is between giving
+    each its own window and showing them together in one.
+    - A window per installation works today: the window manager
+      arranges them (a tall tree and a wide house each fill their own
+      window), Record is unambiguous, and one installation's stalled
+      feed can't disturb the other's page. Costs: more windows, no
+      single overview, and recording both at once means pressing
+      Record twice, on two timelines.
     - One window for every active installation: one place to look, and
       a combined recording on one timeline becomes possible. Costs:
       tiling wastes space when shapes differ (or a switcher hides one
       at a time), every control has to say which installation it acts
       on, and the page has to find every server.
-    - The deciding constraint is the process. An `Installation` lives in
-      a kernel: the tree and the house loaded in one kernel share one
-      server, and both options are easy. In two notebooks they're two
-      servers on two ports, and one window needs discovery: each server
-      registers itself (pid, port, installations) in
-      `~/.wled_conductor/servers.json`, removes itself on `stop()`, and
-      is pruned when its pid is gone. The page reads view and frames
-      over WebSockets, which browsers allow across ports, so a page
-      from one server can show another's installation. The registry
+    - The deciding constraint is the process. An `Installation` lives
+      in a kernel, and each installation's `serve_view()` is its own
+      server on its own port, even with both in one kernel. One window
+      needs discovery: each server registers itself (pid, port,
+      installation) in `~/.wled_conductor/servers.json`, removes itself
+      on `stop()`, and is pruned when its pid is gone. Browsers allow
+      WebSockets across ports, but the server refuses any `Origin` that
+      isn't its own page, so a page from one server showing another's
+      installation needs the registry's servers added to each one's
+      allowed origins (same host, registered ports only). The registry
       also lets a second kernel's `serve_view()` of an installation
       that's already served refuse and link to the first, instead of
-      taking over its feeds.
-    - Plan: the per-installation page first (a window each works from
-      day one); then the registry and an index page at `/` listing
-      every served installation on this machine; then an "all" page
-      that tiles the per-installation pages, as a thin layer over the
-      same component.
+      taking over its feeds; within one kernel a second `serve_view()`
+      already replaces the first.
+    - Plan: the registry and an index page at `/` listing every served
+      installation on this machine (today `/` redirects to the
+      server's one page); then an "all" page that tiles the
+      per-installation pages, as a thin layer over the same page.
+  - *Auto-reconnect.* A feed that ends (a controller rebooting) stays
+    ended until "Reclaim feed"; a tab whose server went away retries
+    the same address every 2 seconds, which finds a restarted server
+    only on a fixed `port`.
+  - *Tests of the page in a browser* are deferred; the wire-format
+    tests carry its inputs, and its logic is kept to geometry and
+    drawing.
   - *Stays:* `capture_view()`'s matplotlib plot (stills, the docs site)
     and `stream_view()` for watching inside a notebook.
-  - *Tests:* the server, the wire format and the recording endpoints,
-    with aiohttp's test client in pytest. Tests of the page itself in a
-    browser are deferred. Docs: a section on the Live view guide, and
-    `serve_view()` on the API page.
 - **Parameter sweep helpers: invisible harvesting.** Run many looks in
   turn, each recorded with `ViewStream.record()`, without the
   installation visibly changing. The live feed reflects the effect render whatever the
