@@ -719,6 +719,7 @@ class ViewServer:
                 stream = self.stream
                 self._watching = (self.name, stream.view, stream.runs, list(stream.ctrls), self._bounds)
             self.binder = binder
+            binder.url = self.url
             binder.add_listener(self._on_binder)
             runs = {r.id: r for r in binder.binding.runs}
             wanted = {r.ctrl for r in runs.values()}

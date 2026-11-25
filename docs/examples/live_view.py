@@ -123,12 +123,12 @@ async def svg(inst: Installation):
     # --8<-- [end:svg]
 
 
-async def bind(inst: Installation):  # a notebook widget: compiled, not run
+async def bind(inst: Installation):  # opens a browser: compiled, not run
     # --8<-- [start:bind]
-    # %matplotlib widget   <- in its own cell first, to click on the drawing
     from wled_conductor import Drawing
 
-    await inst.bind_view("street", Drawing.from_svg("pergola.svg"))
+    binder = await inst.bind_view("street", Drawing.from_svg("pergola.svg"))
+    binder  # in a notebook: a link to the page
     # --8<-- [end:bind]
 
 

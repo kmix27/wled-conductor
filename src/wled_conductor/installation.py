@@ -65,6 +65,7 @@ import asyncio
 import logging
 import random
 import warnings
+import webbrowser
 from collections import defaultdict
 from pathlib import Path
 from typing import Optional, Union
@@ -1792,28 +1793,37 @@ class Installation:
         overwrite: bool = False,
         chase_hz: float = 12.0,
         idle_stop: float = 300.0,
+        widget: bool = False,
+        open_browser: bool = True,
     ):
         """Bind a drawing's lines to runs, with each run lit in turn.
 
-        Returns a notebook widget. It walks every bus from its data-in
+        Binds in the browser page `serve_view()` serves: the running
+        server's tabs switch to binding, or, with none running, a server
+        starts (on this machine only; start one with `serve_view(host=...)`
+        first to bind from a phone). It walks every bus from its data-in
         end, chasing a light along each run on the hardware, and you
         click the line that lights up, near the end the chase starts
         from (one click picks the line and the direction). The chase is
         sent over UDP realtime (`Device.send_realtime()`), so segments
         and the running look are untouched and come back by themselves.
         "Save view" writes the view into `cfg.views` and, when the
-        config has a file, saves it. A run that lights two lines means a
-        boundary between them isn't marked yet: mark it (e.g. with
-        `boundary_slider()`) and start again. Requires `ipywidgets` and
-        matplotlib (`pip install wled_conductor[widgets]`); clicking needs
-        the `ipympl` backend (`%matplotlib widget`), and without it you
-        bind by line number.
+        config has a file, saves it; "End binding" goes back to watching
+        (the saved view, or what the page showed before). A run that
+        lights two lines means a boundary between them isn't marked
+        yet: mark it (e.g. with `boundary_slider()`) and start again.
+
+        With `widget=True` it's a notebook widget instead, a matplotlib
+        figure to click (`ipympl`, `%matplotlib widget`) or bind by line
+        number. Requires `ipywidgets` and matplotlib
+        (`pip install wled_conductor[widgets]`).
 
         One binder lights the hardware at a time: a new `bind_view()`
-        first closes the previous binder (see `ViewBinder.close()`), so
-        re-running the cell never leaves a controller in realtime mode.
-        The chase also stops by itself after `idle_stop` seconds with no
-        binding; "Light run" starts it again.
+        first closes the previous binder (see `ViewBinder.close()`),
+        page or widget, so re-running the cell never leaves a controller
+        in realtime mode. The chase also stops by itself after
+        `idle_stop` seconds with no binding; "Light run" starts it
+        again.
 
         Use it for any installation that isn't parallel strings; for
         those, `generate_view()` needs no drawing.
@@ -1827,10 +1837,13 @@ class Installation:
             chase_hz: Chase frames per second.
             idle_stop: Seconds the chase runs with no binding, skip or
                 undo before it stops by itself.
+            widget: Bind in a notebook widget instead of the page.
+            open_browser: Open the page in the default browser when no
+                tab has it open.
 
         Returns:
-            A `BinderWidget` over the `ViewBinder`; display it in a
-            notebook cell.
+            The `ViewBinder`; displayed in a notebook cell, it links to
+            the page. With `widget=True`, a `BinderWidget` to display.
 
         Raises:
             ValueError: If the view exists and `overwrite` is false.
@@ -1838,7 +1851,6 @@ class Installation:
 
         Example:
             ```python
-            %matplotlib widget
             from wled_conductor import Drawing
 
             await inst.bind_view("house", Drawing.from_svg("house.svg"))
@@ -1846,14 +1858,47 @@ class Installation:
 
         See Also:
             - [`generate_view()`][generate_view]: no drawing needed.
+            - [`serve_view()`][serve_view]: the page it binds in.
             - [Live view](../guides/live-view.md#draw-and-bind-any-other-shape)
         """
-        from .view_binder import BinderWidget
-
         binder = await self._new_binder(
             name, drawing, ctrl_name=ctrl_name, overwrite=overwrite, chase_hz=chase_hz, idle_stop=idle_stop
         )
-        return BinderWidget(binder)
+        if widget:
+            from .view_binder import BinderWidget
+
+            return BinderWidget(binder)
+        server = self._server if self._server is not None and self._server.running else None
+        try:
+            if server is None:
+                server = await self._start_server()
+            await server._bind(binder)
+        except BaseException:
+            await binder.close("the page couldn't start")
+            if self._binder is binder:
+                self._binder = None
+            raise
+        if open_browser and not server.tabs:
+            await asyncio.to_thread(webbrowser.open, server.url)
+        return binder
+
+    async def _start_server(self):
+        """Start a server for the page, on this machine only.
+
+        It shows the first view in the config, or nothing when there is
+        none (a binding then fills it).
+
+        Returns:
+            The running `ViewServer`, kept as `_server`.
+        """
+        from .view_server import ViewServer
+
+        if self.cfg.views:
+            return await self.serve_view(open_browser=False)
+        server = ViewServer(self, "", View([]), {}, [], recordings_root=self._recordings_folder())
+        await server.start()
+        self._server = server
+        return server
 
     async def _new_binder(
         self,

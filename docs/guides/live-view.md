@@ -231,8 +231,11 @@ or another computer on the LAN, listen on every interface:
 
 The LAN address is logged with the local one (`show_log()` prints
 both) and kept in `server.urls`. Anyone on the network who can reach
-the port can then watch, reclaim feeds and record, so do this on a
-network you trust; recordings still go only under `recordings_root`.
+the port can then watch, reclaim feeds, record, and bind: binding
+lights the hardware and "Save view" writes the installation's config
+file. So do this on a network you trust; recordings still go only
+under `recordings_root`. To bind from a phone, start the server this
+way before calling `bind_view()`, which then binds in it.
 The server refuses pages from other sites (a request's `Origin` must be
 its own page) and names that aren't this machine, so a web page
 elsewhere can't use it through your browser.
@@ -255,28 +258,52 @@ look at the installation; direction doesn't matter.
 --8<-- "docs/examples/live_view.py:svg"
 ```
 
-Then bind the lines to runs in a notebook, with the installation lit:
+Then bind the lines to runs, with the installation lit:
 
 ```python
 --8<-- "docs/examples/live_view.py:bind"
 ```
 
-The widget walks every string from its data-in end. For each run, a
-light chases along it on the hardware; click its line, near the end
-the chase starts from, and the next run lights up. Without the `ipympl`
-backend, pick the line's number instead (each line's number sits at its
-first point, ●). "Skip run" leaves a run out, "Undo" steps back, and
-"Save view" writes the view to the config file. The chase doesn't touch
-segments or the running look: the lights go back to it when binding is
-done, on "Stop lights", or within 2 seconds if the notebook stops.
-"Stop lights" then reads "Light run", which lights the current run
-again. The chase also stops by itself after 5 minutes with no binding
-(`idle_stop=` changes that), and the widget says so.
+Binding happens in the [browser page](#view-it-in-a-browser): a page
+already open switches to binding, or `bind_view()` starts the server
+and opens one. It walks every string from its data-in end. For each
+run, a light chases along it on the hardware, and the panel above the
+drawing names the run and shows its LEDs as the hardware does, first
+LED on the left. Click its line near the end the chase starts from:
+one click picks the line and the run's direction. The line flashes,
+its LEDs appear on it in their live colors, and the next run lights
+up. Lines still to bind are grey; bound ones are dimmed under their
+LEDs. Zoom and pan as when watching; a press that moves is a pan, not
+a click. "Skip run" leaves a run out, "Undo" steps back, and "Save
+view" writes the view to the config file. "End binding" goes back to
+watching: the view just saved, or what the page showed before
+(anything unsaved is dropped). A page with no binding offers "Bind a
+drawing…", which starts one from an SVG file you pick.
+
+Every tab shows the binding, and any of them can click, a phone in the
+yard included (see [Beyond this machine](#beyond-this-machine)). A
+click made just as another tab bound the run, or just after a short
+run moved on, is refused rather than binding the next run ("the
+binding changed"); look and click again.
+
+The chase doesn't touch segments or the running look: the lights go
+back to it when binding is done, on "Stop lights", or within 2 seconds
+if the notebook stops. "Stop lights" then reads "Light run", which
+lights the current run again. The chase also stops by itself after 5
+minutes with no binding (`idle_stop=` changes that), and the page says
+so.
 
 Only one binder lights the hardware at a time. Running the
-`bind_view()` cell again closes the previous widget first: its chase
-stops, its controller goes back to the running look, and its buttons
-are disabled.
+`bind_view()` cell again closes the previous binder first: its chase
+stops, its controller goes back to the running look, and the page
+binds the new one. So does starting a binding from the page. Calling
+`serve_view()` again ends a binding in progress, and recording waits
+until binding ends.
+
+The notebook widget is still there: `bind_view(..., widget=True)`
+shows the drawing as a matplotlib figure to click (with the `ipympl`
+backend, `%matplotlib widget`) or bind by line number (each line's
+number sits at its first point, ●).
 
 If one run lights up two lines, a boundary between them isn't marked
 yet: mark it (with [`boundary_slider()`](../getting-started.md#3-find-the-boundaries),
@@ -318,6 +345,7 @@ In the config file, the view reads:
 - API: [`runs()`][wled_conductor.installation.Installation.runs],
   [`generate_view()`][wled_conductor.installation.Installation.generate_view],
   [`bind_view()`][wled_conductor.installation.Installation.bind_view],
+  [`ViewBinder`][wled_conductor.view_binder.ViewBinder],
   [`capture_view()`][wled_conductor.installation.Installation.capture_view],
   [`stream_view()`][wled_conductor.installation.Installation.stream_view],
   [`serve_view()`][wled_conductor.installation.Installation.serve_view],

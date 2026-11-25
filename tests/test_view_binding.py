@@ -165,7 +165,7 @@ async def test_bind_view_widget_chases_binds_and_saves(fake_wled, tmp_path):
     inst = await _pergola(fake_wled, tmp_path)
     inst.save_cfg("pergola", directory=tmp_path)
     drawing = Drawing([((0, 0), (0, 40)), ((0, 40), (60, 40)), ((100, 0), (100, 40)), ((100, 40), (160, 40))])
-    binder = await inst.bind_view("street", drawing, chase_hz=200)
+    binder = await inst.bind_view("street", drawing, chase_hz=200, widget=True)
     await asyncio.sleep(0.02)
     frames = fake_wled._blobs[IP]["_realtime"]
     assert frames and set(frames[-1][1]) <= set(range(0, 40)) and frames[-1][0] == 2
@@ -202,8 +202,8 @@ async def test_bind_view_refuses_an_existing_view_and_stop_releases(fake_wled, t
     inst = await _pergola(fake_wled, tmp_path)
     await inst.generate_view("street")
     with pytest.raises(ValueError, match="overwrite"):
-        await inst.bind_view("street", LINES)
-    binder = await inst.bind_view("street", LINES, overwrite=True, chase_hz=200)
+        await inst.bind_view("street", LINES, widget=True)
+    binder = await inst.bind_view("street", LINES, overwrite=True, chase_hz=200, widget=True)
     await asyncio.sleep(0.02)
     await binder.stop()
     sent = fake_wled._blobs[IP]["_realtime"]
@@ -237,13 +237,13 @@ async def test_a_second_bind_view_stops_the_first_and_releases_its_controller(fa
     import matplotlib.pyplot as plt
 
     inst = await _two_pergolas(fake_wled, tmp_path)
-    first = await inst.bind_view("a", LINES, ctrl_name="p0", chase_hz=200)
+    first = await inst.bind_view("a", LINES, ctrl_name="p0", chase_hz=200, widget=True)
     await asyncio.sleep(0.02)
     p0 = fake_wled._blobs[IP]["_realtime"]
     assert p0 and p0[-1][0] == 2  # chasing p0
 
     caplog.set_level("INFO", logger="wled_conductor")
-    second = await inst.bind_view("b", LINES, ctrl_name="p1", chase_hz=200)
+    second = await inst.bind_view("b", LINES, ctrl_name="p1", chase_hz=200, widget=True)
     assert p0[-1][0] == 0  # p0 handed back before the new binder started
     assert "closed the previous binder (view 'a')" in caplog.text
     n = len(p0)
@@ -266,7 +266,7 @@ async def test_idle_chase_stops_and_the_toggle_lights_the_run_again(fake_wled, t
     import matplotlib.pyplot as plt
 
     inst = await _pergola(fake_wled, tmp_path)
-    binder = await inst.bind_view("street", LINES, chase_hz=200, idle_stop=0.1)
+    binder = await inst.bind_view("street", LINES, chase_hz=200, idle_stop=0.1, widget=True)
     sent = fake_wled._blobs[IP].setdefault("_realtime", [])
     await asyncio.sleep(0.25)
     assert sent[-1][0] == 0  # released after the idle period
@@ -297,7 +297,7 @@ async def test_binding_a_run_restarts_the_idle_period(fake_wled, tmp_path):
     import matplotlib.pyplot as plt
 
     inst = await _pergola(fake_wled, tmp_path)
-    binder = await inst.bind_view("street", LINES, chase_hz=200, idle_stop=0.3)
+    binder = await inst.bind_view("street", LINES, chase_hz=200, idle_stop=0.3, widget=True)
     sent = fake_wled._blobs[IP].setdefault("_realtime", [])
     await asyncio.sleep(0.2)
     binder._on_click(_Click(binder.ax, 1, 2))  # bind the first post
@@ -440,7 +440,7 @@ async def test_bind_view_keeps_the_binder_and_the_widget_wraps_it(fake_wled, tmp
     from wled_conductor.view_binder import BinderWidget, ViewBinder
 
     inst = await _pergola(fake_wled, tmp_path)
-    widget = await inst.bind_view("street", LINES, chase_hz=200)
+    widget = await inst.bind_view("street", LINES, chase_hz=200, widget=True)
     assert isinstance(widget, BinderWidget) and isinstance(inst._binder, ViewBinder)
     assert widget.binder is inst._binder and widget.binding is inst._binder.binding
     inst._binder.bind(0)  # a change made elsewhere shows in the widget

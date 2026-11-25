@@ -12,6 +12,7 @@ backend (`%matplotlib widget`); without it, bind by line number instead.
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 import time
 from typing import Callable, Optional
@@ -82,9 +83,11 @@ class ViewBinder:
         self.step = 0
         """How many changes the binding has had; see `BindingChanged`."""
         self.message = ""
-        """The last thing the binder reported: idle stop, done, saved, an error."""
+        """The binder's last report: idle stop, done, saved, an error."""
         self.saved_step: Optional[int] = None
         """The `step` the view was last saved at; `None` before any save."""
+        self.url: Optional[str] = None
+        """The page binding with it, when one is; see `Installation.bind_view()`."""
         self.chase_hz = chase_hz
         """Chase frames per second."""
         self.idle_stop = idle_stop
@@ -404,7 +407,16 @@ class ViewBinder:
             state = "done"
         else:
             state = f"run {done + 1}/{len(self.binding.runs)} {run.id}" + (" lit" if self.lit else "")
-        return f"<ViewBinder {self.name!r}: {state}>"
+        where = f" in {self.url}" if self.url else ""
+        return f"<ViewBinder {self.name!r}: {state}{where}>"
+
+    def _repr_html_(self) -> str:
+        """Show a link to the page in a notebook cell, and where binding is."""
+        text = html.escape(repr(self).strip("<>"))
+        if not self.url:
+            return f"<code>{text}</code>"
+        url = html.escape(self.url, quote=True)
+        return f'<code>{text}</code><br>Bind in the page: <a href="{url}" target="_blank">{url}</a>'
 
 
 class BinderWidget:

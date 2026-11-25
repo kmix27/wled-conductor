@@ -276,3 +276,64 @@ async def test_the_binding_message_survives_a_reconnect(fake_wled, tmp_path, htt
     assert b["active"] and b["step"] == 1
     assert v["view"] == "trial" and len(v["strokes"]) == 1
     await server.stop()
+
+
+# --- bind_view(): the page by default ---------------------------------------------
+
+
+async def test_bind_view_binds_in_the_running_page(fake_wled, tmp_path, http):
+    from wled_conductor.live_view import Drawing
+    from wled_conductor.view_binder import ViewBinder
+
+    inst = await _tree(fake_wled, tmp_path)
+    server = await _serve(inst)
+    ws = await http.ws_connect(server.url + "/ws", headers=_origin(server))
+    await _next(ws, "binding")
+    binder = await inst.bind_view("trial", Drawing.from_svg(SVG), open_browser=False)
+    assert isinstance(binder, ViewBinder) and server.binder is binder and inst._server is server
+    assert binder.url == server.url and server.url in binder._repr_html_()
+    b, v = await _both(ws, lambda m: m["active"], lambda m: m["view"] == "trial")
+    assert b["current"]["run"] == "t0.pin0.trunk"
+    binder.bind(0)  # from the notebook: the page follows
+    await _next(ws, "binding", where=lambda m: m.get("step") == 1)
+    await server.stop()
+
+
+async def test_bind_view_starts_a_page_when_none_is_running(fake_wled, tmp_path, http):
+    from wled_conductor.live_view import Drawing
+
+    inst = await _tree(fake_wled, tmp_path)
+    inst.cfg.views.clear()  # nothing to watch: the page only binds
+    binder = await inst.bind_view("trial", Drawing.from_svg(SVG), open_browser=False)
+    server = inst._server
+    assert server is not None and server.running and server.binder is binder
+    ws = await http.ws_connect(server.url + "/ws", headers=_origin(server))
+    b, v = await _both(ws)
+    assert b["active"] and v["view"] == "trial"
+    async with http.get(server.url) as resp:
+        assert resp.status == 200
+    status, _ = await _post(http, server, "/bind/end")
+    assert status == 200
+    # Nothing was saved and there's no view to go back to: an empty page.
+    _, v = await _both(ws, lambda m: not m["active"], lambda m: m["view"] != "trial")
+    assert v["strokes"] == [] and v["controllers"] == []
+    await server.stop()
+
+
+async def test_bind_view_widget_true_is_the_notebook_widget(fake_wled, tmp_path):
+    pytest.importorskip("ipywidgets")
+    pytest.importorskip("matplotlib")
+    import matplotlib.pyplot as plt
+    from wled_conductor.live_view import Drawing
+    from wled_conductor.view_binder import BinderWidget
+
+    inst = await _tree(fake_wled, tmp_path)
+    server = await _serve(inst)
+    page = await inst.bind_view("trial", Drawing.from_svg(SVG), open_browser=False)
+    widget = await inst.bind_view("trial", Drawing.from_svg(SVG), widget=True, chase_hz=200)
+    assert isinstance(widget, BinderWidget) and page.closed
+    await _until(lambda: server.binder is None)  # the page went back to watching
+    assert server.name == "columns"
+    await widget.stop()
+    await server.stop()
+    plt.close("all")
