@@ -267,9 +267,12 @@ Then bind the lines to runs, with the installation lit:
 Binding happens in the [browser page](#view-it-in-a-browser): a page
 already open switches to binding, or `bind_view()` starts the server
 and opens one. It walks every string from its data-in end. For each
-run, a light chases along it on the hardware, and the panel above the
-drawing names the run and shows its LEDs as the hardware does, first
-LED on the left. Click its line near the end the chase starts from:
+run, a light chases along it on the hardware, from its first LED,
+which stays green, to its last, taking 2.5 seconds whatever the run's
+length, so a short run is easy to catch. The panel above the drawing
+names the run and shows its LEDs as the hardware does, first LED on the
+left. Click its line near the end the chase starts from (the green
+one):
 one click picks the line and the run's direction. The line flashes,
 its LEDs appear on it in their live colors, and the next run lights
 up. Lines still to bind are grey; bound ones are dimmed under their
@@ -306,8 +309,19 @@ backend, `%matplotlib widget`) or bind by line number (each line's
 number sits at its first point, ●).
 
 If one run lights up two lines, a boundary between them isn't marked
-yet: mark it (with [`boundary_slider()`](../getting-started.md#3-find-the-boundaries),
-for example) and bind again.
+yet. Press "Lights two lines?": the run lights orange up to a cut and
+blue after it, with the two LEDs at the cut white. Move the slider
+until the cut sits where one line meets the other, name the two
+pieces, and "Split here". Binding goes on with the first piece; the
+other is next. Giving the first piece the run's own name keeps its id,
+so another view that binds the run keeps it, shorter. The split is
+held in the page until "Save view", which writes the new boundaries to
+the boundary store along with the view, and says which other views
+bind the run that was split; until then "Undo" takes it back, and
+"End binding" drops it. Layouts made from boundaries
+(`generate_layouts()`) don't have the split until you regenerate them.
+To mark boundaries without binding, use
+[`boundary_slider()`](../getting-started.md#3-find-the-boundaries).
 
 !!! note "Receive UDP realtime"
     The chase uses WLED's UDP realtime protocol, which needs "Receive

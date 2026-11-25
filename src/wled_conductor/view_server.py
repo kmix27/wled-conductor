@@ -61,7 +61,11 @@ or `"lines", "ctrl", "overwrite"}`), `/bind/click` (`{"x", "y",
 "step"}`) and `/bind/line` (`{"line", "start_end", "step"}`) bind the
 current run, `/bind/skip` and `/bind/undo` (`{"step"}`) step through
 the runs, `/bind/lights` (`{"on"}`) stops or restarts the chase,
-`/bind/save` writes the view, and `/bind/end` goes back to watching.
+`/bind/cursor` (`{"index"}`, or `null`) lights where a cut of the
+current run would fall, `/bind/split` (`{"index", "first", "second",
+"step"}`) splits it in two (see `ViewBinder.split()`), `/bind/save`
+writes the view (and any split's boundaries), and `/bind/end` goes
+back to watching.
 `step` is the binding step the action was made on: an out-of-date one
 is refused with 409 and `"stale": true` (see `BindingChanged`), and an
 action the binding refuses (no free line near a click) with 422. While
@@ -75,8 +79,8 @@ drawing, and the binding's controllers.
  "bound": [{"line": 0, "run": "h0.pin0.post", "start_end": 0}],
  "skipped": [],
  "current": {"run": "h0.pin0.beam", "ctrl": 0, "start": 40,
-   "stop": 100, "len": 60, "number": 2},
- "runs": 4, "done": 1, "lit": true, "paused": false, "saved": false,
+   "stop": 100, "len": 60, "number": 2, "stem": "beam"},
+ "cut": null, "runs": 4, "done": 1, "lit": true, "paused": false, "saved": false,
  "message": "", "problems": ["not bound yet: [...]"]}
 ```
 
@@ -192,7 +196,7 @@ class ViewServer:
         self._last: Optional[dict] = None
         self._recording_lock = asyncio.Lock()
         self.binder: Optional["ViewBinder"] = None
-        """The binder the page is binding with, or `None` while it only watches."""
+        """The binder the page is binding with; `None` while it watches."""
         # What the page watched before binding began: shown again when it ends.
         self._watching: Optional[tuple] = None
         self._bounds: Optional[list] = None
@@ -471,6 +475,8 @@ class ViewServer:
         app.router.add_post(bind + "/skip", self._bind_skip)
         app.router.add_post(bind + "/undo", self._bind_undo)
         app.router.add_post(bind + "/lights", self._bind_lights)
+        app.router.add_post(bind + "/cursor", self._bind_cursor)
+        app.router.add_post(bind + "/split", self._bind_split)
         app.router.add_post(bind + "/save", self._bind_save)
         app.router.add_post(bind + "/end", self._bind_end)
 
@@ -737,6 +743,7 @@ class ViewServer:
             self._spawn(self._end_binding(binder))
             return
         self.stream.view = binder.binding.view()
+        self.stream.runs = {r.id: r for r in binder.binding.runs}
         self._post_binding()
         self._post_view()
 
@@ -810,7 +817,9 @@ class ViewServer:
                 "stop": current.stop,
                 "len": current.len,
                 "number": done + 1,
+                "stem": current.stem,
             },
+            "cut": binder.cut,
             "runs": len(binding.runs),
             "done": done,
             "lit": binder.lit,
@@ -910,6 +919,24 @@ class ViewServer:
                 binder.stop()
             return {}
         return await self._bind_act(request, act, needs_step=False)
+
+    async def _bind_cursor(self, request: web.Request) -> web.Response:
+        """Light a cut at `{"index"}`, or the chase again for `null`."""
+        def act(binder, body, step):
+            index = body.get("index")
+            binder.show_cut(None if index is None else _integer(body, "index"))
+            return {}
+        return await self._bind_act(request, act, needs_step=False)
+
+    async def _bind_split(self, request: web.Request) -> web.Response:
+        """Split the current run: `{"index", "first", "second", "step"}`."""
+        def act(binder, body, step):
+            first, second = body.get("first"), body.get("second")
+            if not isinstance(first, str) or not isinstance(second, str):
+                raise _BadRequest("first and second must be the pieces' names")
+            binder.split(_integer(body, "index"), first.strip(), second.strip(), step=step)
+            return {}
+        return await self._bind_act(request, act)
 
     async def _bind_save(self, request: web.Request) -> web.Response:
         """Save the view: into the config, and its file if it has one."""

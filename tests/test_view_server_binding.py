@@ -78,7 +78,9 @@ async def test_binding_starts_from_the_page_and_every_tab_sees_it(fake_wled, tmp
         b, v = await _both(ws, lambda m: m["active"], lambda m: m["view"] == "trial")
         assert (b["name"], b["step"], b["done"], b["runs"]) == ("trial", 0, 0, 8)
         assert b["lines"][3] == [[60, 0], [60, 40]]
-        assert b["current"] == {"run": "t0.pin0.trunk", "ctrl": 0, "start": 0, "stop": 40, "len": 40, "number": 1}
+        assert b["current"] == {
+            "run": "t0.pin0.trunk", "ctrl": 0, "start": 0, "stop": 40, "len": 40, "number": 1, "stem": "trunk",
+        }
         assert b["bound"] == [] and b["lit"] and not b["paused"]
         # The page now shows the binding: nothing bound yet, fitted to the drawing.
         assert v["strokes"] == [] and [c["name"] for c in v["controllers"]] == ["t0", "t1"]
@@ -337,3 +339,42 @@ async def test_bind_view_widget_true_is_the_notebook_widget(fake_wled, tmp_path)
     await widget.stop()
     await server.stop()
     plt.close("all")
+
+
+# --- one run lighting two lines: the cut cursor and a split ------------------------
+
+
+async def test_a_run_is_split_from_the_page_and_saved_with_the_view(fake_wled, tmp_path, http):
+    inst = await _tree(fake_wled, tmp_path)
+    inst.save_cfg("tree", directory=tmp_path)
+    store = (tmp_path / "b.json").read_text()
+    server = await _serve(inst)
+    ws = await http.ws_connect(server.url + "/ws", headers=_origin(server))
+    svg = SVG.replace("</svg>", "<line x1='200' y1='0' x2='200' y2='-40'/></svg>")
+    await _start(http, server, svg=svg)
+
+    status, data = await _post(http, server, "/bind/cursor", {"index": 25})
+    assert status == 200 and data["binding"]["cut"] == 25 and data["binding"]["step"] == 0
+    status, data = await _post(http, server, "/bind/cursor", {"index": 40})
+    assert status == 422 and "inside" in data["error"]
+    status, data = await _post(http, server, "/bind/split", {"index": 25, "first": "trunk", "second": "fork", "step": 0})
+    assert status == 200, data
+    b = data["binding"]
+    assert b["runs"] == 9 and b["cut"] is None and b["step"] == 1
+    assert b["current"] == {"run": "t0.pin0.trunk", "ctrl": 0, "start": 0, "stop": 25, "len": 25, "number": 1, "stem": "trunk"}
+    _, v = await _both(ws, lambda m: m.get("step") == 1, lambda m: "t0.pin0.fork" in m["runs"])
+    assert v["runs"]["t0.pin0.fork"] == {"ctrl": 0, "start": 25, "stop": 40}
+    assert (tmp_path / "b.json").read_text() == store
+
+    for bad, words in [({"index": 10, "first": "trunk", "second": "branch", "step": 1}, "branch"),
+                       ({"index": 10, "first": "a", "second": "b"}, "step")]:
+        status, data = await _post(http, server, "/bind/split", bad)
+        assert status in (400, 422) and words in data["error"]
+    for i in range(9):
+        x = 20 * i if i < 8 else 200  # the extra line
+        status, data = await _post(http, server, "/bind/click", {"x": x, "y": 1, "step": 1 + i})
+        assert status == 200, data
+    status, data = await _post(http, server, "/bind/save")
+    assert status == 200 and "columns" in data["message"]  # the tree's other view binds the old trunk
+    assert "t0.pin0.fork" in [r.id for r in await inst.runs("t0")]
+    await server.stop()

@@ -12,18 +12,34 @@ backend (`%matplotlib widget`); without it, bind by line number instead.
 from __future__ import annotations
 
 import asyncio
+import copy
 import html
 import logging
+import re
 import time
+import warnings
 from typing import Callable, Optional
 
 from .live_view import Drawing, ViewBinding
-from .runs import Run
+from .runs import Run, bus_label
 
 logger = logging.getLogger(__name__)
 
+CHASE_PASS = 2.5
+"""Seconds one pass of the chase takes along a run, whatever its length.
+
+Long enough that a short run's head rests on each LED for a few frames.
+"""
+CHASE_REST = 0.4
+"""Seconds the run stays dim between passes."""
+
 _DIM = (60, 30, 0)
 _HEAD = (255, 255, 255)
+_START = (0, 200, 0)
+_CUT_A = (255, 110, 0)
+_CUT_B = (0, 110, 255)
+_STEM = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
+_BUS_EDGES = ("bus_start", "bus_end")
 _FREE = "#888888"
 _BOUND = "#3fb950"
 
@@ -41,13 +57,19 @@ class ViewBinder:
     """Light each run in turn and bind it to the line it lights up.
 
     Holds the binding (`binding`) and the chase, with no UI of its own:
-    `Installation.bind_view()` makes one and shows it in a notebook
-    widget (`BinderWidget`). For each run, the binder sends a chase
-    along it on the hardware (over UDP realtime, see
-    `Device.send_realtime()`, so the running look is untouched) until
-    it's bound or skipped. The lights go back to normal when every run
-    is done, on `stop()`, after `idle_stop` seconds with no binding
-    change, on `close()`, or within 2 seconds if the kernel stops.
+    `Installation.bind_view()` makes one and shows it in the browser
+    page, or in a notebook widget (`BinderWidget`). For each run, the
+    binder sends a chase along it on the hardware (over UDP realtime,
+    see `Device.send_realtime()`, so the running look is untouched)
+    until it's bound or skipped: a pass every `CHASE_PASS` seconds, its
+    first LED green. The lights go back to normal when every run is
+    done, on `stop()`, after `idle_stop` seconds with no binding change,
+    on `close()`, or within 2 seconds if the kernel stops.
+
+    A run that lights two lines has a boundary that isn't marked:
+    `show_cut()` lights where a cut would fall, and `split()` makes the
+    two runs. The new boundaries are held in the binder and written to
+    the boundary store only by `save()`, with the view.
 
     Every change to the binding moves `step` on and tells the listeners
     (`add_listener()`). Actions take the `step` they were made on and
@@ -87,7 +109,7 @@ class ViewBinder:
         self.saved_step: Optional[int] = None
         """The `step` the view was last saved at; `None` before any save."""
         self.url: Optional[str] = None
-        """The page binding with it, when one is; see `Installation.bind_view()`."""
+        """The page binding with it, if any; see `Installation.bind_view()`."""
         self.chase_hz = chase_hz
         """Chase frames per second."""
         self.idle_stop = idle_stop
@@ -99,6 +121,15 @@ class ViewBinder:
         self._lit_ctrl: Optional[str] = None
         self._last_task: Optional[asyncio.Task] = None
         self._listeners: list[Callable[["ViewBinder"], None]] = []
+        self.cut: Optional[int] = None
+        """The cut `show_cut()` is lighting: the second piece's first LED."""
+        # Boundary changes from split(), not yet saved:
+        # {ctrl: {bus_key: (BusIdentity, {label: {"local", "global"}})}}.
+        self._edits: dict[str, dict[str, tuple]] = {}
+        # Undo history: "bind" for a bind or skip, a dict for a split.
+        self._history: list = []
+        self.splits: list[tuple[str, str, str]] = []
+        """`(old_run_id, first_id, second_id)` for each split not yet saved."""
         self._refresh()
 
     # -- state --
@@ -182,6 +213,7 @@ class ViewBinder:
         self._check(step)
         run = self.binding.current
         self.binding.bind(line, start_end)
+        self._history.append("bind")
         logger.info("bind %s: %s -> line %d (starts at its %s point)", self.name, run.id, line,
                     "second" if start_end else "first")
         self._changed()
@@ -199,24 +231,42 @@ class ViewBinder:
         self._check(step)
         run = self.binding.current
         self.binding.skip()
+        self._history.append("bind")
         logger.info("bind %s: skipped %s", self.name, run.id)
         self._changed()
 
     def undo(self, *, step: Optional[int] = None) -> Optional[str]:
-        """Undo the last bind or skip; that run lights up again.
+        """Undo the last bind, skip or split; that run lights up again.
 
         Args:
             step: The `step` the action was made on; `None` skips the check.
 
         Returns:
-            The run id undone, or `None` if there was nothing to undo.
+            The run id undone (for a split, the run that was split), or
+            `None` if there was nothing to undo.
 
         Raises:
             BindingChanged: If `step` is out of date.
-            ValueError: If it's closed.
+            ValueError: If it's closed, or the last action is a split
+                that's already saved.
         """
         self._check(step)
-        run_id = self.binding.undo()
+        last = self._history[-1] if self._history else "bind"
+        if last == "bind":
+            if self._history:
+                self._history.pop()
+            run_id = self.binding.undo()
+        else:
+            if last["saved"]:
+                raise ValueError(
+                    f"the split of {last['run']} is saved in the boundary store; "
+                    "move or forget its boundaries there to undo it"
+                )
+            self._history.pop()
+            self.binding.runs = last["runs"]
+            self._edits = last["edits"]
+            self.splits.pop()
+            run_id = last["run"]
         if run_id is not None:
             logger.info("bind %s: undid %s", self.name, run_id)
             self._changed()
@@ -231,6 +281,7 @@ class ViewBinder:
         """
         inst = self._installation
         cfg = inst.cfg
+        notes = self._save_boundaries()
         cfg.views[self.name] = self.binding.view()
         where = "the config"
         if cfg.path is not None:
@@ -241,9 +292,114 @@ class ViewBinder:
         logger.info("bind %s: saved view %r (%d strokes) to %s", self.name, self.name, strokes, where)
         self._say(
             f"saved view {self.name!r} ({strokes} strokes) to {where}"
-            + "".join(f"\n  {p}" for p in self.binding.problems())
+            + "".join(f"\n  {p}" for p in [*notes, *self.binding.problems()])
         )
         return self.message
+
+    def show_cut(self, index: Optional[int]) -> None:
+        """Light where a cut of the current run would fall, not the chase.
+
+        The LEDs before `index` light orange and the rest blue, the two
+        either side of the cut white, so the cut can be moved until it
+        sits where one line meets the other. `None` goes back to the
+        chase; so does any change to the binding.
+
+        Args:
+            index: The global index of the second piece's first LED,
+                inside the current run, or `None`.
+
+        Raises:
+            ValueError: If it's closed, every run is done, or `index`
+                isn't inside the current run.
+        """
+        self._check(None)
+        if index is not None:
+            self._cut_ok(index)
+        self.cut = index
+        if index is not None and self._paused:
+            self._paused = False
+        self._last_change = time.monotonic()
+        self._refresh()
+        self._notify()
+
+    def split(self, index: int, first: str, second: str, *, step: Optional[int] = None) -> None:
+        """Split the current run in two at an LED: it lights two lines.
+
+        Marks `<first>_start`/`_end` and `<second>_start`/`_end` around
+        the cut on the run's bus, in place of the run's own markers, and
+        binds on with the two runs; `first` is current. Held in the
+        binder until `save()` writes it to the boundary store with the
+        view; `undo()` takes it back until then. Giving `first` the
+        run's own name keeps its id, so other views that bind it keep a
+        (shorter) run.
+
+        Args:
+            index: The global index of the second piece's first LED,
+                inside the current run.
+            first: The first piece's name (its stem).
+            second: The second piece's name.
+            step: The `step` the action was made on; `None` skips the check.
+
+        Raises:
+            BindingChanged: If `step` is out of date.
+            ValueError: If it's closed, every run is done, `index` isn't
+                inside the run, a name isn't usable or is already
+                another run's on this bus, or the names are the same.
+        """
+        self._check(step)
+        run = self._cut_ok(index)
+        for stem in (first, second):
+            if not isinstance(stem, str) or not _STEM.fullmatch(stem) or stem == "unnamed":
+                raise ValueError(
+                    f"{stem!r} isn't a usable run name: up to 40 letters, digits, _ and -, "
+                    "starting with a letter or digit"
+                )
+        if first == second:
+            raise ValueError("the two pieces' names must differ")
+        inst = self._installation
+        bus_key = run.bus.key
+        buses = self._boundaries(run.ctrl)
+        labels = {k: dict(v) for k, v in buses.get(bus_key, {}).items()}
+        lo, hi = run.local_start, run.local_start + run.len
+        for label in [
+            k for k, v in labels.items()
+            if k not in _BUS_EDGES
+            and ((k.endswith("_start") and v["local"] == lo) or (k.endswith("_end") and v["local"] == hi - 1))
+        ]:
+            del labels[label]  # the run's own markers, replaced by the pieces'
+        cut = index - run.bus_start
+        new = {f"{first}_start": lo, f"{first}_end": cut - 1, f"{second}_start": cut, f"{second}_end": hi - 1}
+        taken = sorted(k for k in new if k in labels)
+        if taken:
+            raise ValueError(
+                f"{', '.join(taken)} already mark{'s' if len(taken) == 1 else ''} another run on "
+                f"{bus_label(run.bus)}; pick other names"
+            )
+        for label, local in new.items():
+            labels[label] = {"local": local, "global": run.bus_start + local}
+        edits = copy.deepcopy(self._edits)
+        edits.setdefault(run.ctrl, {})[bus_key] = (run.bus, labels)
+        ctrls = list(dict.fromkeys(r.ctrl for r in self.binding.runs))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            runs = inst._runs_now(ctrls, boundaries={c: self._boundaries(c, edits) for c in edits})
+        prefix = f"{run.ctrl}.{bus_label(run.bus)}."
+        want = {(prefix + first, run.start, index), (prefix + second, index, run.stop)}
+        before = {(r.id, r.start, r.stop) for r in self.binding.runs} - {(run.id, run.start, run.stop)}
+        after = {(r.id, r.start, r.stop) for r in runs}
+        if after != before | want:
+            raise ValueError(
+                f"splitting there would change other runs too ({sorted(after ^ (before | want))}); "
+                "pick other names"
+            )
+        for w in caught:
+            logger.warning("bind %s: %s", self.name, w.message)
+        self._history.append({"run": run.id, "runs": self.binding.runs, "edits": self._edits, "saved": False})
+        self._edits = edits
+        self.binding.runs = runs
+        self.splits.append((run.id, prefix + first, prefix + second))
+        logger.info("bind %s: split %s at LED %d into %s and %s", self.name, run.id, index, first, second)
+        self._changed()
 
     def stop(self) -> "asyncio.Task":
         """Stop the chase and hand the lights back to WLED at once.
@@ -295,8 +451,76 @@ class ViewBinder:
                 "look at the current run and try again"
             )
 
+    def _cut_ok(self, index) -> Run:
+        """Return the current run if a cut at `index` is inside it.
+
+        Raises:
+            ValueError: If every run is done or the cut isn't inside it.
+        """
+        run = self.binding.current
+        if run is None:
+            raise ValueError("every run is already bound or skipped")
+        if isinstance(index, bool) or not isinstance(index, int) or not run.start < index < run.stop:
+            raise ValueError(
+                f"the cut must be inside {run.id}: the second piece's first LED, "
+                f"{run.start + 1} to {run.stop - 1}"
+            )
+        return run
+
+    def _boundaries(self, ctrl: str, edits: Optional[dict] = None) -> dict[str, dict]:
+        """Return a controller's boundaries by bus, with unsaved splits."""
+        inst = self._installation
+        out = inst.boundaries.get_all_buses(inst._identity_for(ctrl))
+        for bus_key, (_bus, labels) in (self._edits if edits is None else edits).get(ctrl, {}).items():
+            out[bus_key] = labels
+        return out
+
+    def _save_boundaries(self) -> list[str]:
+        """Write unsaved splits to the boundary store.
+
+        Returns:
+            Notes for the save message: views elsewhere that bind a run
+            that was split.
+        """
+        if not self._edits:
+            return []
+        inst = self._installation
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            for ctrl, buses in self._edits.items():
+                identity = inst._identity_for(ctrl)
+                stored = inst.boundaries.get_all_buses(identity)
+                for bus_key, (bus, labels) in buses.items():
+                    current = stored.get(bus_key, {})
+                    for label in current:
+                        if label not in labels:
+                            inst.boundaries.forget(identity, bus, label)
+                    for label, idx in labels.items():
+                        if current.get(label) != idx:
+                            inst.boundaries.mark(identity, bus, label, idx["local"], idx["global"])
+        for w in caught:
+            logger.warning("bind %s: %s", self.name, w.message)
+        notes = []
+        for old, first, second in self.splits:
+            logger.info("bind %s: saved the split of %s into %s and %s", self.name, old, first, second)
+            users = sorted(
+                n for n, v in inst.cfg.views.items() if n != self.name and any(st.run == old for st in v.strokes)
+            )
+            if users:
+                now = "is now shorter" if first == old else "no longer exists"
+                notes.append(f"view(s) {users} bind {old}, which {now} (split into {first} and {second})")
+        if self.splits:
+            notes.append("layouts made from boundaries (generate_layouts()) don't have the split until regenerated")
+        for entry in self._history:
+            if isinstance(entry, dict):
+                entry["saved"] = True
+        self._edits = {}
+        self.splits = []
+        return notes
+
     def _changed(self) -> None:
         """Record a binding change: next step, idle clock reset, lights on."""
+        self.cut = None
         self.step += 1
         self._last_change = time.monotonic()
         self._refresh()
@@ -351,8 +575,8 @@ class ViewBinder:
 
     async def _chase(self) -> None:
         """Chase along the current run until every run is done or it idles."""
-        step = 0
         chased = None
+        since = time.monotonic()
         try:
             while (run := self.binding.current) is not None:
                 if time.monotonic() - self._last_change > self.idle_stop:
@@ -369,12 +593,14 @@ class ViewBinder:
                     await self._release()
                 if run.id != chased:
                     logger.debug("bind %s: chasing %s on %s", self.name, run.id, run.ctrl)
-                    chased = run.id
-                colors = _chase_colors(run, step, self.chase_hz)
+                    chased, since = run.id, time.monotonic()
+                if self.cut is not None and run.start < self.cut < run.stop:
+                    colors = _cut_colors(run, self.cut)
+                else:
+                    colors = _chase_colors(run, time.monotonic() - since)
                 # Recorded first, so a cancel mid-send still releases it.
                 self._lit_ctrl = run.ctrl
                 await device.send_realtime(colors, timeout=2)
-                step += 1
                 await asyncio.sleep(1 / self.chase_hz)
         except asyncio.CancelledError:
             raise
@@ -628,25 +854,43 @@ class BinderWidget:
         display(self.widget)
 
 
-def _chase_colors(run: Run, step: int, hz: float) -> dict[int, tuple[int, int, int]]:
-    """Return one chase frame along a run: a dim run with a bright head.
+def _chase_colors(run: Run, t: float) -> dict[int, tuple[int, int, int]]:
+    """Return one chase frame along a run: dim, a bright head, a green start.
 
-    One pass along the run takes about 1.5 seconds.
+    A pass takes `CHASE_PASS` seconds whatever the run's length, then
+    the run rests dim for `CHASE_REST`; the first LED is green
+    throughout, so the end the run starts from shows even between
+    passes.
 
     Args:
         run: The run.
-        step: The frame's number since the chase started.
-        hz: Chase frames per second.
+        t: Seconds since the run was first lit.
 
     Returns:
         `{global_index: (r, g, b)}` for every LED of the run.
     """
-    per_frame = max(1, round(run.len / (1.5 * hz)))
-    head = (step * per_frame) % run.len
     colors = {i: _DIM for i in range(run.start, run.stop)}
-    for k in range(max(1, run.len // 12)):
-        if head - k >= 0:
-            colors[run.start + head - k] = _HEAD
+    phase = t % (CHASE_PASS + CHASE_REST)
+    if phase < CHASE_PASS:
+        head = run.start + min(run.len - 1, int(phase / CHASE_PASS * run.len))
+        for i in range(max(run.start + 1, head - max(1, run.len // 12) + 1), head + 1):
+            colors[i] = _HEAD
+    colors[run.start] = _START
+    return colors
+
+
+def _cut_colors(run: Run, cut: int) -> dict[int, tuple[int, int, int]]:
+    """Return a frame showing a cut: orange, then blue, white at the cut.
+
+    Args:
+        run: The run.
+        cut: The global index of the second piece's first LED.
+
+    Returns:
+        `{global_index: (r, g, b)}` for every LED of the run.
+    """
+    colors = {i: (_CUT_A if i < cut else _CUT_B) for i in range(run.start, run.stop)}
+    colors[cut - 1] = colors[cut] = _HEAD
     return colors
 
 

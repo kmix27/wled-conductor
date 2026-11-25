@@ -1716,7 +1716,12 @@ class Installation:
         return self._runs_now(targets, bus_start_label, bus_end_label)
 
     def _runs_now(
-        self, targets: list[str], bus_start_label: str = "bus_start", bus_end_label: str = "bus_end"
+        self,
+        targets: list[str],
+        bus_start_label: str = "bus_start",
+        bus_end_label: str = "bus_end",
+        *,
+        boundaries: Optional[dict[str, dict]] = None,
     ) -> list[Run]:
         """Return `runs()` for controllers whose buses are already fetched.
 
@@ -1727,6 +1732,9 @@ class Installation:
             targets: The controllers, in order.
             bus_start_label: The label treated as each bus's start.
             bus_end_label: The label treated as each bus's end.
+            boundaries: `{ctrl_name: {bus_key: {label: index}}}` to use
+                instead of the recorded boundaries, for those
+                controllers.
 
         Returns:
             The runs, as `runs()` returns them.
@@ -1737,7 +1745,10 @@ class Installation:
         out: list[Run] = []
         for name in targets:
             device = self._ctrl[name]
-            all_boundaries = self.boundaries.get_all_buses(self._identity_for(name))
+            if boundaries is not None and name in boundaries:
+                all_boundaries = boundaries[name]
+            else:
+                all_boundaries = self.boundaries.get_all_buses(self._identity_for(name))
             for bus in sorted(device.buses, key=lambda b: b.start):
                 bus_id = BusIdentity.from_bus(bus)
                 regions = self._partition_bus_into_regions(
@@ -1811,7 +1822,8 @@ class Installation:
         config has a file, saves it; "End binding" goes back to watching
         (the saved view, or what the page showed before). A run that
         lights two lines means a boundary between them isn't marked
-        yet: mark it (e.g. with `boundary_slider()`) and start again.
+        yet: "Lights two lines?" splits it (see `ViewBinder.split()`),
+        and "Save view" writes the new boundaries with the view.
 
         With `widget=True` it's a notebook widget instead, a matplotlib
         figure to click (`ipympl`, `%matplotlib widget`) or bind by line

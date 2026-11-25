@@ -447,3 +447,114 @@ async def test_bind_view_keeps_the_binder_and_the_widget_wraps_it(fake_wled, tmp
     assert widget.line_pick.options == ((("1", 1)), ("2", 2), ("3", 3))
     await widget.stop()
     plt.close("all")
+
+
+# --- a slower chase -----------------------------------------------------------------
+
+
+def test_the_chase_is_slow_enough_on_a_short_run_and_marks_its_start():
+    from wled_conductor.view_binder import CHASE_PASS, _START, _chase_colors
+
+    short = Run("p0", BusIdentity((0,)), "x", 100, 110, 100)
+    hz = 12.0
+    frames = [_chase_colors(short, k / hz) for k in range(int(4 * hz))]
+    assert all(f[100] == _START for f in frames)  # the first LED always shows where the run starts
+    heads = [max((i for i, c in f.items() if c == (255, 255, 255)), default=None) for f in frames]
+    # Every LED gets the head for at least two frames in a row: no blink-and-gone.
+    runs_of = {}
+    for h in heads:
+        if h is not None:
+            runs_of[h] = runs_of.get(h, 0) + 1
+    assert set(range(101, 110)) <= set(runs_of) and min(runs_of.values()) >= 2
+    long = Run("p0", BusIdentity((0,)), "y", 0, 400, 0)
+    lit = [max(i for i, c in _chase_colors(long, t).items() if c == (255, 255, 255)) for t in (0.1, 1.0, 2.0)]
+    assert lit[0] < lit[1] < lit[2]  # still a moving head on a long run
+    assert CHASE_PASS >= 2.5
+
+
+# --- splitting a run that lights two lines -----------------------------------------
+
+
+async def test_split_holds_new_boundaries_until_save(fake_wled, tmp_path, caplog):
+    inst = await _pergola(fake_wled, tmp_path)
+    inst.save_cfg("pergola", directory=tmp_path)
+    await inst.generate_view("columns")
+    store = (tmp_path / "b.json").read_text()
+    binder = await _binder(inst, drawing=Drawing(LINES.lines + [((300, 0), (300, 9))]))
+    caplog.set_level("INFO", logger="wled_conductor")
+    binder.split(20, "post", "post_top", step=0)
+    assert binder.step == 1
+    assert [r.id for r in binder.binding.runs][:3] == ["p0.pin0.post", "p0.pin0.post_top", "p0.pin0.beam"]
+    assert (binder.binding.current.start, binder.binding.current.stop) == (0, 20)
+    assert (tmp_path / "b.json").read_text() == store  # nothing written yet
+    assert [r.id for r in await inst.runs("p0")][0:2] == ["p0.pin0.post", "p0.pin0.beam"]
+    assert "split p0.pin0.post at LED 20" in caplog.text
+
+    binder.bind(0)
+    binder.bind(4)
+    text = binder.save()
+    ids = [r.id for r in await inst.runs("p0")]
+    assert ids[:3] == ["p0.pin0.post", "p0.pin0.post_top", "p0.pin0.beam"]
+    assert [s.run for s in inst.cfg.views["street"].strokes] == ["p0.pin0.post", "p0.pin0.post_top"]
+    # Another view binds the run that was split: the save says so.
+    assert "columns" in text and "p0.pin0.post" in text
+    await binder.close()
+
+
+async def test_split_refusals(fake_wled, tmp_path):
+    from wled_conductor.view_binder import BindingChanged
+
+    inst = await _pergola(fake_wled, tmp_path)
+    binder = await _binder(inst)
+    for index, left, right, words in [
+        (0, "a", "b", "inside"),
+        (40, "a", "b", "inside"),
+        (20, "post", "beam", "beam"),  # beam's labels are this bus's already
+        (20, "post", "post", "differ"),
+        (20, "po st", "b", "name"),
+        (20, "unnamed", "b", "name"),
+    ]:
+        with pytest.raises(ValueError, match=words):
+            binder.split(index, left, right)
+    with pytest.raises(BindingChanged):
+        binder.split(20, "a", "b", step=5)
+    assert binder.step == 0 and len(binder.binding.runs) == 4
+    await binder.close()
+
+
+async def test_undo_takes_back_a_split_but_not_once_saved(fake_wled, tmp_path):
+    inst = await _pergola(fake_wled, tmp_path)
+    binder = await _binder(inst)
+    binder.split(20, "post", "post_top")
+    binder.bind(0)
+    assert binder.undo() == "p0.pin0.post"
+    assert binder.undo() == "p0.pin0.post"  # the split: the run is whole again
+    assert [r.id for r in binder.binding.runs][:2] == ["p0.pin0.post", "p0.pin0.beam"]
+    assert binder.binding.current.stop == 40
+    binder.split(30, "post", "post_top")
+    binder.save()
+    with pytest.raises(ValueError, match="saved"):
+        binder.undo()
+    await binder.close()
+
+
+async def test_the_cut_cursor_lights_the_two_pieces(fake_wled, tmp_path):
+    from wled_conductor.view_binder import _CUT_A, _CUT_B
+
+    inst = await _pergola(fake_wled, tmp_path)
+    binder = await _binder(inst)
+    sent = fake_wled._blobs[IP].setdefault("_realtime", [])
+    binder.show_cut(25)
+    await asyncio.sleep(0.03)
+    lit = sent[-1][1]
+    assert {lit[i] for i in range(0, 24)} == {_CUT_A} and {lit[i] for i in range(26, 40)} == {_CUT_B}
+    assert binder.cut == 25
+    with pytest.raises(ValueError, match="inside"):
+        binder.show_cut(40)
+    binder.show_cut(None)
+    await asyncio.sleep(0.03)
+    assert binder.cut is None and _CUT_A not in sent[-1][1].values()
+    binder.show_cut(25)
+    binder.split(25, "post", "post_top")
+    assert binder.cut is None  # a change to the binding ends the cursor
+    await binder.close()

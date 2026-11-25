@@ -82,6 +82,16 @@
     <button id="bind-lights" title="Stop the chase, or light the current run again">Stop lights</button>
     <button id="bind-save" class="primary" title="Write the view into the config and its file">Save view</button>
     <button id="bind-end" title="Stop binding and go back to watching (what isn't saved is dropped)">End binding</button>
+    <button id="split-open" title="A run that lights two lines has a boundary that isn't marked: cut it in two">Lights two lines?</button>
+  </span>
+  <span id="split" class="group" hidden>
+    <b>Split this run:</b>
+    <input type="range" id="split-at" min="1" max="2" value="1" title="Move it until the cut (white) sits where one line meets the other">
+    <span id="split-where" class="dim"></span>
+    <input type="text" id="split-first" placeholder="first piece" title="The first piece's name; its own name keeps its id">
+    <input type="text" id="split-second" placeholder="second piece" title="The second piece's name">
+    <button id="split-go" class="primary" title="Split it; written to the boundary store when you save the view">Split here</button>
+    <button id="split-cancel">Cancel</button>
   </span>
   <span id="bind-note"></span>
   <pre id="bind-msg"></pre>
@@ -111,6 +121,7 @@ let fitted = true, dirty = true, closed = false;
 let binding = null;       // the latest binding message while binding, else null
 let flash = null;         // {line, until}: a line just bound, drawn bright for a moment
 let stripDirty = false;
+let splitFor = null;      // the run the split controls were opened for
 const show = { edges: false, names: false };
 
 // -- geometry: the view message's strokes, placed as the notebook places them --
@@ -301,6 +312,10 @@ function drawStrip() {
     sctx.fillStyle = "rgb(" + Math.round(rgb[0]) + "," + Math.round(rgb[1]) + "," + Math.round(rgb[2]) + ")";
     sctx.fillRect(Math.floor(i * w), 0, Math.max(1, Math.ceil(w) - (w > 3 ? 1 : 0)), strip.height);
   }
+  if (binding.cut != null) {
+    sctx.fillStyle = "#fff";
+    sctx.fillRect(Math.round((binding.cut - cur.start) * w) - 1, 0, 2, strip.height);
+  }
 }
 
 function renderBinding() {
@@ -317,7 +332,8 @@ function renderBinding() {
   $("strip-box").hidden = !cur;
   $("bind-hint").textContent = !cur ? "Save the view, then End binding."
     : b.paused ? "The lights are off: Light run to see which line it is."
-    : "Click the line that's lit, near the end where the chase starts.";
+    : binding.cut != null ? "The cut shows orange | blue on the hardware: move it to where the lines meet."
+    : "Click the line that's lit, near the end where the chase starts (green).";
   $("bind-skip").disabled = !cur;
   $("bind-lights").disabled = !cur;
   $("bind-lights").textContent = b.paused ? "Light run" : "Stop lights";
@@ -325,8 +341,63 @@ function renderBinding() {
   $("bind-save").textContent = b.saved ? "Saved" : "Save view";
   $("bind-msg").textContent = b.message || "";
   $("bind-problems").textContent = cur ? "" : (b.problems || []).join("\n");
+  $("split-open").hidden = !cur || cur.len < 2 || !!splitFor;
+  if (splitFor && (!cur || cur.run !== splitFor)) closeSplit(false);
   stripDirty = true;
 }
+
+// -- splitting a run that lights two lines: the server lights the cut --
+
+function splitText() {
+  const cur = binding && binding.current;
+  if (!cur) return;
+  const k = +$("split-at").value;
+  $("split-where").textContent = "LEDs " + cur.start + "-" + (cur.start + k - 1) + " | " + (cur.start + k) + "-" + (cur.stop - 1)
+    + " (" + k + " + " + (cur.len - k) + ")";
+}
+
+let cursorTimer = null, cursorSent = null;
+function sendCursor() {
+  const cur = binding && binding.current;
+  if (!cur || !splitFor) return;
+  const index = cur.start + +$("split-at").value;
+  if (index === cursorSent) return;
+  cursorSent = index;
+  act("/bind/cursor", { index });
+}
+
+function closeSplit(tell) {
+  splitFor = null; cursorSent = null;
+  $("split").hidden = true;
+  if (tell && binding && binding.cut != null) act("/bind/cursor", { index: null });
+  if (binding) $("split-open").hidden = !binding.current;
+}
+
+$("split-open").addEventListener("click", () => {
+  const cur = binding && binding.current;
+  if (!cur) return;
+  splitFor = cur.run;
+  const slider = $("split-at");
+  slider.min = 1; slider.max = cur.len - 1; slider.value = Math.floor(cur.len / 2);
+  $("split-first").value = cur.stem === "unnamed" ? "" : cur.stem;
+  $("split-second").value = "";
+  $("split").hidden = false; $("split-open").hidden = true;
+  splitText(); sendCursor();
+});
+$("split-at").addEventListener("input", () => {
+  splitText();
+  if (!cursorTimer) cursorTimer = setTimeout(() => { cursorTimer = null; sendCursor(); }, 120);
+});
+$("split-at").addEventListener("change", sendCursor);
+$("split-cancel").addEventListener("click", () => closeSplit(true));
+$("split-go").addEventListener("click", async () => {
+  const cur = binding && binding.current;
+  if (!cur) return;
+  const first = $("split-first").value.trim(), second = $("split-second").value.trim();
+  if (!first || !second) { note("Name both pieces."); return; }
+  const data = await act("/bind/split", { index: cur.start + +$("split-at").value, first, second, step: binding.step });
+  if (data) closeSplit(false);
+});
 
 function onBinding(m) {
   if (m.active && binding && m.name === binding.name && m.step < binding.step) return;  // an older answer
