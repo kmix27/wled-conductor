@@ -231,9 +231,9 @@ or another computer on the LAN, listen on every interface:
 
 The LAN address is logged with the local one (`show_log()` prints
 both) and kept in `server.urls`. Anyone on the network who can reach
-the port can then watch, reclaim feeds, record, and bind: binding
-lights the hardware and "Save view" writes the installation's config
-file. So do this on a network you trust; recordings still go only
+the port can then watch, reclaim feeds, record, bind and edit views:
+binding lights the hardware and "Save view" writes the installation's
+config file. So do this on a network you trust; recordings still go only
 under `recordings_root`. To bind from a phone, start the server this
 way before calling `bind_view()`, which then binds in it.
 The server refuses pages from other sites (a request's `Origin` must be
@@ -280,8 +280,9 @@ LEDs. Zoom and pan as when watching; a press that moves is a pan, not
 a click. "Skip run" leaves a run out, "Undo" steps back, and "Save
 view" writes the view to the config file. "End binding" goes back to
 watching: the view just saved, or what the page showed before
-(anything unsaved is dropped). A page with no binding offers "Bind a
-drawing…", which starts one from an SVG file you pick.
+(anything unsaved is dropped). A page with no binding offers "New
+view…": name the view and pick an SVG file to bind, or "Draw it here"
+to [draw it in the page](#edit-a-view-in-the-page) instead.
 
 Every tab shows the binding, and any of them can click, a phone in the
 yard included (see [Beyond this machine](#beyond-this-machine)). A
@@ -354,11 +355,63 @@ In the config file, the view reads:
 }
 ```
 
+## Edit a view in the page
+
+A view rarely comes out right the first time: a line drawn a little
+long, a corner that doesn't meet, a run left out. Fix it in the page
+instead of going back to the drawing tool:
+
+```python
+--8<-- "docs/examples/live_view.py:edit"
+```
+
+Or press "Edit view" on a page that shows the view. Every tab switches
+to editing. The view's lines are drawn over a grid, with the LEDs on
+them in their live colors and a dot at each end: green where the run's
+first LED is, light grey at its last.
+
+- **Move an end:** drag its dot. It snaps to another line's end when
+  it comes near one, so corners meet exactly; hold Alt to place it
+  freely, or Shift to keep the line straight (level, upright or at
+  45°). "Snap to grid" puts dragged ends on the grid instead.
+- **Move a line:** drag it by its middle; its LEDs move with it.
+- **Select a line:** click it. The panel names its run and its ends'
+  coordinates, which you can type; "Reverse" swaps its ends (the run
+  starts from the other one), and "Delete" (or the Delete key) removes
+  it, leaving its run out of the view.
+- **Draw a line:** choose the draw tool (or press D), pick the run it
+  binds under "new line's run", and drag from where the run's first
+  LED is to its last. The next run not in the view is picked for you,
+  so drawing the runs in order is one drag each. A line can also have
+  no run (dashed): bind it later.
+- **Undo and redo** step through every change (Ctrl/⌘+Z, and
+  Ctrl/⌘+Shift+Z).
+
+"Save view" writes the view to the config file; "Close" goes back to
+watching it (anything unsaved is dropped). Any tab can edit; an edit
+made just as another tab changed the view is refused ("the view
+changed"), and the page shows the view as it is now.
+
+To draw a view from nothing, press "New view…", name it and press
+"Draw it here", or call `edit_view(name, new=True)`. Draw the lines
+with no run when you don't know which run is which, then press "Bind
+unbound lines…": it binds them [with the lights on](#draw-and-bind-any-other-shape),
+lighting each run not in the view in turn while you click its line.
+The lines you already bound stay as they are, and when binding ends
+(saved or not), editing goes on with the runs it bound.
+
+A stroke whose run the boundaries no longer produce (after re-marking,
+say) becomes a line with no run, so its place in the drawing isn't
+lost. Editing and recording exclude each other, as binding and
+recording do.
+
 ## Related
 
 - API: [`runs()`][wled_conductor.installation.Installation.runs],
   [`generate_view()`][wled_conductor.installation.Installation.generate_view],
   [`bind_view()`][wled_conductor.installation.Installation.bind_view],
+  [`edit_view()`][wled_conductor.installation.Installation.edit_view],
+  [`ViewEdit`][wled_conductor.live_view.ViewEdit],
   [`ViewBinder`][wled_conductor.view_binder.ViewBinder],
   [`capture_view()`][wled_conductor.installation.Installation.capture_view],
   [`stream_view()`][wled_conductor.installation.Installation.stream_view],

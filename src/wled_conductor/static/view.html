@@ -42,6 +42,14 @@
   #bind-note, #form-note { color: var(--warn); flex-basis: 100%; }
   .group { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   button.primary { background: #23452b; border-color: #3a7a48; }
+  select { background: #222; color: var(--text); border: 1px solid #444; border-radius: 4px; padding: 1px 4px; font: inherit; max-width: 22em; }
+  input[type=number] { background: #222; color: var(--text); border: 1px solid #444; border-radius: 4px; padding: 1px 4px; font: inherit; width: 5.5em; }
+  #edit-title, #sel-title { font-weight: 600; }
+  #edit-hint { color: var(--dim); flex-basis: 100%; }
+  #edit-msg, #edit-problems { white-space: pre-wrap; flex-basis: 100%; margin: 0; }
+  #edit-msg:empty, #edit-problems:empty, #edit-note:empty { display: none; }
+  #edit-note { color: var(--warn); flex-basis: 100%; }
+  .sep { color: #555; }
 </style>
 </head>
 <body>
@@ -52,7 +60,8 @@
     <label><input type="checkbox" id="edges"> segment edges</label>
     <label><input type="checkbox" id="names"> segment names</label>
     <button id="reclaim" title="Ask WLED for the live feed again, taking it back from another client (an open Peek)" hidden>Reclaim feed</button>
-    <button id="bind-open" title="Bind a drawing's lines to runs, with each run lit in turn on the hardware" hidden>Bind a drawing…</button>
+    <button id="edit-open" title="Move, add and delete this view's strokes" hidden>Edit view</button>
+    <button id="bind-open" title="Make a view: bind an SVG drawing's lines to runs with each run lit in turn, or draw it here" hidden>New view…</button>
     <div id="rec" hidden>
       <input type="text" id="rec-label" placeholder="label" title="A free-text label stored with the recording">
       <input type="text" id="rec-folder" list="rec-folders" placeholder="folder" title="A folder under the recordings root; empty for the root itself">
@@ -63,12 +72,47 @@
   </div>
 </header>
 <div id="bind-form" class="panel" hidden>
-  <b>Bind a drawing</b>
+  <b>New view</b>
   <label>view <input type="text" id="form-name" placeholder="view name" title="The view's name in the config"></label>
-  <label>drawing <input type="file" id="form-file" accept=".svg,image/svg+xml" title="An SVG of straight lines, one per run"></label>
   <label title="Replace a view of the same name when saving"><input type="checkbox" id="form-overwrite"> replace an existing view</label>
-  <span class="group"><button id="form-start" class="primary">Start: light the first run</button><button id="form-cancel">Cancel</button></span>
+  <span class="sep">|</span>
+  <label>from a drawing <input type="file" id="form-file" accept=".svg,image/svg+xml" title="An SVG of straight lines, one per run"></label>
+  <button id="form-start" class="primary" title="Bind the drawing's lines to runs, each run lit in turn">Bind it: light the first run</button>
+  <span class="sep">|</span>
+  <button id="form-draw" title="Draw the view's lines in this page instead">Draw it here</button>
+  <button id="form-cancel">Cancel</button>
   <span id="form-note"></span>
+</div>
+<div id="edit" class="panel" hidden>
+  <span id="edit-title"></span>
+  <span class="group">
+    <label title="Drag a line's end, or the line, to move it; click to select (V)"><input type="radio" name="tool" value="move" checked> move</label>
+    <label title="Drag to draw a line, from its run's first LED to its last (D)"><input type="radio" name="tool" value="draw"> draw</label>
+    <label title="The run the next line you draw binds; then the next run not in the view">new line's run <select id="new-run"></select></label>
+  </span>
+  <span class="group">
+    <label title="An end you drag lands on another line's end near it; hold Alt to place it freely"><input type="checkbox" id="snap-ends" checked> snap to ends</label>
+    <label title="An end you drag lands on the grid; hold Alt to place it freely"><input type="checkbox" id="snap-grid"> snap to grid</label>
+  </span>
+  <span class="group">
+    <button id="edit-undo" title="Undo the last change (Ctrl/⌘+Z)">Undo</button>
+    <button id="edit-redo" title="Redo (Ctrl/⌘+Shift+Z)">Redo</button>
+    <button id="edit-save" class="primary" title="Write the view into the config and its file">Save view</button>
+    <button id="edit-bind" title="Light each run not in the view in turn and click its line among those with no run">Bind unbound lines…</button>
+    <button id="edit-end" title="Stop editing and go back to watching (what isn't saved is dropped)">Close</button>
+  </span>
+  <span id="sel" class="group" hidden>
+    <span id="sel-title"></span>
+    <select id="sel-run" title="The run this line binds"></select>
+    <label title="Where the run's first LED is">first <input type="number" id="sel-x0" step="any"> <input type="number" id="sel-y0" step="any"></label>
+    <label title="Where the run's last LED is">last <input type="number" id="sel-x1" step="any"> <input type="number" id="sel-y1" step="any"></label>
+    <button id="sel-reverse" title="Swap the line's ends: its run starts from the other one">Reverse</button>
+    <button id="sel-delete" title="Remove the line; its run leaves the view (Delete)">Delete</button>
+  </span>
+  <span id="edit-hint"></span>
+  <span id="edit-note"></span>
+  <pre id="edit-msg"></pre>
+  <pre id="edit-problems" class="dim"></pre>
 </div>
 <div id="bind" class="panel" hidden>
   <span id="bind-title"></span>
@@ -122,14 +166,25 @@ let binding = null;       // the latest binding message while binding, else null
 let flash = null;         // {line, until}: a line just bound, drawn bright for a moment
 let stripDirty = false;
 let splitFor = null;      // the run the split controls were opened for
+let edit = null;          // the latest edit message while editing, else null
+let local = null;         // while a line is dragged: the lines as the page shows them
+let sel = null;           // the selected line's index while editing
+let op = null;            // the edit being dragged: {kind: "end"|"move"|"draw", ...}
+let snapMark = null;      // the end a dragged point snapped to, ringed
+let tool = "move";        // "move" or "draw"
+let inflight = 0;         // edits sent and not yet answered
 const show = { edges: false, names: false };
 
 // -- geometry: the view message's strokes, placed as the notebook places them --
 
+// While editing, the draft's bound lines, so a dragged line's LEDs move with it.
+const draftLines = () => (edit ? local || edit.lines : []);
+const shownStrokes = (v) => (edit ? draftLines().filter((l) => l.run && v.runs[l.run]) : v.strokes);
+
 function buildLeds(v) {
   const xs = [], ys = [], cs = [], is = [], rs = [];
   let spacing = Infinity;
-  for (const s of v.strokes) {
+  for (const s of shownStrokes(v)) {
     const r = v.runs[s.run];
     if (!r) continue;
     const n = r.stop - r.start;
@@ -188,7 +243,8 @@ function ordinal(n) {
 
 function renderHeader() {
   if (!view) return;
-  $("title").textContent = view.installation + " · " + (binding ? "binding " + binding.name : view.view || "no view");
+  $("title").textContent = view.installation + " · "
+    + (binding ? "binding " + binding.name : edit ? "editing " + edit.name : view.view || "no view");
   document.title = view.installation + " · live view";
   const box = $("ctrls");
   box.replaceChildren();
@@ -252,9 +308,15 @@ function draw() {
   const dpr = window.devicePixelRatio || 1;
   ctx.fillStyle = "#111";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (edit) { drawGrid(); drawDraft(dpr); }
   if (binding) drawLines(dpr);
-  if (!leds) return;
-  if (show.edges && view.edges.length) {
+  if (leds) drawLeds(dpr);
+  if (edit) drawHandles(dpr);
+}
+
+function drawLeds(dpr) {
+  // Edges and names are the server's, for the draft as last sent: hidden while a line moves.
+  if (show.edges && view.edges.length && !local) {
     ctx.strokeStyle = "#bbb"; ctx.lineWidth = 0.8 * dpr;
     ctx.beginPath();
     for (const [a, b] of view.edges) { ctx.moveTo(sx(a[0]), sy(a[1])); ctx.lineTo(sx(b[0]), sy(b[1])); }
@@ -270,7 +332,7 @@ function draw() {
     ctx.arc(sx(leds.x[j]), sy(leds.y[j]), rr, 0, 2 * Math.PI);
     ctx.fill();
   }
-  if (show.names) {
+  if (show.names && !local) {
     ctx.fillStyle = "#ddd"; ctx.font = (11 * dpr) + "px system-ui, sans-serif";
     ctx.textAlign = "center"; ctx.textBaseline = "middle";
     for (const lab of view.labels) {
@@ -321,9 +383,7 @@ function drawStrip() {
 function renderBinding() {
   const b = binding;
   $("bind").hidden = !b;
-  $("bind-open").hidden = !!b || !view;
-  if (status) renderRecording(status);
-  renderHeader();
+  renderModes();
   if (!b) { $("bind-note").textContent = ""; return; }
   const cur = b.current;
   $("bind-title").textContent = cur
@@ -400,7 +460,7 @@ $("split-go").addEventListener("click", async () => {
 });
 
 function onBinding(m) {
-  if (m.active && binding && m.name === binding.name && m.step < binding.step) return;  // an older answer
+  if (m.active && binding && m.session === binding.session && m.step < binding.step) return;  // an older answer
   const was = binding;
   binding = m.active ? m : null;
   if (!binding && was) $("bind-note").textContent = "";
@@ -408,15 +468,22 @@ function onBinding(m) {
   dirty = true;
 }
 
-function note(text) { $("bind-note").textContent = text; }
+function note(text) { $(edit ? "edit-note" : "bind-note").textContent = text; }
+
+function apply(data) {
+  if (data.binding) onBinding(data.binding);
+  if (data.edit) onEdit(data.edit);
+}
 
 async function act(path, body) {
+  // A refusal carries the binding or edit as it is now: shown, so the page catches up.
   try {
     const data = await post(path, body);
     note("");
-    if (data.binding) onBinding(data.binding);
+    apply(data);
     return data;
   } catch (e) {
+    if (e.data) apply(e.data);
     note(e.message);
     return null;
   }
@@ -443,6 +510,18 @@ $("bind-open").addEventListener("click", () => {
   $("form-note").textContent = "";
 });
 $("form-cancel").addEventListener("click", () => { $("bind-form").hidden = true; });
+$("form-draw").addEventListener("click", async () => {
+  const name = $("form-name").value.trim();
+  if (!name) { $("form-note").textContent = "Name the view first."; return; }
+  try {
+    const data = await post("/edit", { name, new: true, overwrite: $("form-overwrite").checked });
+    $("bind-form").hidden = true;
+    setTool("draw");
+    apply(data);
+  } catch (e) {
+    $("form-note").textContent = e.message;
+  }
+});
 $("form-start").addEventListener("click", async () => {
   const file = $("form-file").files[0], name = $("form-name").value.trim();
   if (!name) { $("form-note").textContent = "Name the view first."; return; }
@@ -461,6 +540,338 @@ $("form-start").addEventListener("click", async () => {
   }
 });
 
+// -- editing: the draft's lines, dragged here and sent when let go; the server holds the draft --
+
+function gridStep() {
+  // The finest 1, 2 or 5 times a power of ten that's at least 24 px on screen.
+  const want = 24 * (window.devicePixelRatio || 1) / cam.scale, p = Math.pow(10, Math.floor(Math.log10(want)));
+  for (const m of [1, 2, 5]) if (m * p >= want) return m * p;
+  return 10 * p;
+}
+
+function drawGrid() {
+  const g = gridStep();
+  const x0 = -cam.ox / cam.scale, x1 = (canvas.width - cam.ox) / cam.scale;
+  const y0 = (cam.oy - canvas.height) / cam.scale, y1 = cam.oy / cam.scale;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let k = Math.ceil(x0 / g); k * g <= x1; k++) { const X = Math.round(sx(k * g)) + 0.5; ctx.moveTo(X, 0); ctx.lineTo(X, canvas.height); }
+  for (let k = Math.ceil(y0 / g); k * g <= y1; k++) { const Y = Math.round(sy(k * g)) + 0.5; ctx.moveTo(0, Y); ctx.lineTo(canvas.width, Y); }
+  ctx.strokeStyle = "#1b1b1b"; ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(Math.round(sx(0)) + 0.5, 0); ctx.lineTo(Math.round(sx(0)) + 0.5, canvas.height);
+  ctx.moveTo(0, Math.round(sy(0)) + 0.5); ctx.lineTo(canvas.width, Math.round(sy(0)) + 0.5);
+  ctx.strokeStyle = "#2a2a2a"; ctx.stroke();
+}
+
+function strokeLine(a, b) { ctx.beginPath(); ctx.moveTo(sx(a[0]), sy(a[1])); ctx.lineTo(sx(b[0]), sy(b[1])); ctx.stroke(); }
+
+function drawDraft(dpr) {
+  // Under the LEDs: bound lines dark (their LEDs show them), lines with no run dashed grey.
+  ctx.lineCap = "round";
+  draftLines().forEach((l, i) => {
+    if (i === sel) { ctx.strokeStyle = "rgba(90,160,255,.5)"; ctx.lineWidth = 9 * dpr; strokeLine(l.start, l.end); }
+    ctx.strokeStyle = l.run ? "#2c4a33" : "#8c8c8c";
+    ctx.lineWidth = (l.run ? 3 : 2) * dpr;
+    if (!l.run) ctx.setLineDash([6 * dpr, 4 * dpr]);
+    strokeLine(l.start, l.end);
+    ctx.setLineDash([]);
+  });
+  if (op && op.kind === "draw" && op.moved) {
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 2 * dpr; ctx.setLineDash([6 * dpr, 4 * dpr]);
+    strokeLine(op.start, op.end);
+    ctx.setLineDash([]);
+  }
+}
+
+function dot(p, r, fill) { ctx.fillStyle = fill; ctx.beginPath(); ctx.arc(sx(p[0]), sy(p[1]), r, 0, 2 * Math.PI); ctx.fill(); }
+
+function drawHandles(dpr) {
+  // A bound line's first-LED end is green, as the binding chase starts green.
+  draftLines().forEach((l, i) => {
+    const r = (i === sel ? 5 : 3.5) * dpr;
+    dot(l.start, r, l.run ? "#2ea043" : "#9a9a9a");
+    dot(l.end, r, l.run ? "#d0d0d0" : "#9a9a9a");
+  });
+  if (op && op.kind === "draw" && op.moved) { dot(op.start, 4 * dpr, $("new-run").value ? "#2ea043" : "#9a9a9a"); dot(op.end, 4 * dpr, "#fff"); }
+  if (snapMark) {
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5 * dpr;
+    ctx.beginPath(); ctx.arc(sx(snapMark[0]), sy(snapMark[1]), 9 * dpr, 0, 2 * Math.PI); ctx.stroke();
+  }
+}
+
+// A pointer's place in drawing coordinates, to a tenth of a screen pixel (no 4.999999999999 in the config).
+function roundView(v) {
+  const q = Math.pow(10, Math.floor(Math.log10(0.1 * (window.devicePixelRatio || 1) / cam.scale)));
+  return clean(Math.round(v / q) * q);
+}
+const toWorld = (e) => {
+  const dpr = window.devicePixelRatio || 1;
+  return [roundView((e.offsetX * dpr - cam.ox) / cam.scale), roundView((cam.oy - e.offsetY * dpr) / cam.scale)];
+};
+
+function hitEnd(e) {
+  // The nearest end within 10 px; the selected line's ends win a tie (two lines joined at a corner).
+  const dpr = window.devicePixelRatio || 1, px = e.offsetX * dpr, py = e.offsetY * dpr;
+  let best = null, bd = (10 * dpr) ** 2;
+  draftLines().forEach((l, i) => {
+    for (const which of ["start", "end"]) {
+      const d = (sx(l[which][0]) - px) ** 2 + (sy(l[which][1]) - py) ** 2;
+      if (d < bd || (d === bd && i === sel)) { bd = d; best = { i, which }; }
+    }
+  });
+  return best;
+}
+
+function hitLine(e) {
+  const dpr = window.devicePixelRatio || 1, px = e.offsetX * dpr, py = e.offsetY * dpr;
+  let best = null, bd = 7 * dpr;
+  draftLines().forEach((l, i) => {
+    const ax = sx(l.start[0]), ay = sy(l.start[1]), bx = sx(l.end[0]), by = sy(l.end[1]);
+    const dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+    const t = len2 ? Math.min(1, Math.max(0, ((px - ax) * dx + (py - ay) * dy) / len2)) : 0;
+    const d = Math.hypot(ax + t * dx - px, ay + t * dy - py);
+    if (d <= bd) { bd = d; best = i; }
+  });
+  return best;
+}
+
+const clean = (v) => Math.round(v * 1e9) / 1e9;   // no 0.30000000000000004 from grid steps
+
+function nearestEnd(p, skip) {
+  const reach = 10 * (window.devicePixelRatio || 1) / cam.scale;
+  let best = null, bd = reach;
+  draftLines().forEach((l, i) => {
+    if (i === skip) return;
+    for (const q of [l.start, l.end]) {
+      const d = Math.hypot(q[0] - p[0], q[1] - p[1]);
+      if (d < bd) { bd = d; best = q; }
+    }
+  });
+  return best;
+}
+
+function snap(p, skip, e, anchor) {
+  // Shift: straight from the other end, at a multiple of 45 degrees. Else another line's end, else the grid.
+  snapMark = null;
+  if (anchor && e.shiftKey) {
+    const dx = p[0] - anchor[0], dy = p[1] - anchor[1], len = Math.hypot(dx, dy);
+    const a = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+    return [roundView(anchor[0] + len * Math.cos(a)), roundView(anchor[1] + len * Math.sin(a))];
+  }
+  if (e.altKey) return p;
+  if ($("snap-ends").checked) {
+    const q = nearestEnd(p, skip);
+    if (q) { snapMark = q; return [q[0], q[1]]; }
+  }
+  if ($("snap-grid").checked) { const g = gridStep(); return [clean(Math.round(p[0] / g) * g), clean(Math.round(p[1] / g) * g)]; }
+  return p;
+}
+
+function snapMove(a, b, skip, e) {
+  // A whole line moves as one: by whichever of its ends lands on another line's end (or the grid) first.
+  snapMark = null;
+  if (e.altKey) return [a.map(roundView), b.map(roundView)];
+  let shift = null;
+  if ($("snap-ends").checked) {
+    let bd = Infinity;
+    for (const p of [a, b]) {
+      const q = nearestEnd(p, skip);
+      if (q && Math.hypot(q[0] - p[0], q[1] - p[1]) < bd) { bd = Math.hypot(q[0] - p[0], q[1] - p[1]); shift = [q[0] - p[0], q[1] - p[1]]; snapMark = q; }
+    }
+  }
+  if (!shift && $("snap-grid").checked) {
+    const g = gridStep();
+    shift = [Math.round(a[0] / g) * g - a[0], Math.round(a[1] / g) * g - a[1]];
+  }
+  if (!shift) return [a.map(roundView), b.map(roundView)];
+  return [[clean(a[0] + shift[0]), clean(a[1] + shift[1])], [clean(b[0] + shift[0]), clean(b[1] + shift[1])]];
+}
+
+const copyLines = (ls) => ls.map((l) => ({ run: l.run, start: [...l.start], end: [...l.end] }));
+
+function editDown(e) {
+  // Returns whether the press is an edit (else it pans). While an edit is unanswered, presses do nothing.
+  if (inflight) return true;
+  const end = hitEnd(e), base = { x: e.clientX, y: e.clientY, moved: false };
+  if (end) { select(end.i); op = { kind: "end", i: end.i, which: end.which, ...base }; return true; }
+  const i = hitLine(e);
+  if (i != null) { select(i); op = { kind: "move", i, from: toWorld(e), orig: copyLines([draftLines()[i]])[0], ...base }; return true; }
+  if (tool === "draw") { const p = snap(toWorld(e), -1, e, null); op = { kind: "draw", start: p, end: p, ...base }; return true; }
+  return false;
+}
+
+function editMove(e) {
+  if (!op.moved && Math.hypot(e.clientX - op.x, e.clientY - op.y) < 4) return;
+  op.moved = true;
+  $("tip").style.display = "none";
+  const p = toWorld(e);
+  if (op.kind === "draw") op.end = snap(p, -1, e, op.start);
+  else {
+    if (!local) local = copyLines(edit.lines);
+    const l = local[op.i];
+    if (op.kind === "end") l[op.which] = snap(p, op.i, e, op.which === "start" ? l.end : l.start);
+    else {
+      const dx = p[0] - op.from[0], dy = p[1] - op.from[1];
+      [l.start, l.end] = snapMove([op.orig.start[0] + dx, op.orig.start[1] + dy], [op.orig.end[0] + dx, op.orig.end[1] + dy], op.i, e);
+    }
+    buildLeds(view);
+    renderSel();
+  }
+  dirty = true;
+}
+
+async function editUp() {
+  const o = op;
+  op = null; snapMark = null; dirty = true;
+  if (!o.moved) { if (o.kind === "draw") select(null); return; }
+  if (o.kind === "draw") {
+    const run = $("new-run").value || null;
+    const data = await send("/edit/add", { start: o.start, end: o.end, run });
+    if (data) { select(data.index); if (run) nextNewRun(run); }
+  } else {
+    const l = local[o.i];
+    await send("/edit/move", o.kind === "end" ? { index: o.i, [o.which]: l[o.which] } : { index: o.i, start: l.start, end: l.end });
+  }
+}
+
+function cancelOp() {
+  op = null; snapMark = null;
+  if (!inflight) { local = null; if (view) buildLeds(view); }
+  renderSel(); dirty = true;
+}
+
+let queue = Promise.resolve();
+function send(path, body) {
+  // One edit at a time, each carrying the step the last answer gave.
+  inflight++;
+  const p = queue.then(() => act(path, { step: edit ? edit.step : -1, ...body }));
+  queue = p.then(() => {
+    if (--inflight === 0 && !op) { local = null; if (view) buildLeds(view); renderSel(); dirty = true; }
+  });
+  return p;
+}
+
+function select(i) { sel = i; renderSel(); dirty = true; }
+
+function nextNewRun(used) {
+  // Drawing runs in order: the next line binds the next run not in the view.
+  const order = Object.keys(view.runs), at = order.indexOf(used);
+  $("new-run").value = edit.free.find((r) => order.indexOf(r) > at) || edit.free[0] || "";
+}
+
+const runLen = (r) => (view && view.runs[r] ? view.runs[r].stop - view.runs[r].start : "?");
+const plural = (n, word) => n + " " + word + (n === 1 ? "" : "s");
+
+function fillRuns(el, ids, keep, none) {
+  const opts = [["", none], ...ids.map((r) => [r, r + " (" + runLen(r) + " LEDs)"])];
+  el.replaceChildren(...opts.map(([v, t]) => { const o = document.createElement("option"); o.value = v; o.textContent = t; return o; }));
+  el.value = ids.includes(keep) ? keep : "";
+}
+
+function renderEdit() {
+  const e = edit;
+  $("edit").hidden = !e;
+  renderModes();
+  if (!e) { $("edit-note").textContent = ""; return; }
+  const bound = e.lines.filter((l) => l.run).length, loose = e.lines.length - bound;
+  $("edit-title").textContent = "Editing " + e.name + ": " + plural(bound, "stroke")
+    + (loose ? ", " + plural(loose, "line") + " with no run" : "") + (e.free.length ? ", " + plural(e.free.length, "run") + " not in it" : "");
+  $("edit-undo").disabled = !e.undo;
+  $("edit-redo").disabled = !e.redo;
+  $("edit-save").textContent = e.saved ? "Saved" : "Save view";
+  $("edit-end").textContent = e.saved ? "Close" : "Close without saving";
+  $("edit-bind").disabled = !loose || !e.free.length;
+  fillRuns($("new-run"), e.free, $("new-run").value, "none: bind it later");
+  $("edit-hint").textContent = tool === "draw"
+    ? "Drag from where a run's first LED is to its last. Each line binds the run chosen here, then the next; choose none to bind them later with the lights on."
+    : "Drag an end, or a whole line, to move it; click a line to select it. Ends snap to other lines' ends (Alt: place freely; Shift: keep it straight). Delete removes the selected line.";
+  $("edit-msg").textContent = e.message || "";
+  $("edit-problems").textContent = (e.problems || []).join("\n");
+  renderSel();
+}
+
+function renderSel() {
+  const l = edit && sel != null ? draftLines()[sel] : null;
+  $("sel").hidden = !l;
+  if (!l) return;
+  $("sel-title").textContent = "Line " + sel + (l.run ? "" : " (no run)") + ":";
+  if (document.activeElement !== $("sel-run")) fillRuns($("sel-run"), l.run ? [l.run, ...edit.free] : edit.free, l.run || "", "no run");
+  const put = (id, v) => { if (document.activeElement !== $(id)) $(id).value = +v.toFixed(3); };
+  put("sel-x0", l.start[0]); put("sel-y0", l.start[1]); put("sel-x1", l.end[0]); put("sel-y1", l.end[1]);
+  $("sel-reverse").disabled = !l.run;
+}
+
+function renderModes() {
+  // What the header offers: editing and binding each hide the other, and recording.
+  $("edit-open").hidden = !!edit || !!binding || !view || !view.view;
+  $("bind-open").hidden = !!edit || !!binding || !view;
+  if (status) renderRecording(status);
+  renderHeader();
+}
+
+function onEdit(m) {
+  if (m.active && edit && m.session === edit.session && m.step < edit.step) return;  // an older answer
+  edit = m.active ? m : null;
+  if (!edit) { sel = null; local = null; snapMark = null; op = null; }
+  else if (sel != null && sel >= edit.lines.length) sel = null;
+  renderEdit();
+  if (view) buildLeds(view);
+  dirty = true;
+}
+
+function setTool(t) {
+  tool = t;
+  for (const r of document.querySelectorAll("input[name=tool]")) r.checked = r.value === t;
+  canvas.style.cursor = "";
+  if (edit) renderEdit();
+}
+
+for (const r of document.querySelectorAll("input[name=tool]")) r.addEventListener("change", () => setTool(r.value));
+for (const id of ["snap-ends", "snap-grid"]) {
+  const box = $(id), key = "wled_conductor.view." + id;
+  if (localStorage.getItem(key) != null) box.checked = localStorage.getItem(key) === "1";
+  box.addEventListener("change", () => localStorage.setItem(key, box.checked ? "1" : "0"));
+}
+$("edit-open").addEventListener("click", () => view && view.view && act("/edit", { name: view.view }));
+$("edit-undo").addEventListener("click", () => send("/edit/undo", {}));
+$("edit-redo").addEventListener("click", () => send("/edit/redo", {}));
+$("edit-save").addEventListener("click", () => act("/edit/save"));
+$("edit-bind").addEventListener("click", () => act("/edit/bind"));
+$("edit-end").addEventListener("click", () => act("/edit/end"));
+$("sel-run").addEventListener("change", () => sel != null && send("/edit/run", { index: sel, run: $("sel-run").value || null }));
+$("sel-reverse").addEventListener("click", () => sel != null && send("/edit/reverse", { index: sel }));
+$("sel-delete").addEventListener("click", removeSelected);
+for (const id of ["sel-x0", "sel-y0", "sel-x1", "sel-y1"]) {
+  $(id).addEventListener("change", () => {
+    const v = ["sel-x0", "sel-y0", "sel-x1", "sel-y1"].map((k) => parseFloat($(k).value));
+    if (sel == null || v.some((x) => !isFinite(x))) { renderSel(); return; }
+    send("/edit/move", { index: sel, start: [v[0], v[1]], end: [v[2], v[3]] });
+  });
+}
+
+async function removeSelected() {
+  if (sel == null) return;
+  const data = await send("/edit/remove", { index: sel });
+  if (data) select(null);
+}
+
+document.addEventListener("keydown", (e) => {
+  if (!edit) return;
+  const t = e.target;
+  if (t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA")) return;
+  const key = e.key.toLowerCase();
+  if ((e.metaKey || e.ctrlKey) && key === "z") { e.preventDefault(); send(e.shiftKey ? "/edit/redo" : "/edit/undo", {}); }
+  else if ((e.key === "Delete" || e.key === "Backspace") && sel != null) { e.preventDefault(); removeSelected(); }
+  else if (e.key === "Escape") { if (op) cancelOp(); else select(null); }
+  else if (!e.metaKey && !e.ctrlKey && !e.altKey && key === "d") setTool("draw");
+  else if (!e.metaKey && !e.ctrlKey && !e.altKey && key === "v") setTool("move");
+});
+
+function editCursor(e) {
+  canvas.style.cursor = hitEnd(e) ? "pointer" : hitLine(e) != null ? "move" : tool === "draw" ? "crosshair" : "";
+}
+
 // -- zoom, pan, fit, hover --
 
 canvas.addEventListener("wheel", (e) => {
@@ -474,10 +885,14 @@ canvas.addEventListener("wheel", (e) => {
 
 let drag = null, press = null;
 canvas.addEventListener("pointerdown", (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  if (edit && cam && e.button === 0 && editDown(e)) return;
   drag = { x: e.clientX, y: e.clientY }; press = { x: e.clientX, y: e.clientY };
-  canvas.setPointerCapture(e.pointerId); canvas.classList.add("drag");
+  canvas.classList.add("drag");
 });
 canvas.addEventListener("pointermove", (e) => {
+  if (op) { editMove(e); return; }
+  if (edit && !drag && cam) editCursor(e);
   if (drag && cam) {
     const dpr = window.devicePixelRatio || 1;
     cam.ox += (e.clientX - drag.x) * dpr; cam.oy += (e.clientY - drag.y) * dpr;
@@ -486,12 +901,14 @@ canvas.addEventListener("pointermove", (e) => {
 });
 const endDrag = () => { drag = null; press = null; canvas.classList.remove("drag"); };
 canvas.addEventListener("pointerup", (e) => {
-  // A press that barely moved is a click: while binding, it picks a line.
+  // A press that barely moved is a click: while binding, it picks a line; while editing, it deselects.
+  if (op) { editUp(); return; }
   const still = press && Math.hypot(e.clientX - press.x, e.clientY - press.y) < 6;
   endDrag();
-  if (still) clickAt(e);
+  if (still && edit) select(null);
+  else if (still) clickAt(e);
 });
-canvas.addEventListener("pointercancel", endDrag);
+canvas.addEventListener("pointercancel", () => { if (op) cancelOp(); endDrag(); });
 canvas.addEventListener("pointerleave", () => { $("tip").style.display = "none"; });
 canvas.addEventListener("dblclick", fit);
 
@@ -545,7 +962,7 @@ async function post(path, body) {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}),
   });
   const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) throw new Error(data.error || resp.statusText);
+  if (!resp.ok) { const err = new Error(data.error || resp.statusText); err.data = data; throw err; }
   return data;
 }
 
@@ -573,7 +990,7 @@ const sum = (o) => Object.values(o || {}).reduce((a, b) => a + b, 0);
 function renderRecording(m) {
   recording = m.recording;
   const box = $("rec"), text = $("rec-status"), button = $("record");
-  box.hidden = !!binding;
+  box.hidden = !!binding || !!edit;
   box.classList.toggle("on", !!recording);
   button.textContent = recording ? "Stop" : "Record";
   $("rec-label").disabled = $("rec-folder").disabled = !!recording;
@@ -627,11 +1044,15 @@ function connect() {
       const names = (v) => v.controllers.map((c) => c.name).join(",");
       if (view && names(view) !== names(m)) frames = [];   // frames are numbered by controller
       view = m; buildLeds(m);
-      if (changed || fitted) fit();
-      renderHeader(); dirty = true;
-      $("bind-open").hidden = !!binding;
+      // While editing, the bounds follow the draft: refitting each time would jump under the pointer.
+      if (changed || (fitted && !edit)) fit();
+      dirty = true;
+      renderModes();
+      if (edit) renderEdit();
     } else if (m.type === "binding") {
       onBinding(m);
+    } else if (m.type === "edit") {
+      onEdit(m);
     } else if (m.type === "status") {
       status = m; renderHeader();
       renderRecording(m);

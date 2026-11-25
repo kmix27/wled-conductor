@@ -24,6 +24,7 @@ A tab opens the page at `/view/<installation>` and a WebSocket at
 - a JSON `binding` message on connect and after every change to a
   binding in progress (below), or `{"type": "binding", "active":
   false}` when there is none;
+- a JSON `edit` message the same way, for an edit in progress (below);
 - a JSON `closed` message when the server stops, with the reason (and
   `moved_to`, the newer server's page, when one replaced it).
 
@@ -66,7 +67,8 @@ current run would fall, `/bind/split` (`{"index", "first", "second",
 "step"}`) splits it in two (see `ViewBinder.split()`), `/bind/save`
 writes the view (and any split's boundaries), and `/bind/end` goes
 back to watching.
-`step` is the binding step the action was made on: an out-of-date one
+`session` numbers each binding and edit (a new one's `step` starts at 0
+again); `step` is the binding step the action was made on: an out-of-date one
 is refused with 409 and `"stale": true` (see `BindingChanged`), and an
 action the binding refuses (no free line near a click) with 422. While
 binding, the page shows the binding instead of a view: the `view`
@@ -74,7 +76,7 @@ message carries the strokes bound so far, the bounds of the whole
 drawing, and the binding's controllers.
 
 ```json
-{"type": "binding", "active": true, "name": "house", "step": 1,
+{"type": "binding", "active": true, "name": "house", "session": 3, "step": 1,
  "lines": [[[0, 0], [0, 40]], [[60, 40], [0, 40]]],
  "bound": [{"line": 0, "run": "h0.pin0.post", "start_end": 0}],
  "skipped": [],
@@ -82,6 +84,32 @@ drawing, and the binding's controllers.
    "stop": 100, "len": 60, "number": 2, "stem": "beam"},
  "cut": null, "runs": 4, "done": 1, "lit": true, "paused": false, "saved": false,
  "message": "", "problems": ["not bound yet: [...]"]}
+```
+
+The page edits a view's strokes (see `ViewEdit`) through `POST`
+endpoints under `/view/<installation>/edit`, each answering with
+`{"edit": ...}`, the edit message: `/edit` starts (`{"name", "new",
+"overwrite"}`; `new` starts from an empty view), `/edit/add`
+(`{"start", "end", "run", "step"}`, `run` `null` for a line with no
+run, answering with its `index`), `/edit/move` (`{"index", "start"
+and/or "end", "step"}`), `/edit/run` (`{"index", "run", "step"}`),
+`/edit/reverse` and `/edit/remove` (`{"index", "step"}`), `/edit/undo`
+and `/edit/redo` (`{"step"}`) change the draft, `/edit/save` writes its
+view, `/edit/bind` binds its lines with no run to the runs not in it
+with the lights on (a binding, as above, that keeps the draft's
+strokes; editing goes on when it ends), and `/edit/end` goes back to
+watching. Steps work as binding's do (`EditChanged`). While editing,
+the `view` message carries the draft's strokes, every connected
+controller's runs, and bounds that follow the draft. Editing excludes
+binding a drawing and recording; `bind_view()` from a notebook drops
+a draft, logging it.
+
+```json
+{"type": "edit", "active": true, "name": "house", "session": 2, "step": 4,
+ "lines": [{"run": "h0.pin0.post", "start": [0, 0], "end": [0, 40]},
+           {"run": null, "start": [0, 40], "end": [60, 40]}],
+ "free": ["h0.pin0.beam"], "saved": false, "undo": true, "redo": false,
+ "message": "", "problems": ["lines with no run, so not in the view: [1]", "..."]}
 ```
 
 Every request's `Host` must be this machine (an IP address,
@@ -111,13 +139,23 @@ from aiohttp import WSCloseCode, WSMsgType, web
 from yarl import URL
 
 from .live_stream import ViewStream
-from .live_view import Drawing, LiveFeedTimeout, ViewCapture, _plot_bounds, _view_positions
+from .live_view import (
+    Drawing,
+    EditChanged,
+    LiveFeedTimeout,
+    View,
+    ViewCapture,
+    ViewEdit,
+    _plot_bounds,
+    _view_positions,
+)
+from .config import ConfigChangedOnDisk
 from .models import State
 from .recording import PART, SIDECAR, Recorder, look_of
 from .view_binder import BindingChanged
 
 if TYPE_CHECKING:
-    from .live_view import LiveFrame, View
+    from .live_view import LiveFrame
     from .runs import Run
     from .view_binder import ViewBinder
 
@@ -131,6 +169,8 @@ MAX_BODY = 32 * 1024 * 1024
 """The largest request body accepted, in bytes: room for an SVG with images."""
 MAX_LINES = 10_000
 """The most lines a drawing sent from the page may have."""
+EMPTY_BOUNDS = ((0.0, 0.0), (100.0, 60.0))
+"""The drawing area a new, empty view is edited on, before padding."""
 _WILDCARD = {"", "0.0.0.0", "::"}
 
 
@@ -199,6 +239,21 @@ class ViewServer:
         """The binder the page is binding with; `None` while it watches."""
         # What the page watched before binding began: shown again when it ends.
         self._watching: Optional[tuple] = None
+        self.editor: Optional[ViewEdit] = None
+        """The draft the page is editing; `None` unless it's editing."""
+        self._edit_name = ""
+        self._edit_message = ""
+        # What the page watched before editing began: shown again when it ends.
+        self._before_edit: Optional[tuple] = None
+        # (binder, edit, before_edit) while binding an edit's lines: editing
+        # goes on when that binder closes.
+        self._resume_edit: Optional[tuple] = None
+        self._kept_runs: dict[str, "Run"] = {}
+        # Numbers each binding and edit session, so a tab can tell a new one
+        # (whose step starts again at 0) from an old answer.
+        self._sessions = 0
+        self._binding_session = 0
+        self._edit_session = 0
         self._bounds: Optional[list] = None
         self._view_lock = asyncio.Lock()
         self._tasks: set[asyncio.Task] = set()
@@ -272,6 +327,7 @@ class ViewServer:
         if self._status_task is not None:
             self._status_task.cancel()
             self._status_task = None
+        self.editor, self._resume_edit = None, None
         binder, self.binder = self.binder, None
         if binder is not None:
             binder.remove_listener(self._on_binder)
@@ -479,6 +535,13 @@ class ViewServer:
         app.router.add_post(bind + "/split", self._bind_split)
         app.router.add_post(bind + "/save", self._bind_save)
         app.router.add_post(bind + "/end", self._bind_end)
+        edit = self._path + "/edit"
+        app.router.add_post(edit, self._edit_start)
+        for action in ("add", "move", "run", "reverse", "remove", "undo", "redo"):
+            app.router.add_post(f"{edit}/{action}", getattr(self, f"_edit_{action}"))
+        app.router.add_post(edit + "/save", self._edit_save)
+        app.router.add_post(edit + "/bind", self._edit_bind)
+        app.router.add_post(edit + "/end", self._edit_end)
 
     # -- recording from the page --
 
@@ -546,6 +609,8 @@ class ViewServer:
                 return web.json_response({"error": "already recording"}, status=409)
             if self.binder is not None:
                 return web.json_response({"error": "binding in progress; end it before recording"}, status=409)
+            if self.editor is not None:
+                return web.json_response({"error": "editing in progress; close it before recording"}, status=409)
             try:
                 destination = self._destination(folder)
             except PermissionError as e:
@@ -656,6 +721,7 @@ class ViewServer:
             return ws
         tab = _Tab(ws)
         tab.post(("binding",), json.dumps(self._binding_message()))
+        tab.post(("edit",), json.dumps(self._edit_message_json()))
         tab.post(("view",), self._view_text)
         for ctrl, feed in self.stream.feeds.items():
             if feed.frame is not None:
@@ -718,16 +784,38 @@ class ViewServer:
             binder: The binder, already the installation's `_binder`.
         """
         async with self._view_lock:
+            if self._resume_edit is not None and self._resume_edit[0] is not binder:
+                # A binding from elsewhere replaces the one binding an edit's lines.
+                _, edit, before = self._resume_edit
+                self._resume_edit = None
+                self._watching = before
+                logger.warning(
+                    "serve_view(%s): the draft of view %r was dropped: a new binding replaced its binding",
+                    self.installation, self._edit_name,
+                )
+            if self.editor is not None:
+                logger.warning(
+                    "serve_view(%s): the draft of view %r was dropped: a binding started",
+                    self.installation, self._edit_name,
+                )
+                self.editor = None
+                self._watching, self._before_edit = self._before_edit, None
+                self._post_edit()
             old = self.binder
             if old is not None:
                 old.remove_listener(self._on_binder)
-            else:
+            elif self._watching is None:
                 stream = self.stream
                 self._watching = (self.name, stream.view, stream.runs, list(stream.ctrls), self._bounds)
+            # The runs of strokes it keeps (binding an edit's lines) aren't its own.
+            shown = self.stream.runs
+            self._kept_runs = {s.run: shown[s.run] for s in binder.binding.kept if s.run in shown}
             self.binder = binder
+            self._sessions += 1
+            self._binding_session = self._sessions
             binder.url = self.url
             binder.add_listener(self._on_binder)
-            runs = {r.id: r for r in binder.binding.runs}
+            runs = self._binding_runs(binder)
             wanted = {r.ctrl for r in runs.values()}
             ctrls = [c for c in self._installation._ctrl if c in wanted]
             await self._show(binder.name, binder.binding.view(), runs, ctrls, bounds=_drawing_bounds(binder))
@@ -743,15 +831,17 @@ class ViewServer:
             self._spawn(self._end_binding(binder))
             return
         self.stream.view = binder.binding.view()
-        self.stream.runs = {r.id: r for r in binder.binding.runs}
+        self.stream.runs = self._binding_runs(binder)
         self._post_binding()
         self._post_view()
 
     async def _end_binding(self, binder: "ViewBinder") -> None:
-        """Go back to watching once a binder closes.
+        """Go back to watching, or editing, once a binder closes.
 
-        The saved view, if the binder saved one; otherwise what the page
-        watched before binding began.
+        A binder binding an edit's lines goes back to editing: from the
+        saved view and the lines still unbound if it saved, else the
+        draft as it was. Otherwise the saved view, if the binder saved
+        one, or what the page watched before binding began.
 
         Args:
             binder: The binder that closed.
@@ -764,6 +854,11 @@ class ViewServer:
             if self._installation._binder is binder:
                 self._installation._binder = None
             self._post_binding()
+            resume, self._resume_edit = self._resume_edit, None
+            if resume is not None and resume[0] is binder:
+                self._watching = None
+                await self._resume_editing(binder, resume[1], resume[2])
+                return
             target = self._watching
             if binder.saved_step is not None and binder.name in self._installation.cfg.views:
                 try:
@@ -778,6 +873,10 @@ class ViewServer:
             self._watching = None
             await self._show(*target)
         logger.info("serve_view(%s): binding %r ended; showing %r", self.installation, binder.name, self.name)
+
+    def _binding_runs(self, binder: "ViewBinder") -> dict:
+        """Return the runs a binding's view shows: its own, then those of strokes it keeps."""
+        return {**self._kept_runs, **{r.id: r for r in binder.binding.runs}}
 
     def _spawn(self, coro) -> None:
         """Run a coroutine in the background, logging it if it fails."""
@@ -803,6 +902,7 @@ class ViewServer:
             "type": "binding",
             "active": True,
             "name": binder.name,
+            "session": self._binding_session,
             "step": binder.step,
             "lines": [[_point(a), _point(b)] for a, b in binding.drawing.lines],
             "bound": [
@@ -862,6 +962,8 @@ class ViewServer:
             return self._refuse(request, 409, f"view {name!r} already exists; send overwrite to replace it")
         if self._recorder is not None and self._recorder.running:
             return self._refuse(request, 409, "recording in progress; stop it before binding")
+        if self.editor is not None:
+            return self._refuse(request, 409, f"editing view {self._edit_name!r}; close it before binding a drawing")
         targets = [ctrl] if ctrl is not None else list(inst._ctrl)
         for c in targets:
             if inst._ctrl[c].buses is None:
@@ -997,6 +1099,350 @@ class ViewServer:
         logger.warning("serve_view(%s): refused %s %s: %s", self.installation, request.method, request.path, error)
         return web.json_response({"error": error}, status=status)
 
+    # -- editing a view's strokes --
+
+    def _edit_message_json(self) -> dict:
+        """Return the edit message: the draft, the free runs, whether it's saved."""
+        edit = self.editor
+        if edit is None:
+            return {"type": "edit", "active": False}
+        saved = self._installation.cfg.views.get(self._edit_name)
+        return {
+            "type": "edit",
+            "active": True,
+            "name": self._edit_name,
+            "session": self._edit_session,
+            "step": edit.step,
+            # Unrounded, so an end the page snaps to another lands exactly on it.
+            "lines": [
+                {"run": line.run, "start": [float(v) for v in line.start], "end": [float(v) for v in line.end]}
+                for line in edit.lines
+            ],
+            "free": [r.id for r in edit.free_runs],
+            "saved": saved is not None and saved.to_json() == edit.view().to_json(),
+            "undo": edit.can_undo,
+            "redo": edit.can_redo,
+            "message": self._edit_message,
+            "problems": edit.problems(),
+        }
+
+    def _post_edit(self) -> None:
+        """Send the edit message to every tab."""
+        text = json.dumps(self._edit_message_json())
+        for tab in self._tabs:
+            tab.post(("edit",), text)
+
+    def _edit_changed(self) -> None:
+        """Show the draft as it is now: the edit message, then the view's."""
+        edit = self.editor
+        self.stream.view = edit.view()
+        self._bounds = _edit_bounds(edit, self.stream.runs)
+        self._post_edit()
+        self._post_view()
+
+    async def _edit(self, name: str, *, new: bool = False, overwrite: bool = False) -> None:
+        """Start editing a view in the page, in every tab.
+
+        Editing the view already being edited does nothing.
+
+        Args:
+            name: The view's name in `cfg.views`.
+            new: Start from an empty view of that name.
+            overwrite: With `new`, allow a name that's already a view;
+                saving replaces it.
+
+        Raises:
+            KeyError: If there's no such view and `new` is false.
+            ValueError: If `new`, the view exists and `overwrite` is false.
+            RuntimeError: If binding, recording or another edit is in
+                progress.
+        """
+        inst = self._installation
+        if self.binder is not None:
+            raise RuntimeError("binding in progress; end it before editing")
+        if self._recorder is not None and self._recorder.running:
+            raise RuntimeError("recording in progress; stop it before editing")
+        if self.editor is not None:
+            if self._edit_name == name and not new:
+                return
+            raise RuntimeError(f"already editing view {self._edit_name!r}; save or close it first")
+        if new:
+            if name in inst.cfg.views and not overwrite:
+                raise ValueError(f"view {name!r} already exists; send overwrite to replace it")
+            view = View([])
+        elif name not in inst.cfg.views:
+            raise KeyError(f"no view {name!r} in the config (have: {sorted(inst.cfg.views)})")
+        else:
+            view = inst.cfg.views[name]
+        runs = await self._all_runs()
+        async with self._view_lock:
+            if self.editor is not None or self.binder is not None:
+                raise RuntimeError("the page started editing or binding meanwhile; try again")
+            edit = ViewEdit(view, runs)
+            stream = self.stream
+            before = (self.name, stream.view, stream.runs, list(stream.ctrls), self._bounds)
+            self._edit_message = ""
+            await self._start_editing(name, edit, before)
+        logger.info("serve_view(%s): editing view %r in the page (%d lines)", self.installation, name, len(edit.lines))
+
+    async def _all_runs(self) -> list["Run"]:
+        """Return every connected controller's runs, logging their warnings."""
+        inst = self._installation
+        for c in inst._ctrl:
+            if inst._ctrl[c].buses is None:
+                await inst._ctrl[c].fetch_buses()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            runs = inst._runs_now(list(inst._ctrl))
+        for w in caught:
+            logger.warning("serve_view(%s): %s", self.installation, w.message)
+        return runs
+
+    async def _start_editing(self, name: str, edit: ViewEdit, before: tuple) -> None:
+        """Show a draft in every tab; call with `_view_lock` held.
+
+        Args:
+            name: The view's name.
+            edit: The draft.
+            before: What to watch when editing ends, as `_show()` takes it.
+        """
+        self.editor, self._edit_name, self._before_edit = edit, name, before
+        self._sessions += 1
+        self._edit_session = self._sessions
+        if edit.dropped:
+            self._edit_message = " ".join(filter(None, [self._edit_message, (
+                f"{edit.dropped} aren't runs any more (re-marked boundaries?); "
+                "their lines are kept with no run"
+            )]))
+        runs = {r.id: r for r in edit.runs}
+        ctrls = [c for c in self._installation._ctrl if any(r.ctrl == c for r in edit.runs)]
+        self._post_edit()
+        await self._show(name, edit.view(), runs, ctrls, bounds=_edit_bounds(edit, runs))
+
+    async def _resume_editing(self, binder: "ViewBinder", edit: ViewEdit, before: tuple) -> None:
+        """Go back to editing after binding an edit's lines; `_view_lock` held.
+
+        The draft becomes the binder's view (the strokes it kept, then
+        the runs it bound) and the lines it left unbound, with the runs
+        as they are now: a split it didn't save is dropped, and a stroke
+        on one of its pieces becomes a line with no run.
+
+        Args:
+            binder: The binder that closed.
+            edit: The draft its lines came from.
+            before: What to watch when editing ends.
+        """
+        binding = binder.binding
+        left = [binding.drawing.lines[i] for i in binding.free_lines]
+        unsaved_splits = len(binder.splits)
+        runs = await self._all_runs()
+        edit = ViewEdit(binding.view(), runs, lines=left)
+        saved = binder.saved_step is not None and binder.saved_step == binder.step
+        parts = [f"bound {len(binding.bound)} run(s)" + (" and saved the view" if saved else ", not saved yet")]
+        if unsaved_splits:
+            parts.append(f"{unsaved_splits} split(s) weren't saved, so they're dropped")
+        self._edit_message = "; ".join(parts) + "."
+        await self._start_editing(binder.name, edit, before)
+        logger.info("serve_view(%s): back to editing view %r after binding", self.installation, binder.name)
+
+    async def _end_edit(self) -> None:
+        """Stop editing: watch the view if it's in the config, else what was watched before."""
+        inst = self._installation
+        async with self._view_lock:
+            if self.editor is None:
+                return
+            name, self.editor = self._edit_name, None
+            self._post_edit()
+            target, self._before_edit = self._before_edit, None
+            if name in inst.cfg.views:
+                try:
+                    with warnings.catch_warnings(record=True) as caught:
+                        warnings.simplefilter("always")
+                        view, ctrls, runs = inst._view_runs_now(name)
+                    for w in caught:
+                        logger.warning("serve_view(%s): %s", self.installation, w.message)
+                    target = (name, view, runs, ctrls, None)
+                except (KeyError, ValueError):
+                    logger.exception("serve_view(%s): showing view %r failed", self.installation, name)
+            await self._show(*target)
+        logger.info("serve_view(%s): editing %r ended; showing %r", self.installation, name, self.name)
+
+    def _save_edit(self) -> str:
+        """Write the draft's view into the config, and its file if it has one.
+
+        Returns:
+            What was saved and where.
+
+        Raises:
+            OSError: If the file can't be written; the config is left
+                as it was.
+            ConfigChangedOnDisk: If the file changed on disk since it
+                was loaded; the config is left as it was.
+        """
+        inst, edit, name = self._installation, self.editor, self._edit_name
+        cfg = inst.cfg
+        view = edit.view()
+        had, previous = name in cfg.views, cfg.views.get(name)
+        cfg.views[name] = view
+        where = "the config"
+        if cfg.path is not None:
+            try:
+                inst.save_cfg()
+            except BaseException:
+                if had:
+                    cfg.views[name] = previous
+                else:
+                    del cfg.views[name]
+                raise
+            where = str(cfg.path)
+        message = f"saved view {name!r} ({len(view.strokes)} strokes) to {where}"
+        if edit.unbound:
+            message += f"; the {len(edit.unbound)} line(s) with no run aren't in it"
+        logger.info("serve_view(%s): %s", self.installation, message)
+        self._edit_message = message
+        self._post_edit()
+        return message
+
+    async def _edit_start(self, request: web.Request) -> web.Response:
+        """Start editing: `{"name", "new", "overwrite"}`."""
+        try:
+            body = await _json_body(request)
+            name = body.get("name")
+            if not isinstance(name, str) or not name.strip():
+                raise _BadRequest("a view name is needed")
+            await self._edit(name.strip()[:100], new=body.get("new") is True, overwrite=body.get("overwrite") is True)
+        except _BadRequest as e:
+            return self._refuse(request, 400, str(e))
+        except KeyError as e:
+            return self._refuse(request, 404, e.args[0])
+        except (RuntimeError, ValueError) as e:
+            return self._refuse(request, 409, str(e))
+        return web.json_response({"edit": self._edit_message_json()})
+
+    async def _edit_add(self, request: web.Request) -> web.Response:
+        """Add a line: `{"start", "end", "run" (or null), "step"}`."""
+        def act(edit, body, step):
+            run = body.get("run")
+            if run is not None and not isinstance(run, str):
+                raise _BadRequest("run must be a run's id, or null")
+            return {"index": edit.add(_pair(body, "start"), _pair(body, "end"), run, step=step)}
+        return await self._edit_act(request, act)
+
+    async def _edit_move(self, request: web.Request) -> web.Response:
+        """Move a line's ends: `{"index", "start" and/or "end", "step"}`."""
+        def act(edit, body, step):
+            if body.get("start") is None and body.get("end") is None:
+                raise _BadRequest("send start, end or both")
+            start = None if body.get("start") is None else _pair(body, "start")
+            end = None if body.get("end") is None else _pair(body, "end")
+            edit.move(_integer(body, "index"), start, end, step=step)
+            return {}
+        return await self._edit_act(request, act)
+
+    async def _edit_run(self, request: web.Request) -> web.Response:
+        """Bind a line to a run, or unbind it: `{"index", "run" (or null), "step"}`."""
+        def act(edit, body, step):
+            if "run" not in body or (body["run"] is not None and not isinstance(body["run"], str)):
+                raise _BadRequest("run must be a run's id, or null to unbind the line")
+            edit.assign(_integer(body, "index"), body["run"], step=step)
+            return {}
+        return await self._edit_act(request, act)
+
+    async def _edit_reverse(self, request: web.Request) -> web.Response:
+        """Swap a line's ends: `{"index", "step"}`."""
+        def act(edit, body, step):
+            edit.reverse(_integer(body, "index"), step=step)
+            return {}
+        return await self._edit_act(request, act)
+
+    async def _edit_remove(self, request: web.Request) -> web.Response:
+        """Remove a line: `{"index", "step"}`."""
+        def act(edit, body, step):
+            edit.remove(_integer(body, "index"), step=step)
+            return {}
+        return await self._edit_act(request, act)
+
+    async def _edit_undo(self, request: web.Request) -> web.Response:
+        """Undo the last change, made on `"step"`."""
+        return await self._edit_act(request, lambda edit, body, step: {"undone": edit.undo(step=step)})
+
+    async def _edit_redo(self, request: web.Request) -> web.Response:
+        """Redo the last change undone, made on `"step"`."""
+        return await self._edit_act(request, lambda edit, body, step: {"redone": edit.redo(step=step)})
+
+    async def _edit_save(self, request: web.Request) -> web.Response:
+        """Save the draft's view: into the config, and its file if it has one."""
+        if self.editor is None:
+            return self._refuse(request, 409, "not editing")
+        try:
+            message = self._save_edit()
+        except (OSError, ConfigChangedOnDisk) as e:
+            logger.exception("serve_view(%s): saving view %r failed", self.installation, self._edit_name)
+            return web.json_response({"error": f"saving failed: {e}", "edit": self._edit_message_json()}, status=500)
+        return web.json_response({"message": message, "edit": self._edit_message_json()})
+
+    async def _edit_bind(self, request: web.Request) -> web.Response:
+        """Bind the lines with no run to the runs not in the view, with the lights on."""
+        edit = self.editor
+        if edit is None:
+            return self._refuse(request, 409, "not editing")
+        if not edit.unbound:
+            return self._refuse(request, 422, "no lines without a run to bind; draw them first")
+        free = edit.free_runs
+        if not free:
+            return self._refuse(request, 422, "every run is in the view already; no run is left to bind")
+        name, before = self._edit_name, self._before_edit
+        binder = await self._installation._new_binder(
+            name, edit.drawing(), overwrite=True, runs=free, kept=edit.view().strokes,
+            reason="replaced by a binding of a view's new lines",
+        )
+        self._resume_edit = (binder, edit, before)
+        self.editor, self._before_edit = None, None
+        self._post_edit()
+        await self._bind(binder)
+        return web.json_response({"binding": self._binding_message()})
+
+    async def _edit_end(self, request: web.Request) -> web.Response:
+        """Stop editing and go back to watching (what isn't saved is dropped)."""
+        if self.editor is None:
+            return self._refuse(request, 409, "not editing")
+        await self._end_edit()
+        return web.json_response({"view": self.name})
+
+    async def _edit_act(self, request: web.Request, act) -> web.Response:
+        """Apply an edit from the page, answering with the edit message.
+
+        Args:
+            request: The request; its JSON body goes to `act`.
+            act: `act(edit, body, step)`, returning extra fields for the
+                answer.
+
+        Returns:
+            200 with the edit; 409 if it isn't editing or the step is out
+            of date; 422 if the edit refused; 400 for a bad body.
+        """
+        edit = self.editor
+        if edit is None:
+            return self._refuse(request, 409, "not editing")
+        try:
+            body = await _json_body(request)
+            step = body.get("step")
+            if not isinstance(step, int) or isinstance(step, bool):
+                raise _BadRequest("step must be the edit step the action was made on")
+            extra = act(edit, body, step)
+        except _BadRequest as e:
+            return self._refuse(request, 400, str(e))
+        except EditChanged as e:
+            logger.info("serve_view(%s): %s refused: %s", self.installation, request.path, e)
+            return web.json_response({"error": str(e), "stale": True, "edit": self._edit_message_json()}, status=409)
+        except ValueError as e:
+            logger.info("serve_view(%s): %s refused: %s", self.installation, request.path, e)
+            return web.json_response({"error": str(e), "edit": self._edit_message_json()}, status=422)
+        logger.debug("serve_view(%s): %s (step %d)", self.installation, request.path, edit.step)
+        self._edit_message = ""
+        self._edit_changed()
+        return web.json_response({**extra, "edit": self._edit_message_json()})
+
 
 class _BadRequest(Exception):
     """A request body the page shouldn't have sent."""
@@ -1077,10 +1523,38 @@ def _drawing_from(body: dict) -> Drawing:
     raise _BadRequest("send the drawing as svg (the SVG text) or lines")
 
 
+def _pair(body: dict, key: str) -> tuple[float, float]:
+    """Return a point, `[x, y]`, from a request body.
+
+    Raises:
+        _BadRequest: If it isn't two finite numbers.
+    """
+    p = body.get(key)
+    if not isinstance(p, list) or len(p) != 2:
+        raise _BadRequest(f"{key} must be [x, y]")
+    try:
+        return (_number({"v": p[0]}, "v"), _number({"v": p[1]}, "v"))
+    except _BadRequest:
+        raise _BadRequest(f"{key} must be [x, y], two numbers") from None
+
+
 def _drawing_bounds(binder: "ViewBinder") -> list:
-    """Return the bounds a binding's page fits: the drawing, with room."""
-    points = np.array([p for line in binder.binding.drawing.lines for p in line], dtype=float)
-    lo, hi = _plot_bounds(points)
+    """Return the bounds a binding's page fits: the drawing and kept strokes, with room."""
+    binding = binder.binding
+    points = [p for line in binding.drawing.lines for p in line]
+    points += [p for s in binding.kept for p in (s.start, s.end)]
+    lo, hi = _plot_bounds(np.array(points, dtype=float))
+    return [_point(lo), _point(hi)]
+
+
+def _edit_bounds(edit: ViewEdit, runs: dict) -> list:
+    """Return the bounds an edit's page fits: every line and LED, with room.
+
+    An empty draft gets `EMPTY_BOUNDS`, so there's room to draw.
+    """
+    ends = np.array([p for line in edit.lines for p in (line.start, line.end)], dtype=float).reshape(-1, 2)
+    points = np.concatenate([ends, _view_positions(edit.view(), runs)])
+    lo, hi = _plot_bounds(points if len(points) else np.array(EMPTY_BOUNDS))
     return [_point(lo), _point(hi)]
 
 

@@ -20,7 +20,7 @@ import time
 import warnings
 from typing import Callable, Optional
 
-from .live_view import Drawing, ViewBinding
+from .live_view import Drawing, Stroke, ViewBinding
 from .runs import Run, bus_label
 
 logger = logging.getLogger(__name__)
@@ -85,6 +85,7 @@ class ViewBinder:
         *,
         chase_hz: float = 12.0,
         idle_stop: float = 300.0,
+        kept: list[Stroke] = (),
     ):
         """Start binding, and light the first run.
 
@@ -96,11 +97,13 @@ class ViewBinder:
             chase_hz: Chase frames per second.
             idle_stop: Seconds the chase runs with no binding, skip or
                 undo before it stops by itself.
+            kept: Strokes already placed, saved with the view as they
+                are (see `ViewBinding`).
         """
         self._installation = installation
         self.name = name
         """The view's name in `cfg.views`."""
-        self.binding = ViewBinding(drawing, runs)
+        self.binding = ViewBinding(drawing, runs, kept=kept)
         """The binding state; see `ViewBinding`."""
         self.step = 0
         """How many changes the binding has had; see `BindingChanged`."""

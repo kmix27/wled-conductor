@@ -32,7 +32,18 @@ from .device_state import AppliedLayout, DeviceStateStore
 from .effects import Effect, EffectCatalog, EffectParam
 from .installation import Installation
 from .live_stream import LiveFeed, ViewStream
-from .live_view import Drawing, LiveFeedTimeout, LiveFrame, Stroke, View, ViewBinding, ViewCapture
+from .live_view import (
+    DraftLine,
+    Drawing,
+    EditChanged,
+    LiveFeedTimeout,
+    LiveFrame,
+    Stroke,
+    View,
+    ViewBinding,
+    ViewCapture,
+    ViewEdit,
+)
 from .log import show_log
 from .models import Segment, State
 from .push_log import PushedController, PushLog, PushRecord, PushRecords
@@ -76,7 +87,9 @@ __all__ = [
     "EffectCatalog",
     "EffectParam",
     "Installation",
+    "DraftLine",
     "Drawing",
+    "EditChanged",
     "LiveFeed",
     "LiveFeedTimeout",
     "LiveFrame",
@@ -85,6 +98,7 @@ __all__ = [
     "View",
     "ViewBinding",
     "ViewCapture",
+    "ViewEdit",
     "ViewStream",
     "ViewServer",
     "InstallationConfig",

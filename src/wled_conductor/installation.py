@@ -89,7 +89,7 @@ from wled_conductor.effects import Effect
 from wled_conductor.effect_defs import Effects
 from wled_conductor.layout_plan import LayoutPlan
 from wled_conductor.live_stream import LiveFeed, ViewStream
-from wled_conductor.live_view import Drawing, View, ViewCapture, check_segment_order
+from wled_conductor.live_view import Drawing, Stroke, View, ViewCapture, check_segment_order
 from wled_conductor.models import Segment, State
 from wled_conductor.runs import Run, runs_for_bus
 from wled_conductor.segment_diff import (
@@ -1894,6 +1894,74 @@ class Installation:
             await asyncio.to_thread(webbrowser.open, server.url)
         return binder
 
+    async def edit_view(
+        self,
+        name: Optional[str] = None,
+        *,
+        new: bool = False,
+        overwrite: bool = False,
+        open_browser: bool = True,
+    ):
+        """Edit a view's strokes in the browser page, or draw a new one there.
+
+        Every tab of the page `serve_view()` serves switches to editing
+        (with none running, a server starts on this machine). Drag a
+        line's end to move it, drag the line to move it whole, draw new
+        lines, delete or reverse one, and pick the run a line binds; ends
+        snap to other lines' ends. A line can also be left with no run
+        and bound later on lit hardware ("Bind unbound lines", as
+        `bind_view()` binds). "Save view" writes the view into
+        `cfg.views` and, when the config has a file, saves it; "Close"
+        goes back to watching (what isn't saved is dropped). The page's
+        "Edit view" button does the same for the view it shows.
+
+        Use it to fix a view after binding, or to draw an installation
+        without another drawing tool; for an SVG you've drawn already,
+        use `bind_view()`.
+
+        Args:
+            name: The view's name in `cfg.views`. Defaults to the view
+                the page shows.
+            new: Start from an empty view of that name, to draw one.
+            overwrite: With `new`, allow a name that's already a view;
+                saving replaces it.
+            open_browser: Open the page in the default browser when no
+                tab has it open.
+
+        Returns:
+            The running `ViewServer`; its `url` is the page.
+
+        Raises:
+            KeyError: If there's no such view (or none to default to)
+                and `new` is false.
+            ValueError: If `new`, the view exists and `overwrite` is
+                false.
+            RuntimeError: If the page is binding, recording or editing
+                another view.
+
+        Example:
+            ```python
+            await inst.edit_view("street")        # fix a view's strokes
+            await inst.edit_view("house", new=True)  # draw one from nothing
+            ```
+
+        See Also:
+            - [`bind_view()`][bind_view]: bind a drawing made elsewhere.
+            - [`serve_view()`][serve_view]: the page it edits in.
+            - [Live view](../guides/live-view.md#edit-a-view-in-the-page)
+        """
+        server = self._server if self._server is not None and self._server.running else None
+        if server is None:
+            server = await self._start_server()
+        if name is None:
+            name = server._edit_name if server.editor is not None else server.name
+            if not name:
+                raise KeyError("no view to edit -- name one, or draw one with new=True")
+        await server._edit(name, new=new, overwrite=overwrite)
+        if open_browser and not server.tabs:
+            await asyncio.to_thread(webbrowser.open, server.url)
+        return server
+
     async def _start_server(self):
         """Start a server for the page, on this machine only.
 
@@ -1923,6 +1991,7 @@ class Installation:
         idle_stop: float = 300.0,
         reason: str = "replaced by a newer bind_view()",
         runs: Optional[list[Run]] = None,
+        kept: list[Stroke] = (),
     ):
         """Close the last binder, then make and keep a new one.
 
@@ -1941,6 +2010,8 @@ class Installation:
             reason: What the closed binder is told.
             runs: The runs to bind, already listed. Defaults to
                 `runs(ctrl_name)`.
+            kept: Strokes already placed, saved with the view as they
+                are.
 
         Returns:
             The new `ViewBinder`, also kept as `_binder`.
@@ -1960,7 +2031,9 @@ class Installation:
             raise ValueError(f"view {name!r} already exists in the config -- pass overwrite=True to replace it")
         if runs is None:
             runs = await self.runs(ctrl_name)
-        self._binder = ViewBinder(self, name, drawing, runs, chase_hz=chase_hz, idle_stop=idle_stop)
+        self._binder = ViewBinder(
+            self, name, drawing, runs, chase_hz=chase_hz, idle_stop=idle_stop, kept=kept
+        )
         return self._binder
 
     async def capture_view(self, name: str, *, timeout: float = 3.0) -> ViewCapture:

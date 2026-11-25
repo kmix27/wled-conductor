@@ -20,8 +20,11 @@ Views are user data, kept in the installation config under `"views"`:
 ```
 
 `Installation.generate_view()` lays a uniform installation out as
-columns; `Installation.capture_view()` reads one live frame from every
-controller in the view, and `ViewCapture.plot()` draws it.
+columns, `Installation.bind_view()` binds a drawing's lines to runs
+(`ViewBinding`), and `ViewEdit` edits a view's strokes in place (the
+browser page's editing); `Installation.capture_view()` reads one live
+frame from every controller in the view, and `ViewCapture.plot()`
+draws it.
 
 The frames come from WLED's WebSocket live feed (the same one the WLED
 UI's Peek shows). The firmware sends every LED only up to a size limit;
@@ -431,17 +434,21 @@ class ViewBinding:
     a line and the end the run starts from, and `bind()` records it.
     """
 
-    def __init__(self, drawing: Drawing, runs: list[Run]):
+    def __init__(self, drawing: Drawing, runs: list[Run], *, kept: list[Stroke] = ()):
         """Start binding.
 
         Args:
             drawing: The lines to bind.
             runs: The runs to bind them to, in binding order.
+            kept: Strokes already placed, kept in the view as they are
+                (when binding the lines a `ViewEdit` added to a view).
         """
         self.drawing = drawing
         """The lines being bound."""
         self.runs = list(runs)
         """Every run, in binding order."""
+        self.kept = list(kept)
+        """Strokes already placed: `view()` starts with them."""
         self.bound: dict[str, tuple[int, int]] = {}
         """`{run_id: (line_index, start_end)}`, `start_end` 0 or 1: which
         of the line's two points the run's first LED is at."""
@@ -559,14 +566,370 @@ class ViewBinding:
         return out
 
     def view(self) -> View:
-        """Return the view the bindings make so far, in run order."""
-        return View([self._stroke(r.id) for r in self.runs if r.id in self.bound])
+        """Return the view the bindings make so far: `kept`, then by run order."""
+        return View([*self.kept, *(self._stroke(r.id) for r in self.runs if r.id in self.bound)])
 
     def _stroke(self, run_id: str) -> Stroke:
         """Return the stroke for a bound run."""
         line, start_end = self.bound[run_id]
         a, b = self.drawing.lines[line]
         return Stroke(run_id, b if start_end else a, a if start_end else b)
+
+
+# --- editing -------------------------------------------------------------------
+
+
+class EditChanged(ValueError):
+    """An edit was made on a step that's no longer current.
+
+    Raised when the `step` an edit was made on is behind the
+    `ViewEdit`'s, so an edit made on an old picture of the view (another
+    tab changed it meanwhile) can't move or delete the wrong line.
+    """
+
+
+@dataclass
+class DraftLine:
+    """One line of a view being edited: a stroke, or a line with no run yet."""
+
+    start: tuple[float, float]
+    """Where the run's first LED is; either end, for a line with no run."""
+    end: tuple[float, float]
+    """Where the run's last LED is."""
+    run: Optional[str] = None
+    """The run's id; `None` for a line not bound to a run yet."""
+
+    def to_json(self) -> dict:
+        """Return the wire shape.
+
+        Returns:
+            `{"run": ..., "start": [x, y], "end": [x, y]}`, `run` `None`
+            for a line with no run.
+        """
+        return {"run": self.run, "start": list(self.start), "end": list(self.end)}
+
+
+class ViewEdit:
+    """Edit a view's strokes in place: move ends, add, remove, reverse.
+
+    The logic behind the browser page's editing, usable on its own. It
+    holds a draft: `lines`, each bound to a run or not bound yet. A
+    line with no run is drawn but not in `view()`; bind it by naming its
+    run (`assign()`), or bind every such line on lit hardware with
+    `drawing()` and `free_runs` (the page's "Bind unbound lines").
+    Nothing changes the config: `view()` is what saving writes.
+
+    Every change moves `step` on; each action takes the `step` it was
+    made on and refuses an out-of-date one with `EditChanged`. `undo()`
+    and `redo()` step through every change.
+    """
+
+    def __init__(self, view: View, runs: list[Run], *, lines: list[Line] = ()):
+        """Start editing a view.
+
+        A stroke whose run isn't in `runs` (the boundaries were re-marked
+        since) becomes a line with no run, listed in `dropped`, so its
+        place in the drawing isn't lost.
+
+        Args:
+            view: The view to edit; it isn't changed.
+            runs: Every run its strokes may bind, in run order.
+            lines: Lines with no run to add after its strokes.
+        """
+        self.runs = list(runs)
+        """Every run a line may bind, in run order."""
+        known = {r.id for r in self.runs}
+        self.lines: list[DraftLine] = []
+        """The draft, in drawing order."""
+        self.dropped: list[str] = []
+        """Runs the view bound that `runs` doesn't have; their lines have no run."""
+        for s in view.strokes:
+            if s.run in known:
+                self.lines.append(DraftLine(tuple(s.start), tuple(s.end), s.run))
+            else:
+                self.dropped.append(s.run)
+                self.lines.append(DraftLine(tuple(s.start), tuple(s.end)))
+        for a, b in lines:
+            self.lines.append(DraftLine(tuple(a), tuple(b)))
+        self.step = 0
+        """How many changes the draft has had (undo and redo count too)."""
+        self._undo: list[list[DraftLine]] = []
+        self._redo: list[list[DraftLine]] = []
+
+    # -- state --
+
+    @property
+    def free_runs(self) -> list[Run]:
+        """The runs no line is bound to, in run order."""
+        used = {line.run for line in self.lines}
+        return [r for r in self.runs if r.id not in used]
+
+    @property
+    def unbound(self) -> list[int]:
+        """Indices of the lines with no run."""
+        return [i for i, line in enumerate(self.lines) if line.run is None]
+
+    @property
+    def can_undo(self) -> bool:
+        """Whether there's a change to undo."""
+        return bool(self._undo)
+
+    @property
+    def can_redo(self) -> bool:
+        """Whether there's an undone change to redo."""
+        return bool(self._redo)
+
+    def view(self) -> View:
+        """Return the view the draft makes: its bound lines, in drawing order."""
+        return View([Stroke(line.run, line.start, line.end) for line in self.lines if line.run is not None])
+
+    def drawing(self) -> Drawing:
+        """Return the lines with no run, in order, as a drawing to bind."""
+        return Drawing([(line.start, line.end) for line in self.lines if line.run is None])
+
+    def problems(self) -> list[str]:
+        """Return what would leave the view incomplete, in words.
+
+        Returns:
+            One line each for lines with no run, runs no line binds (per
+            controller, or all of a controller's at once) and runs the
+            view bound that no longer exist; empty when every run is
+            placed.
+        """
+        out = []
+        if self.unbound:
+            out.append(f"lines with no run, so not in the view: {self.unbound}")
+        free = self.free_runs
+        if free:
+            parts = []
+            for ctrl in dict.fromkeys(r.ctrl for r in self.runs):
+                mine = [r.id for r in free if r.ctrl == ctrl]
+                total = sum(r.ctrl == ctrl for r in self.runs)
+                if mine and len(mine) == total:
+                    parts.append(f"none of {ctrl}'s {total}")
+                elif mine:
+                    parts.extend(mine)
+            out.append(f"runs not in the view: {', '.join(parts)}")
+        if self.dropped:
+            out.append(f"no longer runs (re-marked boundaries?), so their lines have no run: {self.dropped}")
+        return out
+
+    # -- actions --
+
+    def add(self, start, end, run: Optional[str] = None, *, step: Optional[int] = None) -> int:
+        """Add a line, bound to a run or not.
+
+        Args:
+            start: The run's first LED's end, `(x, y)`.
+            end: The run's last LED's end, `(x, y)`.
+            run: The run it binds; `None` for none yet.
+            step: The `step` the edit was made on; `None` skips the check.
+
+        Returns:
+            The new line's index.
+
+        Raises:
+            EditChanged: If `step` is out of date.
+            ValueError: If a point isn't two finite numbers, the ends are
+                the same point, or the run is unknown or already bound.
+        """
+        self._check(step)
+        line = DraftLine(_xy(start, "start"), _xy(end, "end"), self._free_run(run))
+        _check_length(line)
+        self._change()
+        self.lines.append(line)
+        return len(self.lines) - 1
+
+    def move(self, index: int, start=None, end=None, *, step: Optional[int] = None) -> None:
+        """Move one or both ends of a line.
+
+        Args:
+            index: The line's index.
+            start: The first LED's end's new place; `None` leaves it.
+            end: The last LED's end's new place; `None` leaves it.
+            step: The `step` the edit was made on; `None` skips the check.
+
+        Raises:
+            EditChanged: If `step` is out of date.
+            ValueError: If there's no such line, a point isn't two finite
+                numbers, or the ends would be the same point.
+        """
+        self._check(step)
+        old = self._line(index)
+        line = DraftLine(
+            old.start if start is None else _xy(start, "start"),
+            old.end if end is None else _xy(end, "end"),
+            old.run,
+        )
+        _check_length(line)
+        self._change()
+        self.lines[index] = line
+
+    def assign(self, index: int, run: Optional[str], *, step: Optional[int] = None) -> None:
+        """Bind a line to a run, or unbind it with `None`.
+
+        Giving it the run it already binds changes nothing.
+
+        Args:
+            index: The line's index.
+            run: A run no other line binds, or `None`.
+            step: The `step` the edit was made on; `None` skips the check.
+
+        Raises:
+            EditChanged: If `step` is out of date.
+            ValueError: If there's no such line, or the run is unknown
+                or bound to another line.
+        """
+        self._check(step)
+        old = self._line(index)
+        run = None if run is None else self._free_run(run, old.run)
+        if run == old.run:
+            return
+        self._change()
+        self.lines[index] = DraftLine(old.start, old.end, run)
+
+    def reverse(self, index: int, *, step: Optional[int] = None) -> None:
+        """Swap a line's ends: its run starts from the other end.
+
+        Args:
+            index: The line's index.
+            step: The `step` the edit was made on; `None` skips the check.
+
+        Raises:
+            EditChanged: If `step` is out of date.
+            ValueError: If there's no such line.
+        """
+        self._check(step)
+        old = self._line(index)
+        self._change()
+        self.lines[index] = DraftLine(old.end, old.start, old.run)
+
+    def remove(self, index: int, *, step: Optional[int] = None) -> None:
+        """Remove a line; its run, if any, leaves the view.
+
+        Args:
+            index: The line's index; later lines move down one.
+            step: The `step` the edit was made on; `None` skips the check.
+
+        Raises:
+            EditChanged: If `step` is out of date.
+            ValueError: If there's no such line.
+        """
+        self._check(step)
+        self._line(index)
+        self._change()
+        del self.lines[index]
+
+    def undo(self, *, step: Optional[int] = None) -> bool:
+        """Undo the last change.
+
+        Args:
+            step: The `step` the edit was made on; `None` skips the check.
+
+        Returns:
+            Whether there was a change to undo.
+
+        Raises:
+            EditChanged: If `step` is out of date.
+        """
+        self._check(step)
+        if not self._undo:
+            return False
+        self._redo.append(self.lines)
+        self.lines = self._undo.pop()
+        self.step += 1
+        return True
+
+    def redo(self, *, step: Optional[int] = None) -> bool:
+        """Redo the last change undone.
+
+        Args:
+            step: The `step` the edit was made on; `None` skips the check.
+
+        Returns:
+            Whether there was a change to redo.
+
+        Raises:
+            EditChanged: If `step` is out of date.
+        """
+        self._check(step)
+        if not self._redo:
+            return False
+        self._undo.append(self.lines)
+        self.lines = self._redo.pop()
+        self.step += 1
+        return True
+
+    # -- inside --
+
+    def _check(self, step: Optional[int]) -> None:
+        """Refuse an edit made on an out-of-date step."""
+        if step is not None and step != self.step:
+            raise EditChanged(
+                f"the view changed (step {step} -> {self.step}) before this arrived; "
+                "look at it again and redo the edit"
+            )
+
+    def _line(self, index) -> DraftLine:
+        """Return a line by index.
+
+        Raises:
+            ValueError: If there's no such line.
+        """
+        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(self.lines):
+            raise ValueError(f"no line {index!r} (have {len(self.lines)})")
+        return self.lines[index]
+
+    def _free_run(self, run: Optional[str], mine: Optional[str] = None) -> Optional[str]:
+        """Return a run a line may bind: known, and not another line's.
+
+        Args:
+            run: The run's id, or `None`.
+            mine: The run the line binds now, which it may keep.
+
+        Raises:
+            ValueError: If the run is unknown or another line binds it.
+        """
+        if run is None or run == mine:
+            return run
+        if run not in {r.id for r in self.runs}:
+            raise ValueError(f"{run!r} isn't a run (have: {[r.id for r in self.runs]})")
+        for i, line in enumerate(self.lines):
+            if line.run == run:
+                raise ValueError(f"{run} is already line {i}'s; unbind or remove that line first")
+        return run
+
+    def _change(self) -> None:
+        """Record the draft before a change, for undo."""
+        self._undo.append(list(self.lines))
+        self._redo.clear()
+        self.step += 1
+
+
+def _xy(p, key: str) -> tuple[float, float]:
+    """Return a point as two finite floats.
+
+    Raises:
+        ValueError: If it isn't two finite numbers.
+    """
+    try:
+        x, y = p
+        ok = all(not isinstance(v, bool) and math.isfinite(v) for v in (x, y))
+    except (TypeError, ValueError):
+        ok = False
+    if not ok:
+        raise ValueError(f"{key} must be [x, y], two finite numbers; got {p!r}")
+    return (float(x), float(y))
+
+
+def _check_length(line: DraftLine) -> None:
+    """Refuse a line whose ends are the same point.
+
+    Raises:
+        ValueError: If they are.
+    """
+    if line.start == line.end:
+        raise ValueError("a line's two ends must be different points")
 
 
 # --- live frames ---------------------------------------------------------------

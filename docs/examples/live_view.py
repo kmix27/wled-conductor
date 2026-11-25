@@ -132,6 +132,13 @@ async def bind(inst: Installation):  # opens a browser: compiled, not run
     # --8<-- [end:bind]
 
 
+async def edit(inst: Installation):  # opens a browser: compiled, not run
+    # --8<-- [start:edit]
+    await inst.edit_view("street")  # every tab of the page edits it
+    await inst.edit_view("garden", new=True)  # or draw a view from nothing
+    # --8<-- [end:edit]
+
+
 async def draw(inst: Installation):
     # --8<-- [start:draw]
     from wled_conductor import Stroke, View

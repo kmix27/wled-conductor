@@ -73,11 +73,11 @@ place.
   Remaining, each usable alone:
   - *Binding, what's left.* `Drawing.from_svg()` and `bind_view()`
     (in the page or a widget; chase over UDP realtime, click to bind,
-    split a run that lights two lines) work, and
+    split a run that lights two lines) work, lines drawn in the page
+    bind the same way (`edit_view()`, "Bind unbound lines"), and
     `ViewBinding.problems()` lists skipped runs and unused lines. Still
-    missing: drawing in the page instead of another tool (with the
-    browser view's stroke editing); and a playback check that chases
-    every bound run on screen and hardware together.
+    missing: a playback check that chases every bound run on screen
+    and hardware together.
   - *Streaming, what's left.* `stream_view()` streams every
     controller (about 19 frames/s each on the tree) and redraws in
     place (about 0.09 s per redraw of the tree's 2080 dots with Agg).
@@ -128,7 +128,10 @@ place.
   click the lit run's line, from any tab, with stale clicks refused by
   step; a 2.5 s chase with a green start whatever the run's length; and
   "Lights two lines?" to split a run, written to the boundary store
-  only on Save. Remaining, each usable alone:
+  only on Save. Editing (`edit_view()`, or "Edit view" / "New view… →
+  Draw it here"): drag ends and lines with snapping, draw, delete,
+  reverse, assign runs, undo/redo, save, from any tab, and binding the
+  lines with no run on lit hardware. Remaining, each usable alone:
   - *Binding in the page, what's left:* binding by line number (the
     widget has it; the page relies on zooming when lines overlap); a
     hover preview of the line a click would pick, which needs `pick()`
@@ -136,8 +139,40 @@ place.
     choosing the controller when starting from the page (`ctrl` is in
     the endpoint, not the form); and whether `bind_view(widget=True)`
     and `BinderWidget` stay once the page has bound a real drawing.
-  - *Editing a view's strokes in place* (drag ends, add, delete)
-    instead of round-tripping an SVG.
+  - *Editing, what's left:* lighting the selected line's run on the
+    hardware while editing (today only "Bind unbound lines" lights
+    runs, so a run picked by name is placed from its id alone);
+    dragging two joined ends together (a drag moves one line's end and
+    separates a corner); and touch handles sized for a phone. Used in
+    a browser against a fake tree; not yet on the house.
+  - *Fixed pitch.* Today a line's length is free and its run's LEDs
+    are spread evenly along it, so drawing units mean nothing and two
+    runs of the same pitch can come out with different spacing. A view
+    could carry its LEDs' pitch, e.g. `"pitch": 50` with drawing units
+    in millimetres for the house's 50 mm strings, so a run's line is
+    always `run.len * pitch` long and the drawing is to scale. Then:
+    a line bound to a run keeps that length: dragging an end turns the
+    line about its other end instead of stretching it, Shift still
+    gives 45°, and drawing a line for a run takes only its start and
+    direction from the drag. A line with no run stays free until it's
+    bound (in the page or by "Bind unbound lines"), when it takes its
+    run's length from its first-LED end. The grid and the selected
+    line's panel read in real units (length, and how far an unfitted
+    line is from `len * pitch`). The gaps between runs (a jumper
+    across a corner, a run behind a downpipe) stay free; only a run's
+    own line is fixed. Since `Stroke.positions()` puts each LED at the
+    middle of its share, end-to-end strokes at one pitch keep that
+    pitch across the joint. Open: the action that fits an existing view
+    to a pitch (each stroke rescaled about its start, its middle, or
+    along chains of joined strokes so corners stay joined); a pitch
+    per run or bus as well as per view, for installations mixing strip
+    densities (30/60/144 per metre); whether `Drawing.from_svg()`
+    takes a scale, so an SVG drawn in millimetres binds to scale; and
+    what `View.columns()` (one unit per LED, pitch 1 in effect) should
+    say. The `"pitch"` key needs `View.from_json()`/`to_json()`, and
+    rides into recordings' sidecars with the view. Real distances also
+    feed the spatial selectors and distance-based effects under "Live
+    spatial view".
   - *Recording playback* in the page, with a scrubber (with
     "Recording a stream"'s playback).
   - *Several installations at once* (the tree and the house). The unit

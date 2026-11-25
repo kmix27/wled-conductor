@@ -27,7 +27,7 @@ and trade-offs. For exact signatures, read the source or the
 | `live_stream.py` | `LiveFeed` (one controller's long-lived feed), `ViewStream` (a view drawn live) |
 | `view_server.py` | `ViewServer`: the browser live view (aiohttp app, WebSocket fan-out, the page) |
 | `recording.py` | `Recording`: a stream's frames (`.npz`) and the look that produced them (JSON sidecar) |
-| `live_view.py` | `View`/`Stroke` (a bound drawing), `Drawing` (unbound lines, SVG import), `ViewBinding` (binding logic), `LiveFrame` (one live-feed frame), `ViewCapture` (frames placed on a view; the plot) |
+| `live_view.py` | `View`/`Stroke` (a bound drawing), `Drawing` (unbound lines, SVG import), `ViewBinding` (binding logic), `ViewEdit` (editing a view's strokes: the draft, undo, steps), `LiveFrame` (one live-feed frame), `ViewCapture` (frames placed on a view; the plot) |
 | `palette_index.py`, `palette_sync.py`, `preset_sync.py` | Palette cache and synced palette/preset records |
 | `tag_query.py` | The `where_tags` parser |
 | `colors.py`, `named_colors.py`, `xkcd_colors.py` | Colors, the `Colors` enum, survey data |
@@ -596,7 +596,14 @@ drawing's lines from the binding message, a strip of the current run's
 LEDs from the frames (the same interpolation), and the split slider;
 a press that moves under 6 px is a click, sent in drawing coordinates
 with the binding step. Picking a line, binding, undo and splitting all
-happen in Python.
+happen in Python. In edit mode it draws a grid, the draft's lines and
+their end handles, and does its own hit-testing, snapping (to other
+lines' ends or the grid, Shift for 45°) and drag preview: a dragged
+line's LEDs move with it from a local copy of the lines, and only the
+finished drag is sent. Edits go out one at a time, each carrying the
+step of the last answer, and presses wait while one is unanswered, so
+an index never refers to a line list the server has moved past. Points
+are rounded to a tenth of a screen pixel before they're sent.
 
 **Binding in the page.** `bind_view()` (or `POST .../bind`) makes the
 binder through `Installation._new_binder()`, which closes the previous
@@ -616,7 +623,30 @@ one lock, and a stale end (the binder already replaced) does nothing.
 Every action endpoint takes the binding `step` it was made on;
 `ViewBinder` refuses an old one (`BindingChanged`, 409), which is what
 lets every tab act. Recording and binding refuse each other, since a
-stream swap would end a recording. SVG comes only as text starting with
+stream swap would end a recording. Each binding and edit gets a
+`session` number in its message, since a new one's `step` starts at 0
+again and the page drops answers older than the step it shows.
+
+**Editing in the page.** `ViewEdit` holds the draft as `DraftLine`s
+(a run, or `None` for a line with no run) over every connected
+controller's runs, with snapshot undo/redo (each change pushes the
+previous line list) and the same step check as binding
+(`EditChanged`). The server keeps one (`editor`) and shows it like a
+binding: `_start_editing()` switches the stream (via `_show()`) to the
+draft's view, all of the runs, and `_edit_bounds()`, which follow the
+draft (an empty one gets `EMPTY_BOUNDS`); the page refits only when
+editing starts or on a double-click. `_save_edit()` writes
+`cfg.views[name]` and the file, restoring the old view if the write
+fails. `/edit/bind` hands the lines with no run to a `ViewBinder`
+over the free runs, with the draft's strokes as `kept` (in
+`ViewBinding.view()` and the page's runs via `_kept_runs`), and
+remembers the draft in `_resume_edit`; when that binder closes,
+`_end_binding()` calls `_resume_editing()`, which rebuilds the draft
+from the binder's view and the lines still unbound, against the runs
+as they are then (so an unsaved split drops out). A binding started
+any other way drops the draft, logged. Editing refuses to start while
+binding or recording, and recording and the page's binding form
+refuse while editing. SVG comes only as text starting with
 `<` (`Drawing.from_svg()` reads anything else as a path), and the
 warnings from parsing and from `runs()` are caught around synchronous
 cores (`_runs_now()`, `_view_runs_now()`), so the catch never spans an

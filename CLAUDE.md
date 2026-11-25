@@ -27,7 +27,7 @@ Concepts, Guides, API). Internals: `docs/architecture.md`. Open work:
   run, confirm with `which python` / `which pytest` — both should resolve
   inside `~/projects/wled/.venv`. If not: `pip install -e ".[dev]"` in
   that venv.
-- **Run the real suite: `pytest`.** Baseline: 941 passed, 0 failed,
+- **Run the real suite: `pytest`.** Baseline: 1123 passed, 0 failed,
   0 skipped (the widget tests skip without `ipywidgets`/`matplotlib`
   installed), in a few seconds -- `conftest.py` forces matplotlib's
   headless Agg backend.
