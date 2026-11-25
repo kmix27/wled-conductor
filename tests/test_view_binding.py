@@ -305,3 +305,145 @@ async def test_binding_a_run_restarts_the_idle_period(fake_wled, tmp_path):
     assert sent[-1][0] == 2  # 0.4 s since the start, 0.2 s since the bind: still lit
     await binder.stop()
     plt.close("all")
+
+
+# --- the binder, with no UI ------------------------------------------------------
+
+
+async def _binder(inst, name="street", drawing=LINES, **kw):
+    from wled_conductor.view_binder import ViewBinder
+
+    kw.setdefault("chase_hz", 200)
+    return ViewBinder(inst, name, drawing, await inst.runs(), **kw)
+
+
+async def test_the_binder_chases_and_binds_without_ipywidgets(fake_wled, tmp_path, monkeypatch):
+    import sys
+
+    # Neither the binder nor bind_view(widget=False) may import the widget stack.
+    monkeypatch.setitem(sys.modules, "ipywidgets", None)
+    inst = await _pergola(fake_wled, tmp_path)
+    binder = await _binder(inst)
+    sent = fake_wled._blobs[IP].setdefault("_realtime", [])
+    await asyncio.sleep(0.02)
+    assert sent and sent[-1][0] == 2 and set(sent[-1][1]) <= set(range(0, 40))
+    assert binder.lit
+
+    assert binder.click(1, 3) == ("p0.pin0.post", 0, 0)
+    with pytest.raises(ValueError, match="no free line"):
+        binder.click(500, 500)
+    binder.bind(1, 1)
+    await asyncio.sleep(0.02)
+    assert set(sent[-1][1]) <= set(range(100, 140))  # the chase moved on with no restart
+    binder.skip()
+    binder.skip()
+    assert binder.binding.current is None
+    await asyncio.sleep(0.02)
+    assert sent[-1][0] == 0 and not binder.lit  # handed back once every run is done
+    assert "every run is bound or skipped" in binder.message
+    await binder.close()
+
+
+async def test_every_change_tells_the_listeners_and_moves_the_step(fake_wled, tmp_path):
+    inst = await _pergola(fake_wled, tmp_path)
+    binder = await _binder(inst)
+    seen = []
+    binder.add_listener(lambda b: seen.append((b.step, b.binding.current and b.binding.current.id)))
+    assert binder.step == 0
+    binder.bind(0)
+    binder.skip()
+    binder.undo()
+    assert [s for s, _ in seen] == [1, 2, 3]
+    assert seen[-1] == (3, "p0.pin0.beam")
+    n = len(seen)
+    with pytest.raises(ValueError):
+        binder.bind(0)  # taken: refused, nothing changes
+    assert binder.step == 3 and len(seen) == n
+    await binder.close()
+
+
+async def test_an_action_made_on_an_old_step_is_refused(fake_wled, tmp_path):
+    from wled_conductor.view_binder import BindingChanged
+
+    inst = await _pergola(fake_wled, tmp_path)
+    binder = await _binder(inst)
+    step = binder.step
+    binder.bind(0)  # another tab got there first
+    for stale in (
+        lambda: binder.click(2, 41, step=step),
+        lambda: binder.bind(1, 1, step=step),
+        lambda: binder.skip(step=step),
+        lambda: binder.undo(step=step),
+    ):
+        with pytest.raises(BindingChanged, match="changed"):
+            stale()
+    assert binder.binding.current.id == "p0.pin0.beam" and binder.step == step + 1
+    assert binder.click(2, 41, step=binder.step) == ("p0.pin0.beam", 1, 1)
+    await binder.close()
+
+
+async def test_stop_resume_idle_and_close(fake_wled, tmp_path):
+    inst = await _pergola(fake_wled, tmp_path)
+    binder = await _binder(inst, idle_stop=0.1)
+    sent = fake_wled._blobs[IP].setdefault("_realtime", [])
+    await asyncio.sleep(0.25)
+    assert sent[-1][0] == 0 and binder.paused and not binder.lit
+    assert "idle" in binder.message
+    binder.resume()
+    await asyncio.sleep(0.03)
+    assert sent[-1][0] == 2 and binder.lit
+    await binder.stop()
+    assert sent[-1][0] == 0 and binder.paused
+    await binder.close("replaced")
+    assert binder.closed and "replaced" in binder.message
+    with pytest.raises(ValueError, match="closed"):
+        binder.bind(0)
+    binder.resume()
+    n = len(sent)
+    await asyncio.sleep(0.03)
+    assert len(sent) == n  # a closed binder lights nothing
+
+
+async def test_a_chase_that_fails_is_logged_and_shown(fake_wled, tmp_path, monkeypatch, caplog):
+    inst = await _pergola(fake_wled, tmp_path)
+
+    async def broken(self, packets):
+        raise OSError("network is unreachable")
+
+    monkeypatch.setattr("wled_conductor.device.Device._send_udp", broken)
+    caplog.set_level("INFO", logger="wled_conductor")
+    binder = await _binder(inst)
+    await asyncio.sleep(0.03)
+    assert not binder.lit and "network is unreachable" in binder.message
+    assert any(r.levelname == "ERROR" and "lighting" in r.getMessage() for r in caplog.records)
+    await binder.close()
+
+
+async def test_save_writes_the_view_and_says_where(fake_wled, tmp_path, caplog):
+    inst = await _pergola(fake_wled, tmp_path)
+    inst.save_cfg("pergola", directory=tmp_path)
+    binder = await _binder(inst)
+    binder.bind(0)
+    caplog.set_level("INFO", logger="wled_conductor")
+    text = binder.save()
+    assert [s.run for s in inst.cfg.views["street"].strokes] == ["p0.pin0.post"]
+    assert str(inst.cfg.path) in text and "not bound yet" in text
+    assert text == binder.message
+    assert "saved view 'street'" in caplog.text
+    await binder.close()
+
+
+async def test_bind_view_keeps_the_binder_and_the_widget_wraps_it(fake_wled, tmp_path):
+    pytest.importorskip("ipywidgets")
+    pytest.importorskip("matplotlib")
+    import matplotlib.pyplot as plt
+    from wled_conductor.view_binder import BinderWidget, ViewBinder
+
+    inst = await _pergola(fake_wled, tmp_path)
+    widget = await inst.bind_view("street", LINES, chase_hz=200)
+    assert isinstance(widget, BinderWidget) and isinstance(inst._binder, ViewBinder)
+    assert widget.binder is inst._binder and widget.binding is inst._binder.binding
+    inst._binder.bind(0)  # a change made elsewhere shows in the widget
+    assert widget.line_pick.options == ((("1", 1)), ("2", 2), ("3", 3))
+    await widget.stop()
+    plt.close("all")

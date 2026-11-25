@@ -1807,7 +1807,8 @@ class Installation:
                 undo before it stops by itself.
 
         Returns:
-            A `ViewBinder`; display it in a notebook cell.
+            A `BinderWidget` over the `ViewBinder`; display it in a
+            notebook cell.
 
         Raises:
             ValueError: If the view exists and `overwrite` is false.
@@ -1825,9 +1826,9 @@ class Installation:
             - [`generate_view()`][generate_view]: no drawing needed.
             - [Live view](../guides/live-view.md#draw-and-bind-any-other-shape)
         """
-        from .view_binder import ViewBinder
+        from .view_binder import BinderWidget, ViewBinder
 
-        # Before anything can raise: the cell's old widget is gone either way.
+        # Before anything can raise: the cell's old binder is gone either way.
         if self._binder is not None:
             await self._binder.close("replaced by a newer bind_view()")
             logger.info("bind_view(): closed the previous binder (view %r)", self._binder.name)
@@ -1838,7 +1839,7 @@ class Installation:
         self._binder = ViewBinder(
             self, name, drawing, runs, chase_hz=chase_hz, idle_stop=idle_stop
         )
-        return self._binder
+        return BinderWidget(self._binder)
 
     async def capture_view(self, name: str, *, timeout: float = 3.0) -> ViewCapture:
         """Capture what every controller in a view shows, right now.

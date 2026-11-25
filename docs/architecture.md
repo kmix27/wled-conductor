@@ -31,7 +31,8 @@ and trade-offs. For exact signatures, read the source or the
 | `palette_index.py`, `palette_sync.py`, `preset_sync.py` | Palette cache and synced palette/preset records |
 | `tag_query.py` | The `where_tags` parser |
 | `colors.py`, `named_colors.py`, `xkcd_colors.py` | Colors, the `Colors` enum, survey data |
-| `boundary_slider.py`, `palette_builder.py`, `view_binder.py` | Notebook widgets (lazy `ipywidgets` import) |
+| `view_binder.py` | `ViewBinder`: binding with the lights on, no UI (the chase, idle stop, save); `BinderWidget`, its notebook UI |
+| `boundary_slider.py`, `palette_builder.py` | Notebook widgets (lazy `ipywidgets` import) |
 | `_async.py`, `_jsonfile.py` | Fan-out/sequential fetch helpers; atomic JSON writes and schema checks |
 
 ## Models
@@ -476,15 +477,22 @@ become chords. `ViewBinding` holds the state with no UI: runs in
 `{run_id: (line, start_end)}`, so a stroke's direction comes from which
 end was clicked, not from how the line was drawn. `pick()` takes the
 nearest free line within 5% of the drawing's size. `ViewBinder` drives
-it: one chase task loops while `binding.current` isn't `None`, reading
-the current run each frame, so binding moves the chase with no
-restart; a run on another controller first releases the previous one.
-The loop also ends once `idle_stop` seconds pass with no binding
-change, leaving the binder paused until "Light run" (`resume()`). The
-installation holds the binder it made last (`_binder`), and
-`bind_view()` awaits its `close()` (cancel, release, disable) before
-anything else, so a widget orphaned by a re-run cell can't keep a
-controller in realtime mode.
+it with no UI: one chase task loops while `binding.current` isn't
+`None`, reading the current run each frame, so binding moves the chase
+with no restart; a run on another controller first releases the
+previous one. The loop also ends once `idle_stop` seconds pass with no
+binding change, leaving the binder paused until "Light run"
+(`resume()`). Every binding change moves `step` on and calls the
+binder's listeners; an action carrying an older `step` raises
+`BindingChanged`, so a click can't land on the run after the one it was
+meant for. Refusals (a taken line, no line near a click) raise to the
+caller, which shows them where the action came from; `message` holds
+only what the binder itself reports (idle stop, done, saved, a failed
+chase, closed). `BinderWidget` is one UI over it: a listener that
+redraws and refreshes its buttons. The installation holds the binder it
+made last (`_binder`), and `bind_view()` awaits its `close()` (cancel,
+release, refuse further actions) before anything else, so a widget
+orphaned by a re-run cell can't keep a controller in realtime mode.
 
 **Pointing at LEDs.** The chase uses UDP realtime (DNRGB, port 21324,
 489 LEDs per packet), not segments: a realtime frame overrides the
