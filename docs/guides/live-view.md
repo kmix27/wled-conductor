@@ -84,6 +84,27 @@ Peek, say), WLED doesn't give it back, even after that client closes.
 The status line says so, and "Reclaim feed" (or `await
 stream.reclaim()`) takes it back.
 
+## View it in a browser
+
+A notebook figure is a fixed-size picture. To watch a view the way you
+watch the installation, serve it as a web page:
+
+```python
+--8<-- "docs/examples/live_view.py:serve"
+```
+
+`serve_view()` starts a small web server inside the kernel, opens the
+page in your browser and returns; the kernel stays free. The page
+updates with every frame the controllers send (about 20 a second) and
+follows layout switches and edits in the WLED app. Open it in as many
+tabs as you like: the server holds one connection per controller and
+sends every tab every frame. A `stream_view()`, `record_view()` or
+`capture_view()` in the same kernel shares those connections too, so
+none of them takes the live feed from another.
+
+Calling `serve_view()` again (re-running the cell) stops the previous
+server first: its tabs say so and link to the new page.
+
 ## Record it
 
 To keep what a stream shows, record it: every frame each controller

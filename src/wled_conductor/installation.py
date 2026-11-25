@@ -194,6 +194,8 @@ class Installation:
         """`{ctrl_name: DeviceIdentity}` for connected controllers."""
         # The ViewBinder bind_view() made last, closed when it's replaced.
         self._binder = None
+        # The ViewServer serve_view() made last, stopped when it's replaced.
+        self._server = None
         self.ctrl_by_identity_key: dict[str, str] = {}
         """`{DeviceIdentity.key: ctrl_name}`, the reverse of the above."""
         self.fx: Effects = Effects.lazy(
@@ -1843,8 +1845,8 @@ class Installation:
 
         Reads one live frame, then the live segments, from each controller
         the view's strokes bind (controllers concurrently); read-only.
-        Where a stream of this installation already has a controller's
-        feed open, the capture takes its next frame and
+        Where a stream or `serve_view()` page of this installation
+        already has a controller's feed open, the capture takes its next frame and
         latest state from that feed rather than taking the feed away.
         Plot the result with `ViewCapture.plot()`. A controller that isn't
         connected is left out of the capture. Segments are labeled with
@@ -1912,8 +1914,8 @@ class Installation:
         (about 20 frames a second) and the state WLED pushes on every
         change, so segment labels follow layout switches and edits in
         the WLED app. Read-only. The feeds are the installation's own,
-        shared with every other stream and recording of it, since WLED
-        feeds one client at a time: a second
+        shared with every other stream, `serve_view()` page and
+        recording of it, since WLED feeds one client at a time: a second
         stream opens nothing new, and stopping one leaves the feeds to
         the others. Display the result in a notebook cell;
         with the `ipympl` backend (`%matplotlib widget`) the figure
@@ -1959,6 +1961,7 @@ class Installation:
 
         See Also:
             - [`capture_view()`][capture_view]: one still frame.
+            - [`serve_view()`][serve_view]: the same, as a web page.
             - [Live view](../guides/live-view.md#stream-it)
         """
         view, ctrls, runs = await self._view_runs(name, "stream_view")
@@ -1969,6 +1972,91 @@ class Installation:
             await stream.stop()
             raise
         return stream
+
+    async def serve_view(
+        self,
+        name: Optional[str] = None,
+        *,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        open_browser: bool = True,
+    ):
+        """Serve a view as a live web page, and open it in a browser.
+
+        Starts a web server on the kernel's event loop and returns at
+        once; the page draws every controller's LEDs as they change,
+        fitted to the window, and follows layout switches and edits in
+        the WLED app. Open it in any number of tabs: the server holds
+        each controller's live feed once and sends every tab every
+        frame. The feeds are the installation's own, shared with
+        `stream_view()`, `record_view()` and `capture_view()` in the
+        same kernel, so they never take the feed from each other.
+        Read-only. `stop()` closes the page and gives the feeds back.
+
+        One server per installation: calling `serve_view()` again first
+        stops the previous server (its tabs say so and link to the new
+        page), even if the new call then raises, so re-running a cell
+        never leaves an old server holding the feeds.
+
+        Use it to watch effects run; for a figure inside the notebook,
+        use `stream_view()`, and for a still, `capture_view()`.
+
+        Args:
+            name: The view's name in `cfg.views`. Defaults to the first
+                view in the config.
+            host: The address to listen on. The default only accepts
+                this machine; `"0.0.0.0"` serves the LAN too (a phone).
+            port: The port to listen on. Defaults to a free one.
+            open_browser: Open the page in the default browser.
+
+        Returns:
+            The running `ViewServer`; its `url` is the page.
+
+        Raises:
+            KeyError: If there's no view of that name, or no view at all.
+            ValueError: If a stroke names a run that the recorded
+                boundaries don't produce.
+            OSError: If the port can't be listened on.
+
+        Warns:
+            RuntimeWarning: For a controller in the view that isn't
+                connected.
+
+        Example:
+            ```python
+            server = await inst.serve_view()  # opens a browser tab
+            server.url  # 'http://127.0.0.1:53817/view/tree'
+            await server.stop()
+            ```
+
+        See Also:
+            - [`stream_view()`][stream_view]: the figure in a notebook.
+            - [Live view](../guides/live-view.md#view-it-in-a-browser)
+        """
+        from .view_server import ViewServer
+
+        # Before anything can raise: the old server goes either way.
+        old, self._server = self._server, None
+        replaced = "replaced by a newer serve_view()"
+        if old is not None and old.running and port and port == old.port:
+            await old.stop(replaced)  # its port is the one wanted
+        try:
+            if name is None:
+                if not self.cfg.views:
+                    raise KeyError("no views in the config -- make one with generate_view() or bind_view()")
+                name = next(iter(self.cfg.views))
+            view, ctrls, runs = await self._view_runs(name, "serve_view")
+            server = ViewServer(self, name, view, runs, ctrls, host=host, port=port)
+            await server.start(open_browser=open_browser)
+        except BaseException:
+            if old is not None:
+                await old.stop(replaced)
+            raise
+        if old is not None:
+            # After the new one holds the feeds: they stay open throughout.
+            await old.stop(replaced, moved_to=server.url)
+        self._server = server
+        return server
 
     async def record_view(
         self,

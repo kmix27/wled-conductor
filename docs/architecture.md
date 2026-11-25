@@ -25,6 +25,7 @@ and trade-offs. For exact signatures, read the source or the
 | `boundary_finder.py` | `BoundaryIndexStore`, `DeviceIdentity`, `BusIdentity` |
 | `runs.py` | `Run`: a named boundary-to-boundary LED range on one bus |
 | `live_stream.py` | `LiveFeed` (one controller's long-lived feed), `ViewStream` (a view drawn live) |
+| `view_server.py` | `ViewServer`: the browser live view (aiohttp app, WebSocket fan-out, the page) |
 | `recording.py` | `Recording`: a stream's frames (`.npz`) and the look that produced them (JSON sidecar) |
 | `live_view.py` | `View`/`Stroke` (a bound drawing), `Drawing` (unbound lines, SVG import), `ViewBinding` (binding logic), `LiveFrame` (one live-feed frame), `ViewCapture` (frames placed on a view; the plot) |
 | `palette_index.py`, `palette_sync.py`, `preset_sync.py` | Palette cache and synced palette/preset records |
@@ -523,6 +524,37 @@ since an open Peek would then trade the feed back and forth. Both
 `capture_view()` and the stream name segments through
 `Installation._live_layout()`: the applied layout's names, only while
 the live segment ids and bounds still match what was applied.
+
+**Serving.** `ViewServer` is a headless `ViewStream` (it acquires the
+shared feeds the same way) plus an aiohttp app on the kernel's event
+loop. It registers itself as a sink on every feed: `on_frame()`
+encodes each frame once (`b"F"`, controller index, stride, the RGB
+bytes as WLED sent them, so the page interpolates as
+`LiveFrame.led_colors()` does) and posts it to every tab, and
+`on_state()` (or a frame with a new stride) rebuilds the JSON view
+message, posting it only when its text changed. The view message is
+built from the same helpers the notebook uses: `_plot_bounds()` of
+`_view_positions()` for the bounds, `Installation._live_layout()` for
+layout and names, a frame-less `ViewCapture` for label positions and
+edge ticks, and `look_of()` for effect and palette names. Each tab
+(`_Tab`) keeps pending messages by key (the view, the status, one
+frame per controller) with a sender task draining them, so a slow tab
+(a phone on Wi-Fi) skips to the latest frame instead of building a
+backlog, and nothing in a feed's receive loop ever awaits a tab. A
+status task sends feed states and frame rates twice a second. A
+middleware checks every request: `Host` must be an IP literal,
+`localhost`, the listen address or the machine's name (defeats DNS
+rebinding, where a hostile page's `Origin` would match its own
+`Host`), and an `Origin`, when present, must be `http://<Host>`;
+requests without one (not a browser) pass. `serve_view()` keeps the
+server it made last (`Installation._server`) and stops it before
+anything can raise; when the new server starts, the old one stops only
+after, so the feeds' reference counts never reach zero in between, and
+its tabs get a `closed` message naming the new page. With a fixed
+`port` equal to the old server's, the old one stops first to free it.
+`serve_view()` waits up to `FIRST_FRAME_TIMEOUT` for first frames and
+then serves regardless, logging the controllers still without one; the
+view message marks each controller's `frame` and `state`.
 
 **Recording.** `ViewStream.record()` attaches a `_Recorder` to each
 `LiveFeed` (`LiveFeed._sinks`), which hands it every frame and state

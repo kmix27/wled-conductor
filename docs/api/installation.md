@@ -83,6 +83,7 @@ See what every controller shows, placed on a drawing of the installation. See [L
         - bind_view
         - capture_view
         - stream_view
+        - serve_view
         - record_view
         - recordings
 

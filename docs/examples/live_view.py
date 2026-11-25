@@ -80,6 +80,15 @@ async def record_open(inst: Installation):
     await stream.stop()
 
 
+async def serve(inst: Installation):  # opens a browser: compiled, not run
+    # --8<-- [start:serve]
+    server = await inst.serve_view()  # the first view in the config
+    print(server.url)  # http://127.0.0.1:53817/view/pergola -- a free port
+    # ... watch, in any number of tabs; then
+    await server.stop()
+    # --8<-- [end:serve]
+
+
 async def svg(inst: Installation):
     # --8<-- [start:svg]
     from wled_conductor import Drawing

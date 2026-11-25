@@ -12,6 +12,7 @@ requires-python = ">=3.11"  # wled>=0.17 needs 3.11
 dependencies = [
     "wled>=0.17.0",
     "numpy>=1.24",
+    "aiohttp>=3.9",  # the live feed and serve_view()'s server
 ]
 
 [project.optional-dependencies]

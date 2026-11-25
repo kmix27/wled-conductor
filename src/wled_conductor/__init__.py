@@ -38,6 +38,7 @@ from .models import Segment, State
 from .push_log import PushedController, PushLog, PushRecord, PushRecords
 from .recording import Recorder, Recording, Recordings
 from .runs import Run
+from .view_server import ViewServer
 from .palettes import Palette, PaletteCatalog, PaletteGradient, PaletteRow
 from .segment_diff import (
     DiffContext,
@@ -85,6 +86,7 @@ __all__ = [
     "ViewBinding",
     "ViewCapture",
     "ViewStream",
+    "ViewServer",
     "InstallationConfig",
     "ControllerConfig",
     "LayoutEntry",
