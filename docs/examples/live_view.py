@@ -89,6 +89,17 @@ async def serve(inst: Installation):  # opens a browser: compiled, not run
     # --8<-- [end:serve]
 
 
+async def serve_root(inst: Installation):  # opens a browser: compiled, not run
+    # --8<-- [start:serve_root]
+    # The page records under ~/.wled_conductor/recordings/pergola/sweeps/
+    # and its subfolders, and nowhere else.
+    server = await inst.serve_view(recordings_root="sweeps")
+    # ... record from the page into, say, "rain"; then
+    print(inst.recordings(folder="sweeps/rain"))
+    # --8<-- [end:serve_root]
+    await server.stop()
+
+
 async def svg(inst: Installation):
     # --8<-- [start:svg]
     from wled_conductor import Drawing

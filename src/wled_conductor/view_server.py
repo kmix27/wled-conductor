@@ -67,6 +67,7 @@ import json
 import logging
 import socket
 import webbrowser
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Optional
 from urllib.parse import quote
 
@@ -76,7 +77,7 @@ from yarl import URL
 from .live_stream import ViewStream
 from .live_view import LiveFeedTimeout, ViewCapture, _plot_bounds, _view_positions
 from .models import State
-from .recording import look_of
+from .recording import PART, SIDECAR, Recorder, look_of
 
 if TYPE_CHECKING:
     from .live_view import LiveFrame, View
@@ -109,6 +110,7 @@ class ViewServer:
         *,
         host: str = "127.0.0.1",
         port: int = 0,
+        recordings_root: Optional[Path] = None,
     ):
         """Set up a server; `start()` opens the feeds and starts serving.
 
@@ -120,6 +122,8 @@ class ViewServer:
             ctrls: The controllers to stream.
             host: The address to listen on.
             port: The port to listen on; 0 picks a free one.
+            recordings_root: The folder the page records under.
+                Defaults to the installation's recordings folder.
         """
         self._installation = installation
         self.name = name
@@ -143,6 +147,12 @@ class ViewServer:
         self._view_text = ""
         self._status_task: Optional[asyncio.Task] = None
         self._running = False
+        self.recordings_root = Path(recordings_root) if recordings_root is not None else installation._recordings_folder()
+        """The folder the page records under; it can't record anywhere else."""
+        self._recorder: Optional[Recorder] = None
+        self._recording_folder = ""
+        self._last: Optional[dict] = None
+        self._recording_lock = asyncio.Lock()
 
     # -- public --
 
@@ -345,7 +355,13 @@ class ViewServer:
                 "fps": round(stream.rates.get(ctrl, 0.0), 1),
                 "error": str(feed.error) if feed is not None and feed.error is not None else None,
             }
-        return {"type": "status", "feeds": feeds, "tabs": len(self._tabs)}
+        return {
+            "type": "status",
+            "feeds": feeds,
+            "tabs": len(self._tabs),
+            "recording": self._progress(),
+            "last": self._last,
+        }
 
     async def _status_loop(self) -> None:
         """Send the status to every tab, every `STATUS_PERIOD` seconds."""
@@ -383,13 +399,141 @@ class ViewServer:
         self.url = self.urls[0]
 
     def _routes(self, app: web.Application) -> None:
-        """Add the page's own routes (the page itself, recording)."""
+        """Add the recording routes."""
+        app.router.add_get(self._path + "/recording", self._recording_info)
+        app.router.add_post(self._path + "/recording", self._recording_start)
+        app.router.add_post(self._path + "/recording/stop", self._recording_stop)
+
+    # -- recording from the page --
+
+    def _progress(self) -> Optional[dict]:
+        """Return the open recording's progress, or `None`."""
+        r = self._recorder
+        if r is None or not r.running:
+            return None
+        return {
+            "path": str(r.path),
+            "label": r.label,
+            "folder": self._recording_folder,
+            "elapsed": round(r.elapsed, 1),
+            "frames": r.frames,
+            "size": r.size,
+        }
+
+    def _destination(self, folder) -> Path:
+        """Resolve a folder the page asked for, inside `recordings_root`.
+
+        Args:
+            folder: The folder, relative to the root; empty for the root.
+
+        Returns:
+            The folder's path.
+
+        Raises:
+            PermissionError: If it's absolute, climbs out with `..`,
+                starts with `~`, or resolves (through a symlink, say)
+                outside the root.
+        """
+        if not isinstance(folder, str) or "\x00" in folder:
+            raise PermissionError("not a folder name")
+        rel = PurePosixPath(folder.strip().replace("\\", "/"))
+        if rel.is_absolute() or PureWindowsPath(folder).drive or ".." in rel.parts or folder.strip().startswith("~"):
+            raise PermissionError("absolute paths, '..' and '~' aren't allowed")
+        root = self.recordings_root.resolve()
+        target = (root / rel).resolve()
+        if target != root and root not in target.parents:
+            raise PermissionError("it leads outside the recordings root")
+        return target
+
+    async def _recording_info(self, request: web.Request) -> web.Response:
+        """Describe recording: the root, its folders, progress, the last written."""
+        return web.json_response({
+            "root": str(self.recordings_root),
+            "folders": _folders(self.recordings_root),
+            "recording": self._progress(),
+            "last": self._last,
+        })
+
+    async def _recording_start(self, request: web.Request) -> web.Response:
+        """Start a recording: `{"label": ..., "folder": ...}`, both optional."""
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        label = body.get("label")
+        label = (str(label).strip()[:200] or None) if label is not None else None
+        folder = body.get("folder") or ""
+        async with self._recording_lock:
+            if self._recorder is not None and self._recorder.running:
+                return web.json_response({"error": "already recording"}, status=409)
+            try:
+                destination = self._destination(folder)
+            except PermissionError as e:
+                logger.warning(
+                    "serve_view(%s): refused recording folder %r: %s", self.installation, folder, e
+                )
+                return web.json_response(
+                    {"error": f"refused: {folder!r} isn't a folder under the recordings root ({e})"},
+                    status=403,
+                )
+            try:
+                self._recorder = await self.stream.start_recording(label=label, folder=destination)
+            except LiveFeedTimeout as e:
+                return web.json_response({"error": str(e)}, status=503)
+            except OSError as e:
+                logger.exception("serve_view(%s): starting a recording failed", self.installation)
+                return web.json_response({"error": f"couldn't start: {e}"}, status=500)
+            self._recording_folder = str(PurePosixPath(folder.strip())) if folder.strip() else ""
+        self._post_status()
+        return web.json_response({"path": str(self._recorder.path)})
+
+    async def _recording_stop(self, request: web.Request) -> web.Response:
+        """Stop the recording and write it; answer with where it went."""
+        async with self._recording_lock:
+            recorder = self._recorder
+            if recorder is None or not recorder.running:
+                return web.json_response({"error": "not recording"}, status=409)
+            problems: list[str] = []
+            try:
+                # Warnings from a handler would print under whichever cell ran last.
+                rec = await recorder._stop(stacklevel=2, report=problems.append)
+            except Exception as e:
+                logger.exception("serve_view(%s): writing %s failed", self.installation, recorder.path)
+                return web.json_response({"error": f"writing it failed: {e}"}, status=500)
+            finally:
+                self._recorder = None
+            self._last = {
+                "path": str(rec.path),
+                "id": rec.id,
+                "label": rec.label,
+                "seconds": rec.meta["seconds"],
+                "frames": {c: m["frames"] for c, m in rec.meta["controllers"].items()},
+                "size": sum(f.stat().st_size for f in rec.path.iterdir() if f.is_file()),
+                "warnings": problems,
+            }
+            for message in problems:
+                logger.warning("serve_view(%s): %s", self.installation, message)
+        self._post_status()
+        return web.json_response(self._last)
+
+    def _post_status(self) -> None:
+        """Send the status to every tab now, rather than at the next tick."""
+        if self._tabs:
+            text = json.dumps(self._status())
+            for tab in self._tabs:
+                tab.post(("status",), text)
 
     async def _release(self) -> None:
-        """Detach from the feeds and give them back to the installation."""
+        """Detach from the feeds and give them back to the installation.
+
+        Stopping the stream writes a recording the page left open.
+        """
         for feed in self.stream.feeds.values():
             feed._sinks.discard(self)
         await self.stream.stop()
+        self._recorder = None
 
     @web.middleware
     async def _check_request(self, request: web.Request, handler):
@@ -518,6 +662,34 @@ class _Tab:
 def _page_html() -> str:
     """Return the page, from the package's `static/view.html`."""
     return (importlib.resources.files("wled_conductor") / "static" / "view.html").read_text(encoding="utf-8")
+
+
+def _folders(root: Path, depth: int = 2) -> list[str]:
+    """Return the folders under a recordings root, not counting recordings.
+
+    Args:
+        root: The root.
+        depth: How many levels down to look.
+
+    Returns:
+        Their paths relative to the root, sorted.
+    """
+    out: list[str] = []
+
+    def walk(folder: Path, level: int) -> None:
+        try:
+            children = sorted(p for p in folder.iterdir() if p.is_dir() and not p.is_symlink())
+        except OSError:
+            return
+        for child in children:
+            if (child / SIDECAR).exists() or any(child.glob("*" + PART)):
+                continue  # a recording, not a folder of them
+            out.append(child.relative_to(root).as_posix())
+            if level < depth:
+                walk(child, level + 1)
+
+    walk(root, 1)
+    return out
 
 
 def _frame_message(index: int, frame: "LiveFrame") -> bytes:

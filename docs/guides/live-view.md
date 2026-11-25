@@ -120,6 +120,30 @@ the header says that too, and "Reclaim feed" takes it back.
 Calling `serve_view()` again (re-running the cell) stops the previous
 server first: its tabs say so and link to the new page.
 
+### Record from the page
+
+"Record" starts a recording of everything the page shows, with the
+label and folder typed beside it, and "Stop" writes it; meanwhile the
+page shows how long it has run, the frames kept and their size so far,
+and then the written recording's path and size, with any problem (a
+controller that sent no frames, say). It's the same
+recording as [`start_recording()`](#record-it) makes, listed by
+`inst.recordings(folder=...)`.
+
+Because the page makes the server write files, it can only write under
+one folder, `recordings_root`, which only Python sets. The page's
+folder is relative to it (empty for the root itself); an absolute
+path, a `..` or a symlink leading out is refused. By default the root
+is the installation's own recordings folder:
+
+```python
+--8<-- "docs/examples/live_view.py:serve_root"
+```
+
+One recording runs at a time per server, whichever tab started it, and
+every tab shows its progress. Stopping the server writes a recording
+that's still running.
+
 ## Record it
 
 To keep what a stream shows, record it: every frame each controller

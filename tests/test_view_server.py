@@ -324,3 +324,101 @@ def test_the_page_ships_as_package_data():
     pyproject = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())
     globs = pyproject["tool"]["setuptools"]["package-data"]["wled_conductor"]
     assert any(Path("static/view.html").match(g) for g in globs)
+
+
+# --- recording from the page ------------------------------------------------------
+
+
+async def test_recording_from_the_page_start_progress_stop(fake_wled, tmp_path, http, caplog):
+    from wled_conductor.recording import Recording
+
+    caplog.set_level(logging.INFO, logger="wled_conductor")
+    inst = await _tree(fake_wled, tmp_path)
+    server = await _serve(inst)
+    root = tmp_path / ".wled_conductor" / "recordings" / "tree"
+    ws = await http.ws_connect(server.url + "/ws", headers=_origin(server))
+    info = await (await http.get(server.url + "/recording")).json()
+    assert info["root"] == str(root) and info["recording"] is None
+
+    resp = await http.post(server.url + "/recording", json={"label": "page", "folder": "from-page"}, headers=_origin(server))
+    assert resp.status == 200
+    started = await resp.json()
+    assert started["path"].startswith(str(root / "from-page") + "/")
+    resp = await http.post(server.url + "/recording", json={}, headers=_origin(server))
+    assert resp.status == 409  # one at a time
+
+    status = await _next(ws, "status", where=lambda s: (s["recording"] or {}).get("size", 0) > 0)
+    progress = status["recording"]
+    assert progress["label"] == "page" and progress["folder"] == "from-page"
+    assert progress["elapsed"] > 0 and progress["frames"]["t0"] > 0 and progress["frames"]["t1"] > 0
+
+    resp = await http.post(server.url + "/recording/stop", headers=_origin(server))
+    assert resp.status == 200
+    written = await resp.json()
+    assert written["path"] == started["path"] and written["size"] > 0
+    rec = Recording.load(written["path"])
+    assert rec.label == "page" and written["frames"] == {c: len(rec.frames(c)) for c in ("t0", "t1")}
+    assert [r.id for r in inst.recordings(folder="from-page")] == [rec.id]
+    status = await _next(ws, "status", where=lambda s: s["recording"] is None and s["last"])
+    assert status["last"]["path"] == written["path"]
+    assert "recording started" in caplog.text and "recording written" in caplog.text
+    resp = await http.post(server.url + "/recording/stop", headers=_origin(server))
+    assert resp.status == 409  # nothing to stop
+    info = await (await http.get(server.url + "/recording")).json()
+    assert info["folders"] == ["from-page"]
+    await server.stop()
+
+
+async def test_a_destination_outside_the_root_is_refused(fake_wled, tmp_path, http, caplog):
+    caplog.set_level(logging.WARNING, logger="wled_conductor")
+    inst = await _tree(fake_wled, tmp_path)
+    root = tmp_path / "recs"
+    server = await _serve(inst, recordings_root=root)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root.mkdir()
+    (root / "link").symlink_to(outside, target_is_directory=True)
+    for folder in ("/etc", str(outside), "../outside", "a/../../outside", "link", "link/deeper", "~/x", "a\x00b"):
+        resp = await http.post(server.url + "/recording", json={"folder": folder}, headers=_origin(server))
+        assert resp.status == 403, folder
+        assert "recordings root" in (await resp.json())["error"]
+    assert list(outside.iterdir()) == [] and not (tmp_path / "x").exists()
+    assert sum("refused recording folder" in r.getMessage() for r in caplog.records) == 8
+    # From another site, even a good folder is refused.
+    resp = await http.post(server.url + "/recording", json={"folder": "ok"}, headers={"Origin": "http://evil.example"})
+    assert resp.status == 403 and not (root / "ok").exists()
+    # Inside the root is fine, and an empty folder is the root itself.
+    resp = await http.post(server.url + "/recording", json={"folder": ""}, headers=_origin(server))
+    assert resp.status == 200 and (await resp.json())["path"].startswith(str(root) + "/")
+    await http.post(server.url + "/recording/stop", headers=_origin(server))
+    await server.stop()
+
+
+async def test_stopping_the_server_writes_an_open_recording(fake_wled, tmp_path, http):
+    inst = await _tree(fake_wled, tmp_path)
+    server = await _serve(inst)
+    resp = await http.post(server.url + "/recording", json={"label": "cut"}, headers=_origin(server))
+    path = (await resp.json())["path"]
+    await asyncio.sleep(0.05)
+    await server.stop()
+    assert [r.label for r in inst.recordings()] == ["cut"] and str(inst.recordings()[0].path) == path
+
+
+async def test_a_page_recordings_problems_are_logged_and_shown_not_warned(fake_wled, tmp_path, http, caplog):
+    import warnings
+
+    caplog.set_level(logging.WARNING, logger="wled_conductor")
+    inst = await _tree(fake_wled, tmp_path)
+    server = await _serve(inst)
+    fake_wled._blobs[IPS["t1"]]["_live_taken"] = True  # t1 sends nothing from now on
+    await asyncio.sleep(0.02)
+    await http.post(server.url + "/recording", json={}, headers=_origin(server))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        await asyncio.sleep(0.05)
+        resp = await http.post(server.url + "/recording/stop", headers=_origin(server))
+    written = await resp.json()
+    assert resp.status == 200 and written["frames"]["t1"] == 0
+    assert any("no frames from ['t1']" in w for w in written["warnings"])
+    assert "no frames from ['t1']" in caplog.text
+    await server.stop()

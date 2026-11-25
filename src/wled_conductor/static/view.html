@@ -324,6 +324,56 @@ function banner(text, transient, link) {
   if (transient) setTimeout(() => { if (!closed) b.style.display = "none"; }, 4000);
 }
 
+// -- recording: the server writes under its recordings root, nowhere else --
+
+let recording = null;
+const fmtSize = (n) => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(0) + " KB" : (n / 1048576).toFixed(1) + " MB";
+const fmtTime = (t) => { t = Math.floor(t); const m = Math.floor(t / 60), s = t % 60; return m ? m + " min " + s + " s" : s + " s"; };
+const sum = (o) => Object.values(o || {}).reduce((a, b) => a + b, 0);
+
+function renderRecording(m) {
+  recording = m.recording;
+  const box = $("rec"), text = $("rec-status"), button = $("record");
+  box.hidden = false;
+  box.classList.toggle("on", !!recording);
+  button.textContent = recording ? "Stop" : "Record";
+  $("rec-label").disabled = $("rec-folder").disabled = !!recording;
+  if (recording) {
+    text.className = "";
+    text.textContent = "\u25cf " + fmtTime(recording.elapsed) + " \u00b7 " + sum(recording.frames) + " frames \u00b7 "
+      + fmtSize(recording.size) + " so far (uncompressed)";
+    text.title = recording.path;
+  } else if (m.last) {
+    text.className = "dim";
+    text.textContent = "written: " + m.last.path + " (" + fmtTime(m.last.seconds) + ", " + sum(m.last.frames) + " frames, "
+      + fmtSize(m.last.size) + ")";
+    text.title = m.last.path;
+    if (m.last.warnings && m.last.warnings.length) { text.className = "warn"; text.title += "\n" + m.last.warnings.join("\n"); text.textContent += " \u2014 " + m.last.warnings.join("; "); }
+  } else text.textContent = "";
+}
+
+async function loadFolders() {
+  try {
+    const info = await (await fetch(base + "/recording")).json();
+    $("rec-folder").title = "A folder under " + info.root + "; empty for that folder itself";
+    const list = $("rec-folders");
+    list.replaceChildren(...info.folders.map((f) => { const o = document.createElement("option"); o.value = f; return o; }));
+  } catch (e) { /* the list is a convenience */ }
+}
+
+$("record").addEventListener("click", async () => {
+  const button = $("record");
+  button.disabled = true;
+  try {
+    if (recording) { await post("/recording/stop"); loadFolders(); }
+    else await post("/recording", { label: $("rec-label").value, folder: $("rec-folder").value });
+  } catch (e) {
+    banner("Recording: " + e.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
+
 // -- the connection --
 
 function connect() {
@@ -340,7 +390,7 @@ function connect() {
       renderHeader(); dirty = true;
     } else if (m.type === "status") {
       status = m; renderHeader();
-      if (window.onRecordingStatus) window.onRecordingStatus(m.recording);
+      renderRecording(m);
     } else if (m.type === "closed") {
       closed = true;
       banner(m.moved_to ? "This page's server was replaced (" + m.reason + "). The new page:" : "Stopped: " + m.reason + ".",
@@ -358,6 +408,7 @@ window.addEventListener("resize", resize);
 resize();
 requestAnimationFrame(draw);
 connect();
+loadFolders();
 </script>
 </body>
 </html>

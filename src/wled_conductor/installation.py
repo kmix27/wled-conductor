@@ -1980,6 +1980,7 @@ class Installation:
         host: str = "127.0.0.1",
         port: int = 0,
         open_browser: bool = True,
+        recordings_root: Union[str, Path, None] = None,
     ):
         """Serve a view as a live web page, and open it in a browser.
 
@@ -1998,6 +1999,13 @@ class Installation:
         page), even if the new call then raises, so re-running a cell
         never leaves an old server holding the feeds.
 
+        The page can record (Record and Stop, with a label and a folder),
+        as `ViewStream.start_recording()` does. Because the page makes
+        the server write files, it can only write under
+        `recordings_root`: a folder that's absolute, climbs out with
+        `..` or leads out through a symlink is refused. That holds
+        whoever opens the page, including a phone on the LAN.
+
         Use it to watch effects run; for a figure inside the notebook,
         use `stream_view()`, and for a still, `capture_view()`.
 
@@ -2008,6 +2016,11 @@ class Installation:
                 this machine; `"0.0.0.0"` serves the LAN too (a phone).
             port: The port to listen on. Defaults to a free one.
             open_browser: Open the page in the default browser.
+            recordings_root: The folder the page's recordings go under,
+                as `record_view()`'s `folder` takes it (relative: under
+                the installation's folder). Defaults to the
+                installation's folder,
+                `~/.wled_conductor/recordings/<installation>/`.
 
         Returns:
             The running `ViewServer`; its `url` is the page.
@@ -2046,7 +2059,10 @@ class Installation:
                     raise KeyError("no views in the config -- make one with generate_view() or bind_view()")
                 name = next(iter(self.cfg.views))
             view, ctrls, runs = await self._view_runs(name, "serve_view")
-            server = ViewServer(self, name, view, runs, ctrls, host=host, port=port)
+            server = ViewServer(
+                self, name, view, runs, ctrls, host=host, port=port,
+                recordings_root=self._recordings_folder(recordings_root),
+            )
             await server.start(open_browser=open_browser)
         except BaseException:
             if old is not None:

@@ -600,8 +600,15 @@ class Recorder:
         """
         return await self._stop(stacklevel=3)
 
-    async def _stop(self, *, stacklevel: int) -> Recording:
-        """Stop and write; `stacklevel` places the warnings on the caller."""
+    async def _stop(self, *, stacklevel: int, report=None) -> Recording:
+        """Stop and write.
+
+        Args:
+            stacklevel: Places the warnings on the caller.
+            report: Called with each warning's message instead of
+                warning, where a warning would reach no one (a server
+                handler).
+        """
         if self._result is not None:
             return self._result
         if self._stopping is not None:
@@ -609,7 +616,7 @@ class Recorder:
         self._stopping = asyncio.get_running_loop().create_future()
         try:
             self._detach()
-            result = await self._write(stacklevel + 1)
+            result = await self._write(stacklevel + 1, report)
         except BaseException as e:
             self._stopping.set_exception(e)
             self._stopping.exception()  # retrieved: a second stop() re-raises it
@@ -694,7 +701,7 @@ class Recorder:
             f.close()
         self._files = {}
 
-    async def _write(self, stacklevel: int) -> Recording:
+    async def _write(self, stacklevel: int, report=None) -> Recording:
         """Write the frames file, the sidecar and the index row."""
         stream, inst = self.stream, self.stream._installation
         ctrls = list(stream.feeds)
@@ -767,21 +774,21 @@ class Recorder:
             "recording written: %s (%.1f s, frames %s)",
             self.path, self.elapsed, ", ".join(f"{c}: {n}" for c, n in self.counts.items()),
         )
+        problems = []
         empty = [c for c in ctrls if not self.counts[c]]
         if empty:
-            warnings.warn(
+            problems.append(
                 f"record(): no frames from {empty} -- another client (an open Peek?) may "
-                "hold the feed.",
-                RuntimeWarning,
-                stacklevel=stacklevel,
+                "hold the feed."
             )
         dropped = {c: n for c, n in self.dropped.items() if n}
         if dropped:
-            warnings.warn(
-                f"record(): frames whose size changed mid-recording were left out: {dropped}",
-                RuntimeWarning,
-                stacklevel=stacklevel,
-            )
+            problems.append(f"record(): frames whose size changed mid-recording were left out: {dropped}")
+        for message in problems:
+            if report is not None:
+                report(message)
+            else:
+                warnings.warn(message, RuntimeWarning, stacklevel=stacklevel)
         return Recording(self.path, json.loads(json.dumps(meta)))
 
     def _write_frames(self, ctrls: list[str], pixels: dict[str, int], positions: dict[str, np.ndarray]) -> None:

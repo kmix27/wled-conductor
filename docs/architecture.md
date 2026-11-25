@@ -556,6 +556,20 @@ its tabs get a `closed` message naming the new page. With a fixed
 then serves regardless, logging the controllers still without one; the
 view message marks each controller's `frame` and `state`.
 
+**Recording from the page.** `POST .../recording` starts one
+`Recorder` (through the server's own stream, so it shares its feeds),
+`POST .../recording/stop` writes it, `GET .../recording` lists the
+root's folders (not recordings: directories with a sidecar or part
+files are skipped) for the page's picker. One at a time per server,
+under a lock, so two tabs can't race a start. `_destination()` refuses
+anything absolute (POSIX or a Windows drive), any `..` or leading `~`,
+NUL, and then compares fully resolved paths, so a symlink inside the
+root that leads out is refused too (a race against a local process
+swapping in a symlink after the check isn't defended). Progress (the
+recorder's `elapsed`, `frames`, `size`) and the last written recording
+ride on every status message, and a start or stop posts one at once.
+Stopping the server stops its stream, which writes an open recording.
+
 **The page.** `static/view.html` (package data, served with a CSP that
 allows nothing but its own inline script and a WebSocket to its own
 host) has no logic of its own beyond geometry and drawing: it places
