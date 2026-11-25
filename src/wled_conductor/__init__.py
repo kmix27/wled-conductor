@@ -36,7 +36,7 @@ from .live_view import Drawing, LiveFeedTimeout, LiveFrame, Stroke, View, ViewBi
 from .log import show_log
 from .models import Segment, State
 from .push_log import PushedController, PushLog, PushRecord, PushRecords
-from .recording import Recording, Recordings
+from .recording import Recorder, Recording, Recordings
 from .runs import Run
 from .palettes import Palette, PaletteCatalog, PaletteGradient, PaletteRow
 from .segment_diff import (
@@ -68,6 +68,7 @@ __all__ = [
     "PushRecord",
     "PushRecords",
     "PushedController",
+    "Recorder",
     "Recording",
     "Recordings",
     "Effect",

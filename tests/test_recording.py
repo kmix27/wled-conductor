@@ -303,3 +303,76 @@ async def test_repeats_count_within_the_folder(fake_wled, tmp_path):
     (second.path.parent / "index.jsonl").unlink()
     third = await inst.record_view("columns", 0.02, folder="sweep")
     assert third.meta["repeat"] == 2
+
+
+# --- open-ended recording, written in chunks -------------------------------------
+
+
+async def test_an_open_ended_recording_runs_until_stopped(fake_wled, tmp_path):
+    inst = await _tree(fake_wled, tmp_path)
+    inst.t0.set_primary_color(Color(255, 0, 0), seg_id=0)
+    await inst.sync()
+    stream = await inst.stream_view("columns")
+    recorder = await stream.start_recording(label="open")
+    assert recorder.running and recorder.path.is_dir()
+    await asyncio.sleep(0.1)
+    n, size, elapsed = recorder.frames["t0"], recorder.size, recorder.elapsed
+    assert n > 3 and size == n * 260 * 3 and 0.1 <= elapsed < 0.5
+    assert "recording" in stream.status
+    # Not complete yet: no sidecar, so it isn't listed.
+    assert not (recorder.path / "recording.json").exists()
+    assert inst.recordings() == []
+
+    rec = await recorder.stop()
+    assert not recorder.running and await recorder.stop() is rec
+    assert stream.feeds["t0"]._sinks == set() and inst._recorders == set()
+    await stream.stop()
+    assert rec.path == recorder.path and rec.label == "open"
+    assert len(rec.frames("t0")) == rec.meta["controllers"]["t0"]["frames"] >= n
+    assert (rec.frames("t0")[:, 0] == [255, 0, 0]).all()
+    assert rec.meta["seconds"] >= elapsed
+    assert [r.id for r in inst.recordings()] == [rec.id]
+
+
+async def test_frames_go_to_disk_in_chunks(fake_wled, tmp_path, monkeypatch):
+    monkeypatch.setattr("wled_conductor.recording.CHUNK_BYTES", 2000)
+    inst = await _tree(fake_wled, tmp_path)
+    stream = await inst.stream_view("columns")
+    recorder = await stream.start_recording()
+    await asyncio.sleep(0.1)
+    part = recorder.path / "frames_t0.part"
+    frame = 260 * 3
+    # Only what hasn't filled a chunk yet stays in memory.
+    assert part.stat().st_size >= 2 * frame
+    assert recorder.size - part.stat().st_size < 2000 + frame
+    rec = await recorder.stop()
+    await stream.stop()
+    assert sorted(p.name for p in rec.path.iterdir()) == ["frames.npz", "recording.json"]
+    frames = rec.frames("t0")
+    assert frames.shape == (rec.meta["controllers"]["t0"]["frames"], 260, 3)
+    assert len(rec.times("t0")) == len(frames)
+    assert Recording.load(rec.path).frames("t0").shape == frames.shape
+
+
+async def test_a_cancelled_recording_leaves_nothing(fake_wled, tmp_path):
+    inst = await _tree(fake_wled, tmp_path)
+    stream = await inst.stream_view("columns")
+    task = asyncio.ensure_future(stream.record(5))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    folder = tmp_path / ".wled_conductor" / "recordings" / "tree"
+    assert (not folder.exists() or list(folder.iterdir()) == []) and inst._recorders == set()
+    assert stream.feeds["t0"]._sinks == set()
+    await stream.stop()
+
+
+async def test_stopping_the_stream_writes_its_open_recording(fake_wled, tmp_path):
+    inst = await _tree(fake_wled, tmp_path)
+    stream = await inst.stream_view("columns")
+    recorder = await stream.start_recording()
+    await asyncio.sleep(0.03)
+    await stream.stop()
+    assert not recorder.running
+    assert [r.id for r in inst.recordings()] == [recorder.path.name]

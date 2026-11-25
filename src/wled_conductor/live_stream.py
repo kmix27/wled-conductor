@@ -5,7 +5,8 @@ live frame and the state WLED pushes whenever something changes, so a
 stream never polls `/json`. `ViewStream` (from
 `Installation.stream_view()`) runs a feed per controller in a view and
 redraws at a capped rate, recoloring the dots in place and redrawing
-segment labels only when segments change. `ViewStream.record()` writes
+segment labels only when segments change. `ViewStream.record()` (for a
+fixed time) and `ViewStream.start_recording()` (until stopped) write
 what it streams to disk (see `wled_conductor.recording`).
 
 WLED sends its live feed to one client at a time, and the last client
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional, Union
@@ -27,12 +29,15 @@ import aiohttp
 
 from .live_view import LiveFrame, View, ViewCapture, _figure_size, _plot_bounds, _view_positions, _ViewPlot
 from .models import State
-from .recording import Recording
+from .recording import Recorder, Recording
 from .recording import record as _record
+from .recording import start_recording as _start_recording
 from .runs import Run
 
 if TYPE_CHECKING:
     from .device import Device
+
+logger = logging.getLogger(__name__)
 
 
 class LiveFeed:
@@ -212,7 +217,8 @@ class ViewStream:
         self._widget = None
         self._seen: dict[str, tuple[int, int]] = {}
         self._rate_mark: tuple[float, dict[str, int]] = (time.monotonic(), {})
-        self._recording_until: Optional[float] = None
+        # Recordings in progress; each adds and removes itself.
+        self._recorders: set[Recorder] = set()
         self.rates: dict[str, float] = {}
         """`{ctrl_name: frames per second}` over the last whole second."""
 
@@ -227,7 +233,16 @@ class ViewStream:
         return self
 
     async def stop(self) -> None:
-        """Stop drawing and close every feed."""
+        """Stop drawing and close every feed.
+
+        A recording still open (from `start_recording()`) is written
+        first.
+        """
+        for recorder in list(self._recorders):
+            try:
+                await recorder.stop()
+            except Exception:
+                logger.exception("stopping the stream: writing %s failed", recorder.path)
         if self._render_task is not None:
             self._render_task.cancel()
             self._render_task = None
@@ -258,6 +273,56 @@ class ViewStream:
                     "live client at a time; close any WLED UI with Peek open."
                 )
             await asyncio.sleep(0.02)
+
+    async def start_recording(
+        self,
+        *,
+        fps: Optional[float] = None,
+        label: Optional[str] = None,
+        folder: Union[str, Path, None] = None,
+    ) -> Recorder:
+        """Start recording the stream, until you stop it.
+
+        Like `record()`, but open-ended: it returns as soon as recording
+        has started, and `await recorder.stop()` writes the recording.
+        While it runs, the recorder reports `elapsed`, `frames` and
+        `size`; frames go to disk as they arrive, so a long recording
+        doesn't fill memory. Stopping the stream writes a recording
+        that's still open.
+
+        Use it to record for as long as something takes; for a fixed
+        length, `record()` stops by itself.
+
+        Args:
+            fps: The most frames kept per second per controller.
+                Defaults to every frame (about 20 a second).
+            label: A free-text label stored with it.
+            folder: Where the recording's directory goes, as `record()`
+                takes it.
+
+        Returns:
+            The `Recorder`, already recording.
+
+        Raises:
+            LiveFeedTimeout: If a feed has no frame to start from.
+
+        Example:
+            ```python
+            recorder = await stream.start_recording(label="storm")
+            ...  # later
+            rec = await recorder.stop()
+            ```
+
+        See Also:
+            - [`record()`][wled_conductor.live_stream.ViewStream.record]:
+              a fixed length.
+            - [Live view](../guides/live-view.md#record-it)
+        """
+        recorder = await _start_recording(
+            self, fps=fps, label=label, folder=self._installation._recordings_folder(folder)
+        )
+        self._update_status()
+        return recorder
 
     async def record(
         self,
@@ -313,14 +378,12 @@ class ViewStream:
               bring back the recorded look (`replay(rec.push)`).
             - [Live view](../guides/live-view.md#record-it)
         """
-        self._recording_until = time.monotonic() + seconds
         try:
             return await _record(
                 self, seconds, fps=fps, label=label,
                 folder=self._installation._recordings_folder(folder),
             )
         finally:
-            self._recording_until = None
             self._update_status()
 
     def capture(self) -> ViewCapture:
@@ -438,8 +501,11 @@ class ViewStream:
                 parts.append(f"{c}: {self.rates[c]:.0f} frames/s")
             else:
                 parts.append(f"{c}: connecting")
-        if self._recording_until is not None:
-            parts.append(f"recording, {max(0.0, self._recording_until - now):.0f} s left")
+        for recorder in self._recorders:
+            if recorder._planned is not None:
+                parts.append(f"recording, {max(0.0, recorder._planned - recorder.elapsed):.0f} s left")
+            else:
+                parts.append(f"recording, {recorder.elapsed:.0f} s")
         self.status = "; ".join(parts)
         if self._widget is not None:
             self._status_label.value = self.status

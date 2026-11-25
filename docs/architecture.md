@@ -516,9 +516,20 @@ from `_log_push()`). The gamma and limiter settings (`/json/cfg`'s
 `light.gc` and `hw.led`) are fetched before the recorder attaches,
 since a request in flight stops frames. The `fps` cap keeps a frame
 when it falls due on a grid of `1/fps`, so arrival jitter can't push
-the rate over the cap. Frames are buffered in memory and written at
-the end with `np.savez_compressed()`; the sidecar is written last and
-atomically, so a directory with a sidecar is complete. Each
+the rate over the cap. Both forms go through one `Recorder`:
+`start_recording()` creates the directory and attaches it, `record()`
+sleeps and stops it (or `abort()`s it, deleting the directory, when
+cancelled). Each controller's frames are appended to a raw
+`frames_<ctrl>.part` file every `CHUNK_BYTES` (256 KiB); only arrival
+times and state changes stay in memory. `stop()` assembles
+`frames.npz` from the part files in a worker thread, writing each
+`.npy` member's header (the frame count is known by then) and copying
+the raw bytes into the deflated zip member a block at a time, so the
+file is exactly what `np.savez_compressed()` would write, built
+without holding the frames; the part files are then removed. The
+sidecar is written last and atomically, so a directory with a sidecar
+is complete. A failed chunk write is logged, stops the recorder
+keeping frames (the feed itself carries on), and `stop()` raises it. Each
 controller's start command is the newest of the last 50 push-log rows
 naming its identity key, kept only when a `LOOK` diff of that row's
 state against the starting state is equal. `Recording.push` is a

@@ -136,6 +136,23 @@ back:
 [`Recording.load()`][wled_conductor.recording.Recording.load] opens one
 from its directory.
 
+To record for as long as something takes rather than a fixed time,
+start a recording and stop it later:
+
+```python
+--8<-- "docs/examples/live_view.py:record_open"
+```
+
+While it runs, the recorder reports `elapsed`, `frames` (per
+controller) and `size` (the frames kept so far, before compression;
+the written file is usually several times smaller), and the stream's
+status line says it's recording. Frames go to disk as they arrive, so
+a long recording doesn't fill memory. The recording's directory gets
+its `recording.json` only when it's written, so a directory without
+one is a recording still running (or cut off by a crash), and
+`recordings()` leaves it out. Stopping the stream writes a recording
+that's still open.
+
 ## Draw and bind any other shape
 
 For anything that isn't parallel strings, draw the installation as

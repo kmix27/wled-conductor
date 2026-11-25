@@ -112,8 +112,6 @@ place.
   about 85 KB for 5 seconds of both controllers, compressed. Remaining:
   - *Playback:* a recorded frame back as a `ViewCapture` to plot, and
     a recording played through the stream's figure.
-  - *Long recordings* buffer every frame in memory until the end;
-    write in chunks if recordings get long.
   - *Current draw:* the sidecar records the limiter's settings, not
     whether it was limiting. WLED's `info.leds.pwr` (estimated mA)
     arrives with every state push and could be kept alongside.
@@ -150,10 +148,8 @@ place.
     feed status, with Reclaim feed.
   - *Recording from the page.* Record and Stop, with a label and a
     destination folder; the page shows elapsed time, frame count and
-    size while recording, and the recording's path once written. Needs
-    open-ended recording first (start now, stop later, instead of fixed
-    `seconds`), which also wants the chunked writes listed under
-    "Recording a stream"; a destination per recording is `folder=`. Because the page can make the server write
+    size while recording, and the recording's path once written, on
+    top of `start_recording()` and `folder=`. Because the page can make the server write
     files, destinations stay inside a root set in Python
     (`serve_view(recordings_root=...)`, defaulting to the recordings
     directory), and the page picks a folder under it; that limit holds

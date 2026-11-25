@@ -5,6 +5,8 @@ pergola with its post/beam boundaries marked and the `boundary` layout
 applied.
 """
 
+import asyncio
+
 from wled_conductor import Installation
 
 
@@ -50,6 +52,8 @@ async def record(inst: Installation):
     await inst.seg(fx=inst.fx.Rainbow(speed=40), pal=inst.palettes.Lava).sync()
     stream = await inst.stream_view("columns")
     rec = await stream.record(10, label="rainbow lava")  # every frame, for 10 seconds
+    # prints: recording started: .../recordings/pergola/...
+    # prints: recording written: .../recordings/pergola/... (... s, frames p0: ..., p1: ...)
     print(rec.frames("p0").shape[1:])  # (400, 3) -- per frame: 400 pixels, RGB
     look = rec.meta["states"][0]["look"][0]  # p0's first segment, at the start
     print(look["fx"], look["pal"]["name"])
@@ -60,6 +64,20 @@ async def record(inst: Installation):
     print(len(inst.recordings()))  # 1
     await inst.replay(rec.push).sync()  # the look it recorded, back on
     # --8<-- [end:recordings]
+
+
+async def record_open(inst: Installation):
+    stream = await inst.stream_view("columns")
+    # --8<-- [start:record_open]
+    recorder = await stream.start_recording(label="storm", folder="storms")
+    # prints: recording started: .../recordings/pergola/storms/...
+    await asyncio.sleep(60)  # or wait for anything else
+    print(recorder.frames, recorder.size)  # {'p0': ..., 'p1': ...} ... -- so far
+    rec = await recorder.stop()  # whenever you like: writes it
+    # prints: recording written: .../recordings/pergola/storms/... (... s, frames p0: ..., p1: ...)
+    print(rec.path.parent.name)  # storms
+    # --8<-- [end:record_open]
+    await stream.stop()
 
 
 async def svg(inst: Installation):
