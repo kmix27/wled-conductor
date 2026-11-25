@@ -72,13 +72,12 @@ place.
   (`illuminate_index()`/`boundary_slider()`) is invisible in the view.
   Remaining, each usable alone:
   - *Binding, what's left.* `Drawing.from_svg()` and `bind_view()`
-    (chase over UDP realtime, click to bind) work, and
+    (in the page or a widget; chase over UDP realtime, click to bind,
+    split a run that lights two lines) work, and
     `ViewBinding.problems()` lists skipped runs and unused lines. Still
-    missing: drawing in a notebook canvas instead of another tool; an
-    unmarked boundary (one run lighting two lines) opening
-    `BoundarySlider` from the binder instead of a restart; and a
-    playback check that chases every bound run on screen and hardware
-    together.
+    missing: drawing in the page instead of another tool (with the
+    browser view's stroke editing); and a playback check that chases
+    every bound run on screen and hardware together.
   - *Streaming, what's left.* `stream_view()` streams every
     controller (about 19 frames/s each on the tree) and redraws in
     place (about 0.09 s per redraw of the tree's 2080 dots with Agg).
@@ -124,12 +123,19 @@ place.
 - **Browser live view: what's left.** `serve_view()` serves one
   installation's view at `/view/<installation>`: any number of tabs on
   the installation's shared feeds, zoom/pan/hover, layout and feed
-  status in the header, and recording from the page under
-  `recordings_root`. Remaining, each usable alone:
-  - *Binding in the page:* click a line while its run chases, a slower
-    chase on short runs (a 10-LED run at 12 Hz is over in a few frames,
-    which invites mis-clicks), and a prompt when one run lights two
-    lines; replaces `bind_view()`'s matplotlib picker.
+  status in the header, recording from the page under
+  `recordings_root`, and binding (`bind_view()`, or "Bind a drawing…"):
+  click the lit run's line, from any tab, with stale clicks refused by
+  step; a 2.5 s chase with a green start whatever the run's length; and
+  "Lights two lines?" to split a run, written to the boundary store
+  only on Save. Remaining, each usable alone:
+  - *Binding in the page, what's left:* binding by line number (the
+    widget has it; the page relies on zooming when lines overlap); a
+    hover preview of the line a click would pick, which needs `pick()`
+    in JavaScript or a request per move, so it waits for a reason;
+    choosing the controller when starting from the page (`ctrl` is in
+    the endpoint, not the form); and whether `bind_view(widget=True)`
+    and `BinderWidget` stay once the page has bound a real drawing.
   - *Editing a view's strokes in place* (drag ends, add, delete)
     instead of round-tripping an SVG.
   - *Recording playback* in the page, with a scrubber (with
@@ -292,10 +298,10 @@ place.
   the eye at night, and how transitions show in the feed.
 - `bind_view()` end to end. The chase, binding moving it to the next
   run, and the release are confirmed on the tree (`wled_tree_probe.py
-  chase`); the widget itself is tested only against fakes. Never used
-  in a notebook: `ipympl` click-picking (the 5% tolerance, nearest-end
-  direction), the line-number fallback without `ipympl`, redraw speed,
-  and saving. Needs an installation that isn't parallel strings (the
+  chase`); the page and the widget are tested only against fakes (the
+  page's script also in JavaScriptCore). Not yet used for a real
+  binding: clicking with the 5% tolerance and nearest-end direction,
+  the 2.5 s chase on the house's short runs, splitting, and saving. Needs an installation that isn't parallel strings (the
   house, once wired): draw it, export SVG, check `Drawing.from_svg()`
   gets one line per run from that tool's output (Inkscape groups and
   transforms), bind every run in a notebook, then `capture_view()` the

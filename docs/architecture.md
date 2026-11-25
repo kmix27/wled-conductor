@@ -480,7 +480,10 @@ nearest free line within 5% of the drawing's size. `ViewBinder` drives
 it with no UI: one chase task loops while `binding.current` isn't
 `None`, reading the current run each frame, so binding moves the chase
 with no restart; a run on another controller first releases the
-previous one. The loop also ends once `idle_stop` seconds pass with no
+previous one. Frames come from the time since the run was lit
+(`_chase_colors()`: a `CHASE_PASS` pass, a `CHASE_REST` rest, the
+first LED green), so a short run is as slow to cross as a long one, or
+from `_cut_colors()` while `show_cut()` is set. The loop also ends once `idle_stop` seconds pass with no
 binding change, leaving the binder paused until "Light run"
 (`resume()`). Every binding change moves `step` on and calls the
 binder's listeners; an action carrying an older `step` raises
@@ -588,7 +591,40 @@ string from WLED (segment names) goes through `textContent` or canvas
 text, never HTML. It redraws on `requestAnimationFrame` only when a
 frame or the camera changed; hover is a linear nearest-LED scan in
 screen space. Nothing in it is tested in a browser: the wire-format
-tests cover what it receives.
+tests cover what it receives. In binding mode it also draws the
+drawing's lines from the binding message, a strip of the current run's
+LEDs from the frames (the same interpolation), and the split slider;
+a press that moves under 6 px is a click, sent in drawing coordinates
+with the binding step. Picking a line, binding, undo and splitting all
+happen in Python.
+
+**Binding in the page.** `bind_view()` (or `POST .../bind`) makes the
+binder through `Installation._new_binder()`, which closes the previous
+binder first, whatever UI showed it, and hands it to the running server
+(`_bind()`), starting one when none runs (`_start_server()`: the first
+view, or an empty one). The server listens to the binder: every change
+resends the binding message and, since the page shows the binding
+instead of a view, the view message built from `binding.view()` and
+`binding.runs`, fitted to the whole drawing (`_bounds`). Switching
+between watching and binding goes through `_show()`, which starts the
+new `ViewStream` before stopping the old, so a controller both show
+keeps its feed open, and drops pending frames numbered by the old
+controller list. When the binder closes (End, a newer binder, the
+server stopping), `_end_binding()` shows the saved view if the binder
+saved one, else what was watched before (`_watching`); both run under
+one lock, and a stale end (the binder already replaced) does nothing.
+Every action endpoint takes the binding `step` it was made on;
+`ViewBinder` refuses an old one (`BindingChanged`, 409), which is what
+lets every tab act. Recording and binding refuse each other, since a
+stream swap would end a recording. SVG comes only as text starting with
+`<` (`Drawing.from_svg()` reads anything else as a path), and the
+warnings from parsing and from `runs()` are caught around synchronous
+cores (`_runs_now()`, `_view_runs_now()`), so the catch never spans an
+await, then logged and returned. A split edits a copy of the bus's
+labels (the run's own markers out, the two pieces' four in), recomputes
+the runs from it (`_runs_now(boundaries=)`), and is refused unless
+exactly the one run changed; the edits live in `ViewBinder._edits`
+until `save()` writes them (`mark()`/`forget()`) before the view.
 
 **Recording.** `ViewStream.record()` attaches a `_Recorder` to each
 `LiveFeed` (`LiveFeed._sinks`), which hands it every frame and state
