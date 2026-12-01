@@ -119,6 +119,11 @@ and per controller. A preset's record also holds the layout each
 controller was on when it was saved, which loading the preset restores.
 A palette's record holds its name, which is how `inst.palettes` names
 custom palettes.
+Each file is shared by all your installations, keyed by controller
+hardware, so an installation only reads and clears its own controllers'
+records. A preset at id 30 on one installation's controllers doesn't
+take id 30 on another's, and two installations open in one notebook
+don't overwrite each other's saves.
 They power [`sync_coverage()`][wled_conductor.installation.Installation.sync_coverage].
 [`clear_synced_store()`][wled_conductor.installation.Installation.clear_synced_store]
 forgets preset records without touching the controllers.

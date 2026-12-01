@@ -421,7 +421,11 @@ WLED writes a `psave` from its main loop after the POST returns, so
 under the sent name (a few seconds at most); a stale read would make
 the next range save pick the same id again.
 Each write is recorded in `SyncedPresetStore`, keyed by preset id and
-`DeviceIdentity.key`; `sync_coverage()` reads it. With segment bounds,
+`DeviceIdentity.key`; `sync_coverage()` reads it. The file is shared
+across installations, so the id pick, the diverged-name warning,
+`sync_coverage()` and `clear_synced_store()` pass the installation's own
+identity keys to filter it. Both synced stores re-read the file before
+every write, since each `Installation` holds its own store object. With segment bounds,
 each device's record also carries its `applied_layout` record, but only
 if live geometry still matches it (else it warns and records none).
 `sync()` notes which devices have a `ps` queued; after a successful

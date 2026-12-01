@@ -10,6 +10,11 @@ Keyed by preset id (a cross-device concept), then by
 reassigned to different hardware). `Installation.identity_by_ctrl` and
 `ctrl_by_identity_key` translate between the two.
 
+One file holds every installation's records. An installation reads and
+clears only its own controllers' records, by passing their keys as
+`identity_keys`. Every write re-reads the file first, so stores open
+on the same file (one per installation) keep each other's writes.
+
 A preset saved with segment bounds also records, per device, the layout
 the device was on (`"layout"`, a `device_state` `"applied"` record), so
 loading the preset later tells `Installation.sync()` which layout is live
@@ -35,7 +40,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 from wled_conductor._jsonfile import DATA_DIR
 
@@ -46,8 +51,8 @@ DEFAULT_STORE_PATH = DATA_DIR / "synced_presets.json"
 class SyncedPresetStore:
     """Which devices hold which installation-synced presets.
 
-    Loads the whole file on construction and rewrites it after each
-    change.
+    Loads the whole file on construction. Each change re-reads it,
+    applies the change and rewrites it.
     """
 
     def __init__(self, path: Optional[Path] = None):
@@ -69,23 +74,39 @@ class SyncedPresetStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(self._data, indent=2, sort_keys=True))
 
-    def all_ids(self) -> list[int]:
-        """Return every synced preset id, sorted."""
-        return sorted(int(k) for k in self._data)
+    def all_ids(self, identity_keys: Optional[Iterable[str]] = None) -> list[int]:
+        """Return the synced preset ids, sorted.
 
-    def devices_for(self, preset_id: int) -> dict[str, dict]:
+        Args:
+            identity_keys: Only ids recorded on at least one of these
+                devices. Defaults to every device.
+
+        Returns:
+            The preset ids.
+        """
+        return sorted(int(k) for k in self._data if self.devices_for(int(k), identity_keys))
+
+    def devices_for(
+        self, preset_id: int, identity_keys: Optional[Iterable[str]] = None
+    ) -> dict[str, dict]:
         """Return the devices recorded as holding a synced preset.
 
         Args:
             preset_id: The preset id.
+            identity_keys: Only these devices' records. Defaults to
+                every device.
 
         Returns:
             `{identity_key: {"name": ..., "written_at": ..., ["layout": ...]}}`,
             or `{}`.
         """
-        return dict(self._data.get(str(preset_id), {}))
+        records = self._data.get(str(preset_id), {})
+        if identity_keys is None:
+            return dict(records)
+        keys = set(identity_keys)
+        return {k: v for k, v in records.items() if k in keys}
 
-    def is_synced(self, preset_id: int) -> bool:
+    def is_synced(self, preset_id: int, identity_keys: Optional[Iterable[str]] = None) -> bool:
         """Return whether any device has a record for a preset id.
 
         Lets `sync_save()`'s range fill skip ids already claimed, even if
@@ -94,11 +115,13 @@ class SyncedPresetStore:
 
         Args:
             preset_id: The preset id.
+            identity_keys: Only these devices count. Defaults to every
+                device.
 
         Returns:
             `True` if at least one device is recorded.
         """
-        return bool(self._data.get(str(preset_id)))
+        return bool(self.devices_for(preset_id, identity_keys))
 
     def mark_synced(
         self,
@@ -118,6 +141,7 @@ class SyncedPresetStore:
                 preset carries a known layout. Devices not in it get no
                 `"layout"`.
         """
+        self.load()
         entry = self._data.setdefault(str(preset_id), {})
         written_at = datetime.now(timezone.utc).isoformat()
         for key in identity_keys:
@@ -126,12 +150,21 @@ class SyncedPresetStore:
                 entry[key]["layout"] = layouts[key]
         self.save()
 
-    def clear(self, ids: list[int]) -> None:
-        """Forget every record for the given preset ids.
+    def clear(self, ids: list[int], identity_keys: Optional[Iterable[str]] = None) -> None:
+        """Forget the records for the given preset ids.
 
         Args:
             ids: The preset ids to forget.
+            identity_keys: Only these devices' records; other devices'
+                records for the ids are kept. Defaults to every device.
         """
+        self.load()
+        keys = None if identity_keys is None else set(identity_keys)
         for preset_id in ids:
-            self._data.pop(str(preset_id), None)
+            entry = self._data.get(str(preset_id), {})
+            for key in list(entry):
+                if keys is None or key in keys:
+                    del entry[key]
+            if not entry:
+                self._data.pop(str(preset_id), None)
         self.save()

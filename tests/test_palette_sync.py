@@ -63,6 +63,16 @@ def test_clear_forgets_only_given_slots(tmp_path):
     assert store.is_synced(2)
 
 
+def test_writes_keep_another_stores_writes(tmp_path):
+    path = tmp_path / "synced.json"
+    one, two = SyncedPaletteStore(path), SyncedPaletteStore(path)
+    one.mark_synced(1, "a", ["mac:aaa"])
+    two.mark_synced(2, "b", ["mac:bbb"])
+    two.forget(3, ["mac:bbb"])
+    two.clear([4])
+    assert SyncedPaletteStore(path).all_slots() == [1, 2]
+
+
 # --- _ensure_terminal_stop -----------------------------------------------------
 
 def test_ensure_terminal_stop_appends_when_missing():

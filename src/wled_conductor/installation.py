@@ -2911,16 +2911,22 @@ class Installation:
         `sync_coverage()` shows which controllers are missing which ids.
         Logs a one-line summary at `INFO` (see `show_log()`).
 
+        The synced-preset store is shared by every installation, but only
+        this installation's controllers' records count here: another
+        installation's preset at the same id doesn't make it taken or
+        trigger a warning.
+
         Args:
             name: The preset name.
             id: A preset id (1-250), or a `(start, stop)` range to pick
                 from (stop exclusive). Defaults to any id in 1-250. Without
                 `overwrite`, a specific id must be free everywhere and a
                 range picks the lowest id free everywhere and not recorded
-                as synced.
+                as synced on any of this installation's controllers.
             overwrite: Allow replacing existing presets. With a range, picks
-                the lowest id not yet recorded as synced, so repeated calls
-                fill the range forward.
+                the lowest id not yet recorded as synced on this
+                installation's controllers, so repeated calls fill the
+                range forward.
             prepend_layout: Prefix `name` with the current layout, e.g.
                 `"strings_overlay:shimmer"`.
             save_brightness: Include brightness (WLED's `ib`).
@@ -2936,7 +2942,8 @@ class Installation:
 
         Warns:
             RuntimeWarning: If the id is recorded under a different name on
-                controllers this call doesn't target, the save doesn't show
+                this installation's controllers that this call doesn't
+                target (see `ctrl_names`), the save doesn't show
                 up under `name` in a controller's presets within a few
                 seconds, or a controller's live
                 segments don't match its layout (saved without a layout).
@@ -2995,6 +3002,10 @@ class Installation:
             )
 
         identity_keys = [self.identity_by_ctrl[n].key for n in targets]
+        # The store file is shared with other installations: re-read it, and
+        # only ever consult this installation's controllers' records.
+        self._synced_presets.load()
+        own_keys = list(self.ctrl_by_identity_key)
 
         if targets_id:
             populated_elsewhere = [
@@ -3011,7 +3022,7 @@ class Installation:
             if not overwrite:
                 available = sorted(
                     i for i in self._available_preset_sync_slots(targets)
-                    if i in candidate_space and not self._synced_presets.is_synced(i)
+                    if i in candidate_space and not self._synced_presets.is_synced(i, own_keys)
                 )
                 if not available:
                     raise ValueError(
@@ -3021,7 +3032,9 @@ class Installation:
                     )
                 _id = available[0]
             else:
-                unsynced = [i for i in candidate_space if not self._synced_presets.is_synced(i)]
+                unsynced = [
+                    i for i in candidate_space if not self._synced_presets.is_synced(i, own_keys)
+                ]
                 if not unsynced:
                     raise ValueError(
                         f"Every id in {id} is already Installation-synced -- nothing "
@@ -3030,7 +3043,7 @@ class Installation:
                     )
                 _id = unsynced[0]
 
-        existing = self._synced_presets.devices_for(_id)
+        existing = self._synced_presets.devices_for(_id, own_keys)
         stale = {
             k: e for k, e in existing.items()
             if k not in identity_keys and e["name"] != full_name
@@ -3088,16 +3101,19 @@ class Installation:
 
         Read-only, no network I/O. Backfill a gap with
         `sync_save(..., id=<id>, overwrite=True, ctrl_names=[...])`.
+        Only ids synced on this installation's controllers are reported;
+        another installation's presets aren't gaps here.
 
         Returns:
-            `{preset_id: [ctrl_name, ...]}` for every synced id some
-            connected controller doesn't have. Fully covered ids are
-            omitted.
+            `{preset_id: [ctrl_name, ...]}` for every id synced on some of
+            this installation's connected controllers but not all of
+            them. Fully covered ids are omitted.
         """
         gaps = {}
         all_keys = set(self.ctrl_by_identity_key)
-        for preset_id in self._synced_presets.all_ids():
-            recorded_keys = set(self._synced_presets.devices_for(preset_id))
+        self._synced_presets.load()
+        for preset_id in self._synced_presets.all_ids(all_keys):
+            recorded_keys = set(self._synced_presets.devices_for(preset_id, all_keys))
             missing_keys = all_keys - recorded_keys
             if missing_keys:
                 gaps[preset_id] = sorted(self.ctrl_by_identity_key[k] for k in missing_keys)
@@ -3111,12 +3127,16 @@ class Installation:
         20 again. The presets themselves are only replaced by those later
         `sync_save()` writes.
 
+        Only this installation's connected controllers' records are
+        forgotten. Another installation's records for the same ids, and
+        those of a controller that's unreachable now, are kept.
+
         Args:
             id_or_range: A preset id, or a `(start, stop)` range (stop
                 exclusive).
         """
         ids = [id_or_range] if isinstance(id_or_range, int) else list(range(*id_or_range))
-        self._synced_presets.clear(ids)
+        self._synced_presets.clear(ids, self.ctrl_by_identity_key)
 
     async def push_palette(
         self,

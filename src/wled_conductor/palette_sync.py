@@ -13,7 +13,10 @@ Keyed by slot, then by `DeviceIdentity.key` (not the config's controller
 name, which can be reassigned to different hardware). A slot is the
 custom palette's file, `/palette<slot>.json`, which is the same on every
 firmware: it's id `200 - slot` on WLED 16.0+ and `255 - slot` before.
-Stored at `~/.wled_conductor/synced_palettes.json`:
+One file holds every installation's records; everything that reads it
+asks about one device at a time (`names_for()`). Every write re-reads
+the file first, so stores open on the same file (one per installation)
+keep each other's writes. Stored at `~/.wled_conductor/synced_palettes.json`:
 
 ```json
 {
@@ -55,8 +58,8 @@ MAX_GRADIENT_STOPS = 18
 class SyncedPaletteStore:
     """Which devices hold which installation-synced custom palettes.
 
-    Loads the whole file on construction and rewrites it after each
-    change.
+    Loads the whole file on construction. Each change re-reads it,
+    applies the change and rewrites it.
     """
 
     def __init__(self, path: Optional[Path] = None):
@@ -131,6 +134,7 @@ class SyncedPaletteStore:
             identity_keys: The devices written to. Other devices'
                 records for the slot are kept.
         """
+        self.load()
         entry = self._data.setdefault(str(slot), {})
         written_at = datetime.now(timezone.utc).isoformat()
         for key in identity_keys:
@@ -144,6 +148,7 @@ class SyncedPaletteStore:
             slot: The custom-palette slot.
             identity_keys: The devices to forget it on.
         """
+        self.load()
         entry = self._data.get(str(slot), {})
         for key in identity_keys:
             entry.pop(key, None)
@@ -157,6 +162,7 @@ class SyncedPaletteStore:
         Args:
             slots: The custom-palette slots to forget.
         """
+        self.load()
         for slot in slots:
             self._data.pop(str(slot), None)
         self.save()

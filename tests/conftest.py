@@ -569,6 +569,16 @@ def fake_wled(monkeypatch, tmp_path):
         "wled_conductor.device_state.DEFAULT_STORE_PATH",
         tmp_path / ".wled_conductor" / "device_state.json",
     )
+    # ...and the synced preset and palette stores: sync_save() and
+    # push_palette() write them.
+    monkeypatch.setattr(
+        "wled_conductor.preset_sync.DEFAULT_STORE_PATH",
+        tmp_path / ".wled_conductor" / "synced_presets.json",
+    )
+    monkeypatch.setattr(
+        "wled_conductor.palette_sync.DEFAULT_STORE_PATH",
+        tmp_path / ".wled_conductor" / "synced_palettes.json",
+    )
     # ...and the push log: every Installation.sync() appends to it.
     monkeypatch.setattr(
         "wled_conductor.push_log.DEFAULT_DIR", tmp_path / ".wled_conductor" / "push_log"

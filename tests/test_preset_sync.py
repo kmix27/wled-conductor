@@ -1,7 +1,10 @@
+import warnings
+
 import pytest
 
 from wled_conductor.installation import Installation
 from wled_conductor.models import Segment
+from wled_conductor.preset_sync import SyncedPresetStore
 from conftest import make_json_blob
 
 
@@ -368,6 +371,124 @@ async def test_clear_synced_store_range(fake_wled, tmp_path):
     await install.sync_save("b", id=(5, 8), overwrite=True, prepend_layout=False)
     install.clear_synced_store((5, 8))
     assert install._synced_presets.all_ids() == []
+
+
+# --- two installations sharing one store file ----------------------------------
+
+# Different controllers (so different hardware identities) from FAKE_INSTALL.
+OTHER_INSTALL = {
+    "d0": {
+        "ip": "10.0.3.10",
+        "named_segments": {
+            "main": [("arch", Segment(id=0, start=0, stop=60, rev=False, mi=False))],
+        },
+    },
+    "d1": {
+        "ip": "10.0.3.11",
+        "named_segments": {
+            "main": [("rail", Segment(id=0, start=0, stop=90, rev=False, mi=False))],
+        },
+    },
+}
+
+
+async def _two_installations(tmp_path):
+    """Two installations of different controllers, both open on one store file."""
+    path = tmp_path / "synced.json"
+    first = await create_installation(FAKE_INSTALL, synced_preset_store_path=path)
+    other = await create_installation(OTHER_INSTALL, synced_preset_store_path=path)
+    return first, other, path
+
+
+async def _after_first_saves(tmp_path):
+    """FAKE_INSTALL saves "shimmer" at id 10, then OTHER_INSTALL opens the store."""
+    path = tmp_path / "synced.json"
+    first = await create_installation(FAKE_INSTALL, synced_preset_store_path=path)
+    await first.sync_save("shimmer", id=10, prepend_layout=False)
+    other = await create_installation(OTHER_INSTALL, synced_preset_store_path=path)
+    return first, other, path
+
+
+async def test_sync_save_does_not_warn_about_another_installations_name(fake_wled, tmp_path):
+    first, other, _ = await _after_first_saves(tmp_path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        await other.sync_save("fire", id=10, prepend_layout=False)
+
+
+async def test_sync_save_range_ignores_ids_synced_by_another_installation(fake_wled, tmp_path):
+    first, other, _ = await _after_first_saves(tmp_path)
+    await other.sync_save("fire", id=(10, 12), prepend_layout=False)
+    assert other._ctrl["d0"].presets[10].n == "fire"
+
+
+async def test_sync_save_overwrite_range_ignores_ids_synced_by_another_installation(
+    fake_wled, tmp_path
+):
+    first, other, _ = await _after_first_saves(tmp_path)
+    await other.sync_save("fire", id=(10, 12), overwrite=True, prepend_layout=False)
+    assert other._ctrl["d0"].presets[10].n == "fire"
+
+
+async def test_sync_coverage_ignores_another_installations_presets(fake_wled, tmp_path):
+    first, other, _ = await _after_first_saves(tmp_path)
+    assert other.sync_coverage() == {}
+
+
+async def test_clear_synced_store_keeps_another_installations_records(fake_wled, tmp_path):
+    first, other, path = await _after_first_saves(tmp_path)
+    await other.sync_save("fire", id=10, prepend_layout=False)
+    other.clear_synced_store(10)
+    on_disk = SyncedPresetStore(path).devices_for(10)
+    assert set(on_disk) == {first.identity_by_ctrl[n].key for n in ("c0", "c1")}
+
+
+async def test_sync_save_keeps_records_another_installation_wrote_since_create(
+    fake_wled, tmp_path
+):
+    first, other, path = await _two_installations(tmp_path)
+    await first.sync_save("shimmer", id=10, prepend_layout=False)
+    await other.sync_save("fire", id=20, prepend_layout=False)
+    on_disk = SyncedPresetStore(path)
+    assert set(on_disk.devices_for(10)) == {first.identity_by_ctrl[n].key for n in ("c0", "c1")}
+    assert set(on_disk.devices_for(20)) == {other.identity_by_ctrl[n].key for n in ("d0", "d1")}
+
+
+async def test_default_stores_stay_out_of_the_real_home_directory(fake_wled, tmp_path):
+    install = await create_installation(FAKE_INSTALL)
+    assert install._synced_presets.path.is_relative_to(tmp_path)
+    assert install._synced_palettes.path.is_relative_to(tmp_path)
+
+
+# --- SyncedPresetStore ---------------------------------------------------------
+
+def test_store_reads_filtered_to_given_devices(tmp_path):
+    store = SyncedPresetStore(tmp_path / "synced.json")
+    store.mark_synced(5, "a", ["mac:aaa", "mac:bbb"])
+    store.mark_synced(6, "b", ["mac:ccc"])
+    assert store.devices_for(5, ["mac:aaa", "mac:ccc"]).keys() == {"mac:aaa"}
+    assert store.is_synced(6)
+    assert not store.is_synced(6, ["mac:aaa"])
+    assert store.all_ids(["mac:aaa"]) == [5]
+    assert store.all_ids() == [5, 6]
+
+
+def test_store_clear_for_given_devices_keeps_the_others(tmp_path):
+    store = SyncedPresetStore(tmp_path / "synced.json")
+    store.mark_synced(5, "a", ["mac:aaa", "mac:bbb"])
+    store.mark_synced(6, "b", ["mac:aaa"])
+    store.clear([5, 6], ["mac:aaa"])
+    assert store.devices_for(5).keys() == {"mac:bbb"}
+    assert store.all_ids() == [5]
+
+
+def test_store_writes_keep_another_stores_writes(tmp_path):
+    path = tmp_path / "synced.json"
+    one, two = SyncedPresetStore(path), SyncedPresetStore(path)
+    one.mark_synced(5, "a", ["mac:aaa"])
+    two.mark_synced(6, "b", ["mac:bbb"])
+    two.clear([7])
+    assert SyncedPresetStore(path).all_ids() == [5, 6]
 
 
 # --- the layout a synced preset carries ---------------------------------------
