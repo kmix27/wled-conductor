@@ -448,6 +448,15 @@ class FakeWLEDClient:
         needs to exercise the truncated-on-device case."""
         pid = data["psave"]
         state = blob["state"]
+        if data.get("o") and data.get("playlist") is not None:
+            # WLED saves the request's playlist, not the live state.
+            entry = {"playlist": copy.deepcopy(data["playlist"]), "on": True,
+                     "n": data.get("n", f"Preset {pid}")}
+            if blob.get("_deferred_psave"):
+                blob.setdefault("_pending_psaves", []).append((str(pid), entry))
+            else:
+                blob["presets"][str(pid)] = entry
+            return
         entry = {"n": data.get("n", f"Preset {pid}"), "on": state.get("on", True)}
         if data.get("ib"):
             entry["bri"] = state.get("bri")

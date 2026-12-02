@@ -349,6 +349,9 @@ place.
 - The preset-load refresh in `Device.update()`: WLED's `handlePresets()`
   timing race is unconfirmed, and a running playlist's ongoing changes
   aren't tracked.
+- `sync_save_playlist()`: that the `"o": true` save lands as a playlist
+  preset on the fleet's firmware and starts on every target, and how far
+  controllers running the same playlist drift apart over an evening.
 - Sporadic `WLEDInvalidResponseError` on ESP8266: confirm it's the
   truncated-response case.
 - `State` responses can include an `error` field, which isn't modeled

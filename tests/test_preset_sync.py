@@ -587,3 +587,135 @@ async def test_loading_a_synced_preset_renamed_on_the_controller_warns(fake_wled
     assert install._ctrl["c0"].active_layout == "main"
     assert install._ctrl["c1"].active_layout == "whole"
     assert install.curr_layout == "main"  # the controllers disagree
+
+
+# --- sync_save_playlist() -----------------------------------------------------
+
+async def _with_synced_looks(tmp_path, cfg=FAKE_INSTALL, layout="main"):
+    """An installation with two synced looks saved at ids 10 and 11."""
+    install = await create_installation(
+        cfg, layout=layout, synced_preset_store_path=tmp_path / "synced.json"
+    )
+    await install.sync_save("warm", id=10, prepend_layout=False)
+    await install.sync_save("cool", id=11, prepend_layout=False)
+    return install
+
+
+async def test_sync_save_playlist_saves_a_playlist_on_every_controller(fake_wled, tmp_path):
+    install = await _with_synced_looks(tmp_path)
+    await install.sync_save_playlist("alt", [10, 11], dur=600, transition=20, id=12)
+    for name in ("c0", "c1"):
+        dev = install._ctrl[name]
+        assert dev.post_history[0]["o"] is True
+        preset = dev.presets[12]
+        assert preset.n == "alt"
+        assert preset.is_playlist
+        assert preset.playlist == {
+            "ps": [10, 11], "dur": [600, 600], "transition": [20, 20], "repeat": 0, "end": 0,
+        }
+    recorded = install._synced_presets.devices_for(12)
+    assert set(recorded) == {install.identity_by_ctrl[n].key for n in ("c0", "c1")}
+    assert all("layout" not in r for r in recorded.values())
+
+
+async def test_sync_save_playlist_takes_timings_per_preset(fake_wled, tmp_path):
+    install = await _with_synced_looks(tmp_path)
+    await install.sync_save_playlist(
+        "alt", [10, 11, 10], dur=[600, 300, 0], transition=[20, 0, 5], repeat=2, end=11, id=12
+    )
+    assert install._ctrl["c0"].presets[12].playlist == {
+        "ps": [10, 11, 10], "dur": [600, 300, 0], "transition": [20, 0, 5],
+        "repeat": 2, "end": 11,
+    }
+
+
+async def test_sync_save_playlist_picks_an_id_outside_the_playlist(fake_wled, tmp_path):
+    install = await create_installation(
+        FAKE_INSTALL, synced_preset_store_path=tmp_path / "synced.json"
+    )
+    # Presets 1 and 2 exist on both controllers but aren't synced.
+    with pytest.warns(RuntimeWarning, match="aren't recorded as synced"):
+        await install.sync_save_playlist("alt", [1, 2], dur=50, id=(1, 5), overwrite=True)
+    assert install._ctrl["c0"].presets[3].is_playlist
+
+
+@pytest.mark.parametrize(
+    "kwargs, match",
+    [
+        ({"presets": []}, "needs at least one preset"),
+        ({"presets": [10] * 101}, "at most 100"),
+        ({"presets": [10, 251]}, "1-250"),
+        ({"dur": [600]}, "dur has 1 values for 2 presets"),
+        ({"transition": [-1, 0]}, "0 or more"),
+        ({"repeat": -1}, "repeat must be"),
+        ({"end": 251}, "end must be"),
+        ({"id": 10}, "in the playlist itself"),
+        ({"presets": [10, 99]}, r"\{99: \['c0', 'c1'\]\}"),
+        ({"name": "x" * 33}, "32-byte"),
+    ],
+)
+async def test_sync_save_playlist_rejects_bad_arguments(fake_wled, tmp_path, kwargs, match):
+    install = await _with_synced_looks(tmp_path)
+    args = {"name": "alt", "presets": [10, 11], "dur": 600, "id": 12} | kwargs
+    with pytest.raises(ValueError, match=match):
+        await install.sync_save_playlist(**args)
+
+
+async def test_sync_save_playlist_pushes_a_staged_preset_load_first(fake_wled, tmp_path):
+    install = await _with_synced_looks(tmp_path)
+    dev = install._ctrl["c0"]
+    install.state(ps=10)
+    before = len(dev.post_history)
+    await install.sync_save_playlist("alt", [10, 11], dur=600, id=12)
+    assert len(dev.post_history) - before == 2
+    assert dev.post_history[1].get("ps") == 10
+    assert "ps" not in dev.post_history[0]
+
+
+async def test_sync_save_playlist_warns_when_it_doesnt_land_as_a_playlist(
+    fake_wled, monkeypatch, tmp_path
+):
+    install = await _with_synced_looks(tmp_path)
+    dev = install._ctrl["c0"]
+    real_update_presets = type(dev)._update_presets
+
+    async def snapshot_instead(self):
+        await real_update_presets(self)
+        if 12 in self.presets:
+            self.presets[12].playlist = None
+
+    monkeypatch.setattr(type(dev), "_update_presets", snapshot_instead)
+    monkeypatch.setattr("wled_conductor.device._PSAVE_TIMEOUT", 0.1)
+    with pytest.warns(RuntimeWarning, match="didn't show up as a playlist named 'alt'"):
+        await install.sync_save_playlist("alt", [10, 11], dur=600, id=12, ctrl_names=["c0"])
+
+
+async def test_loading_a_playlist_preset_keeps_the_layout(fake_wled, tmp_path):
+    install = await _with_synced_looks(tmp_path, cfg=TWO_LAYOUTS, layout="whole")
+    await install.sync_save_playlist("alt", [10, 11], dur=600, id=12)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        await install.state(ps=12).sync()
+    assert install.curr_layout == "whole"
+
+
+async def test_sync_save_refuses_a_staged_playlist(fake_wled, tmp_path):
+    install = await _with_synced_looks(tmp_path)
+    install.state(playlist={"ps": [10, 11], "dur": 600})
+    with pytest.raises(ValueError, match="use sync_save_playlist"):
+        await install.sync_save("alt", id=12, prepend_layout=False)
+
+
+async def test_starting_a_playlist_rereads_state(fake_wled, monkeypatch, tmp_path):
+    install = await _with_synced_looks(tmp_path)
+    dev = install._ctrl["c0"]
+    calls = []
+    real_status_update = type(dev).status_update
+
+    async def counting(self):
+        calls.append(self.ctrl_name)
+        return await real_status_update(self)
+
+    monkeypatch.setattr(type(dev), "status_update", counting)
+    await install.state(playlist={"ps": [10, 11], "dur": 600}).sync()
+    assert sorted(calls) == ["c0", "c1"]

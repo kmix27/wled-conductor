@@ -35,6 +35,18 @@ async def recall(inst: Installation):
     # --8<-- [end:recall]
 
 
+async def playlist(inst: Installation):
+    # --8<-- [start:playlist]
+    # Alternate the two looks saved above, a minute each, with a 2 s crossfade:
+    await inst.sync_save_playlist("beams and act 1", [4, 20], dur=60 * 10,
+                                  transition=2 * 10, id=30)
+    # prints: Saved playlist 'beams and act 1' (presets [4, 20]) to preset id 30 on 2 controller(s): ['p0', 'p1']
+
+    # Saving started it. Later, start it on every controller at once:
+    await inst.state(ps=30).sync()
+    # --8<-- [end:playlist]
+
+
 async def backfill(inst: Installation):
     # --8<-- [start:backfill]
     from wled_conductor import ControllerConfig
@@ -44,13 +56,13 @@ async def backfill(inst: Installation):
     inst = await Installation.load("pergola")
 
     print(inst.sync_coverage())
-    # {3: ['p2'], 4: ['p2'], 20: ['p2']}
+    # {3: ['p2'], 4: ['p2'], 20: ['p2'], 30: ['p2']}
 
     # Recreate "act 1" on p2, then save it into the same id there.
     await inst.state(on=True).sync_save("act 1", id=20, overwrite=True,
                                         prepend_layout=False, ctrl_names=["p2"])
     # prints: Saved 'act 1' to preset id 20 on 1 controller(s): ['p2']
-    print(inst.sync_coverage())  # {3: ['p2'], 4: ['p2']}
+    print(inst.sync_coverage())  # {3: ['p2'], 4: ['p2'], 30: ['p2']}
     # --8<-- [end:backfill]
     return inst
 

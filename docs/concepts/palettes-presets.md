@@ -40,6 +40,16 @@ live again. It also lets
 tell you which controllers are missing which synced presets, for example
 after you add a controller.
 
+A preset can also hold a **playlist**: a list of preset ids, each shown
+for a set time. [`sync_save_playlist()`][wled_conductor.installation.Installation.sync_save_playlist]
+saves one under one id everywhere. Every controller runs its own copy on
+its own clock, playing its own presets under those ids, so a playlist of
+synced presets cycles the whole look together. The controllers start in
+step and drift apart slowly; loading the playlist again re-aligns them.
+WLED's shuffle option would shuffle each controller differently, so it
+isn't offered. A playlist's record carries no layout: wled-conductor
+doesn't see the playlist move from preset to preset.
+
 ## Custom palettes
 
 WLED has two kinds of palette:

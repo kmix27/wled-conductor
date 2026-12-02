@@ -154,7 +154,7 @@ Send queued changes, step back through history, bring back any earlier look, and
 
 ## Presets
 
-Save looks under one preset id on every controller. See [Presets and palettes](../guides/presets-palettes.md).
+Save looks, and playlists of them, under one preset id on every controller. See [Presets and palettes](../guides/presets-palettes.md).
 
 ::: wled_conductor.installation.Installation
     options:
@@ -164,6 +164,7 @@ Save looks under one preset id on every controller. See [Presets and palettes](.
       summary: false
       members:
         - sync_save
+        - sync_save_playlist
         - sync_coverage
         - clear_synced_store
 

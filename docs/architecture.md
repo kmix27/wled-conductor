@@ -433,6 +433,13 @@ push, a device whose record carries a layout, and whose preset still has
 the recorded name, adopts it. `curr_layout` follows only when every
 loading device adopted the same layout. `pl` is never followed: a
 playlist's steps aren't known.
+`sync_save_playlist()` shares `sync_save()`'s target, id and name checks
+and its warnings. It sends `psave` with `"o": true` and the `playlist`
+object, which makes WLED save the request's playlist rather than the
+live state (and start it), then checks each target's preset came back
+as a playlist. Its store record has no layout. `sync_save()` refuses a
+staged `playlist`, since without `o` WLED would save the live state
+under the name.
 
 **Custom palettes.** `push_palette()` writes one slot on every target,
 each at its own id (`custom_palette_base - slot`), so pre-16 and 16+

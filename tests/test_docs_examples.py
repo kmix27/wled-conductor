@@ -228,6 +228,7 @@ async def test_presets_and_palettes(demo):
     inst = await _tutorial_installation()
     await _run(sh.save, inst)
     await _run(sh.recall, inst)
+    await _run(sh.playlist, inst)
     await _run(sh.push, inst)
     # Someone makes a second custom palette on p0 in WLED's editor.
     p0_blob = demo._blobs[DEMO_IPS["p0"]]

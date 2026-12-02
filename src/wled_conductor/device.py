@@ -1529,8 +1529,8 @@ class Device:
         is the layout recorded as `applied_layout` and written to the
         device-facts store (a store failure only warns).
 
-        A pushed `ps`/`pl` is applied asynchronously by WLED, so `state` is
-        re-fetched afterwards. A `psave` is written asynchronously too, so
+        A pushed `ps`/`pl`/`playlist` is applied asynchronously by WLED, so
+        `state` is re-fetched afterwards. A `psave` is written asynchronously too, so
         `presets` is re-fetched until the saved preset shows up in it (up
         to a few seconds).
 
@@ -1563,7 +1563,7 @@ class Device:
             if prune_cmds:
                 command["seg"] = command.get("seg", []) + prune_cmds
         pushed_layout = self._staged_layout_record if self._pending_prune_from is not None else None
-        has_deferred_apply = any(k in ("ps", "pl") for k in command)
+        has_deferred_apply = any(k in ("ps", "pl", "playlist") for k in command)
         has_preset_updates = "psave" in command
         if record_history:
             # capture state as it was *before* this command -- this doesn't
@@ -1594,9 +1594,9 @@ class Device:
         if pushed_layout is not None:
             self._record_applied_layout(*pushed_layout)
         if has_deferred_apply:
-            # WLED applies ps/pl asynchronously -- the response we just got
-            # reflects state from *before* the preset/playlist actually
-            # loads. Force a fresh read so self.state is correct afterward.
+            # WLED applies ps/pl/playlist asynchronously -- the response we
+            # just got reflects state from *before* the preset/playlist
+            # actually loads. Force a fresh read so self.state is correct.
             await self.status_update()
         if has_preset_updates:
             await self._await_preset_saved(command["psave"], command.get("n"))
@@ -1844,8 +1844,10 @@ class Device:
                 seconds is `5 * 10`). Defaults to unchanged.
             tt (optional): Crossfade time for this call only, in 100 ms
                 units (5 seconds is `5 * 10`). Defaults to unchanged.
-            ps (optional): Preset id to load. Defaults to unchanged.
-            pl (optional): Playlist id to start. Defaults to unchanged.
+            ps (optional): Preset id to load; a playlist preset starts
+                its playlist. Defaults to unchanged.
+            playlist (optional): A playlist to start now, unsaved (see
+                `State.playlist`). Defaults to none.
             psave (optional): Save the current state to this preset id.
                 Defaults to no save.
             n (optional): Name for a `psave`. Defaults to none.

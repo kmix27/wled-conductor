@@ -565,6 +565,13 @@ class State:
     """`psave` option: also save brightness. Write-only."""
     sc: Optional[bool] = field(default=None)
     """`psave` option: save only the selected segments. Write-only."""
+    o: Optional[bool] = field(default=None)
+    """`psave` option: save the request itself, not the live state.
+
+    With `playlist` in the same request, the preset saved is that
+    playlist; without `o`, WLED saves the live state and only starts the
+    playlist. Write-only.
+    """
     n: Optional[str] = field(default=None)
     """`psave` option: name to give the saved preset.
 

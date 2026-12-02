@@ -2952,6 +2952,213 @@ class Installation:
             - [`sync_coverage()`][sync_coverage]: what's missing where.
             - [Presets and palettes](../guides/presets-palettes.md)
         """
+        targets = self._save_targets(ctrl_names)
+        staged_playlist = [n for n in targets if "playlist" in self._ctrl[n].state._updated]
+        if staged_playlist:
+            raise ValueError(
+                f"A playlist is staged on {staged_playlist}; sync_save() would save "
+                f"the live look and only start the playlist -- use "
+                f"sync_save_playlist() to save a playlist."
+            )
+        self._check_save_id(id, overwrite)
+
+        if prepend_layout:
+            if self.curr_layout is None:
+                raise ValueError(
+                    "prepend_layout=True but no layout is currently staged -- "
+                    "call set_layout('layout_name') earlier in the chain, or "
+                    "pass prepend_layout=False."
+                )
+            full_name = f"{self.curr_layout}:{name}"
+        else:
+            full_name = name
+        self._check_preset_name(full_name, prepend_layout)
+
+        _id = self._resolve_save_id(id, overwrite, targets)
+        self._warn_diverged_name("sync_save", _id, full_name, targets)
+        await self._presync_preset_loads(targets)
+
+        for n in targets:
+            self._ctrl[n].set_state_kwargs(
+                psave=_id, n=full_name, sb=save_segment_bounds, ib=save_brightness
+            )
+        await self._sync(save={"id": _id, "name": full_name})
+        self._warn_unsaved("sync_save", _id, full_name, targets)
+
+        layouts = {}
+        if save_segment_bounds:
+            for n in targets:
+                rec = self._preset_layout_record(self._ctrl[n])
+                if rec is not None:
+                    layouts[self.identity_by_ctrl[n].key] = rec
+        identity_keys = [self.identity_by_ctrl[n].key for n in targets]
+        self._synced_presets.mark_synced(_id, full_name, identity_keys, layouts)
+
+        logger.info("Saved %r to preset id %s on %d controller(s): %s", full_name, _id, len(targets), targets)
+
+    async def sync_save_playlist(
+        self,
+        name: str,
+        presets: list[int],
+        dur: Union[int, list[int]],
+        transition: Union[int, list[int]] = 7,
+        repeat: int = 0,
+        end: int = 0,
+        id: Optional[int | tuple[int, int]] = None,
+        overwrite: bool = False,
+        ctrl_names: Optional[list[str]] = None,
+    ) -> None:
+        """Save a playlist of synced presets under one id on every controller.
+
+        Use it to cycle through looks with no Python running: save each
+        look with `sync_save()`, then save a playlist of their ids here.
+        To start a playlist without saving it, use `state(playlist=...)`.
+
+        Saving also starts the playlist on every target at once. Each
+        controller then times it with its own clock, so the controllers
+        drift apart slowly; loading the saved preset everywhere
+        (`state(ps=<id>).sync()`) starts them in step again. Each
+        controller plays its own preset under each id, which is why the
+        presets should be synced ones. WLED's shuffle option isn't offered:
+        every controller would shuffle differently.
+
+        The id is chosen as in `sync_save()`, but never one of the
+        playlist's own presets. It's recorded as synced with no layout, so
+        loading it leaves `curr_layout` alone, and the layouts of the
+        presets it plays aren't followed. A staged preset load is pushed
+        first, on its own; other pending changes ride along, and the
+        playlist then replaces them. Logs a one-line summary at `INFO` (see
+        `show_log()`).
+
+        Args:
+            name: The playlist preset's name.
+            presets: The preset ids to play, in order (1-250, up to 100).
+            dur: How long each preset shows, in 100 ms units (a minute is
+                `60 * 10`): one value for all, or one per preset. 0 holds
+                a preset until the playlist is advanced (`state(np=True)`).
+            transition: The crossfade into each preset, in 100 ms units:
+                one value for all, or one per preset. Defaults to 7 (WLED's
+                default 700 ms), the same on every controller.
+            repeat: How many times to play the list; 0 loops forever.
+            end: A preset to load when the playlist finishes (with
+                `repeat` above 0): 0 for none, 255 for the preset showing
+                before it started.
+            id: A preset id (1-250) or a `(start, stop)` range, as in
+                `sync_save()`.
+            overwrite: Allow replacing an existing preset, as in
+                `sync_save()`.
+            ctrl_names: Controllers to save to. Defaults to all.
+
+        Raises:
+            KeyError: If `ctrl_names` includes an unknown controller.
+            ValueError: If `presets` is empty, too long, or has an id a
+                target has no preset under; a `dur` or `transition` list
+                doesn't match `presets`; `repeat`, `end` or `id` is invalid
+                (including an `id` in `presets`); no id is available; or
+                `name` exceeds WLED's 32-byte preset name limit.
+
+        Warns:
+            RuntimeWarning: If a preset in the playlist isn't recorded as
+                synced on a target, the id is recorded under a different
+                name on this installation's controllers that this call
+                doesn't target, or the save doesn't show up as a playlist
+                named `name` in a controller's presets within a few
+                seconds.
+
+        See Also:
+            - [`sync_save()`][sync_save]: save the looks it plays.
+            - [Presets and palettes](../guides/presets-palettes.md#cycle-presets-with-a-playlist)
+        """
+        targets = self._save_targets(ctrl_names)
+        presets = list(presets)
+        if not presets:
+            raise ValueError("presets is empty -- a playlist needs at least one preset.")
+        if len(presets) > 100:
+            raise ValueError(f"WLED plays at most 100 presets in a playlist, got {len(presets)}.")
+        bad = [p for p in presets if not (isinstance(p, int) and 1 <= p <= 250)]
+        if bad:
+            raise ValueError(f"Preset ids must be 1-250, got {bad}.")
+        durs = self._per_preset("dur", dur, len(presets))
+        transitions = self._per_preset("transition", transition, len(presets))
+        if not isinstance(repeat, int) or repeat < 0:
+            raise ValueError(f"repeat must be 0 (loop forever) or a positive count, got {repeat!r}.")
+        if not isinstance(end, int) or not (0 <= end <= 250 or end == 255):
+            raise ValueError(
+                f"end must be a preset id (1-250), 0 for none or 255 for the "
+                f"preset showing before, got {end!r}."
+            )
+        self._check_save_id(id, overwrite)
+        if isinstance(id, int) and id in presets:
+            raise ValueError(f"Preset id {id} is in the playlist itself -- choose another id.")
+        self._check_preset_name(name)
+        missing = {
+            p: [n for n in targets if self._ctrl[n].presets.get(p) is None]
+            for p in dict.fromkeys(presets)
+        }
+        missing = {p: ns for p, ns in missing.items() if ns}
+        if missing:
+            raise ValueError(
+                f"No preset under these ids on these controllers: {missing} -- "
+                f"save the look there first (sync_save())."
+            )
+
+        _id = self._resolve_save_id(id, overwrite, targets, exclude=set(presets))
+        self._warn_diverged_name("sync_save_playlist", _id, name, targets)
+        unsynced = {
+            p: [
+                n for n in targets
+                if not self._synced_presets.devices_for(p, [self.identity_by_ctrl[n].key])
+            ]
+            for p in dict.fromkeys(presets)
+        }
+        unsynced = {p: ns for p, ns in unsynced.items() if ns}
+        if unsynced:
+            warnings.warn(
+                f"sync_save_playlist(): presets aren't recorded as synced on these "
+                f"controllers: {unsynced} -- each plays whatever it has saved under "
+                f"that id, which may not be the same look.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        await self._presync_preset_loads(targets)
+
+        for n in targets:
+            self._ctrl[n].set_state_kwargs(
+                psave=_id,
+                n=name,
+                o=True,
+                playlist={
+                    "ps": list(presets),
+                    "dur": list(durs),
+                    "transition": list(transitions),
+                    "repeat": repeat,
+                    "end": end,
+                },
+            )
+        await self._sync(save={"id": _id, "name": name})
+        self._warn_unsaved("sync_save_playlist", _id, name, targets, playlist=True)
+
+        identity_keys = [self.identity_by_ctrl[n].key for n in targets]
+        self._synced_presets.mark_synced(_id, name, identity_keys)
+
+        logger.info(
+            "Saved playlist %r (presets %s) to preset id %s on %d controller(s): %s",
+            name, presets, _id, len(targets), targets,
+        )
+
+    def _save_targets(self, ctrl_names: Optional[list[str]]) -> list[str]:
+        """Return the controllers a save writes to, checked.
+
+        Args:
+            ctrl_names: The controllers asked for, or `None` for all.
+
+        Returns:
+            The controller names.
+
+        Raises:
+            KeyError: If one isn't in this installation.
+            ValueError: If `ctrl_names` is empty.
+        """
         targets = ctrl_names if ctrl_names is not None else list(self._ctrl)
         unknown = [n for n in targets if n not in self._ctrl]
         if unknown:
@@ -2960,13 +3167,19 @@ class Installation:
             )
         if not targets:
             raise ValueError("ctrl_names was given but empty -- nothing to save to.")
+        return targets
 
-        targets_id = id is not None and not isinstance(id, tuple)
-        targets_range = id is not None and isinstance(id, tuple)
+    @staticmethod
+    def _check_save_id(id, overwrite: bool) -> None:
+        """Check a save's `id` (an id or a range) and `overwrite`.
 
-        if targets_id and not (1 <= id <= 250):
+        Raises:
+            ValueError: If the id or range is out of bounds, or
+                `overwrite` is set without one.
+        """
+        if id is not None and not isinstance(id, tuple) and not (1 <= id <= 250):
             raise ValueError(f"Preset ids must be 1-250, got {id}.")
-        if targets_range:
+        if isinstance(id, tuple):
             start_id, stop_id = id
             if not (1 <= start_id < stop_id <= 251):
                 raise ValueError(
@@ -2980,34 +3193,78 @@ class Installation:
                 "to pick any free slot."
             )
 
-        if prepend_layout:
-            if self.curr_layout is None:
-                raise ValueError(
-                    "prepend_layout=True but no layout is currently staged -- "
-                    "call set_layout('layout_name') earlier in the chain, or "
-                    "pass prepend_layout=False."
-                )
-            full_name = f"{self.curr_layout}:{name}"
-        else:
-            full_name = name
+    @staticmethod
+    def _check_preset_name(full_name: str, prefixed: bool = False) -> None:
+        """Refuse a preset name over WLED's 32-byte limit.
 
-        # WLED's savePreset() silently truncates "n" to 32 UTF-8 bytes; refuse instead.
+        WLED's `savePreset()` truncates longer names silently.
+
+        Args:
+            full_name: The name as it will be saved.
+            prefixed: Whether it carries a layout prefix, for the message.
+
+        Raises:
+            ValueError: If it's over 32 UTF-8 bytes.
+        """
         name_bytes = len(full_name.encode("utf-8"))
         if name_bytes > 32:
             raise ValueError(
                 f"{full_name!r} is {name_bytes} bytes, over WLED's 32-byte "
                 f"limit for the preset 'n' field ({name_bytes - 32} byte(s) "
                 f"too long) -- firmware truncates this silently. Shorten "
-                f"the name" + (" or the layout name" if prepend_layout else "") + "."
+                f"the name" + (" or the layout name" if prefixed else "") + "."
             )
 
-        identity_keys = [self.identity_by_ctrl[n].key for n in targets]
-        # The store file is shared with other installations: re-read it, and
-        # only ever consult this installation's controllers' records.
+    @staticmethod
+    def _per_preset(field_name: str, value: Union[int, list[int]], count: int) -> list[int]:
+        """Expand a playlist timing to one value per preset.
+
+        Args:
+            field_name: `"dur"` or `"transition"`, for messages.
+            value: One value for every preset, or a list of them.
+            count: How many presets the playlist has.
+
+        Returns:
+            One value per preset.
+
+        Raises:
+            ValueError: If a list's length doesn't match, or a value isn't
+                a whole number 0 or more.
+        """
+        values = [value] * count if isinstance(value, int) else list(value)
+        if len(values) != count:
+            raise ValueError(
+                f"{field_name} has {len(values)} values for {count} presets -- give "
+                f"one per preset, or a single value for all."
+            )
+        if any(not isinstance(v, int) or v < 0 for v in values):
+            raise ValueError(
+                f"{field_name} values are whole numbers of 100 ms, 0 or more; got {values}."
+            )
+        return values
+
+    def _resolve_save_id(self, id, overwrite: bool, targets: list[str], exclude=()) -> int:
+        """Pick the preset id a save writes to.
+
+        Re-reads the synced-preset store, and only consults this
+        installation's controllers' records in it.
+
+        Args:
+            id: A preset id, a `(start, stop)` range, or `None` for any.
+            overwrite: Whether an occupied id may be replaced.
+            targets: The controllers saved to.
+            exclude: Ids never picked from a range.
+
+        Returns:
+            The preset id.
+
+        Raises:
+            ValueError: If a specific id is occupied without `overwrite`,
+                or no id is available.
+        """
         self._synced_presets.load()
         own_keys = list(self.ctrl_by_identity_key)
-
-        if targets_id:
+        if id is not None and not isinstance(id, tuple):
             populated_elsewhere = [
                 n for n in targets if id in self._ctrl[n]._populated_preset_slots
             ]
@@ -3016,85 +3273,95 @@ class Installation:
                     f"Preset id {id} is already in use on {populated_elsewhere} -- "
                     f"pass overwrite=True to replace it."
                 )
-            _id = id
-        else:
-            candidate_space = range(*id) if targets_range else range(1, 251)
-            if not overwrite:
-                available = sorted(
-                    i for i in self._available_preset_sync_slots(targets)
-                    if i in candidate_space and not self._synced_presets.is_synced(i, own_keys)
+            return id
+        candidate_space = [i for i in (range(*id) if id else range(1, 251)) if i not in exclude]
+        if not overwrite:
+            available = sorted(
+                i for i in self._available_preset_sync_slots(targets)
+                if i in candidate_space and not self._synced_presets.is_synced(i, own_keys)
+            )
+            if not available:
+                raise ValueError(
+                    f"No preset id free across {targets} in "
+                    f"{'range ' + str(id) if id else 'the full 1-250 space'} -- "
+                    f"pass overwrite=True to reuse an already-occupied, non-synced id."
                 )
-                if not available:
-                    raise ValueError(
-                        f"No preset id free across {targets} in "
-                        f"{'range ' + str(id) if targets_range else 'the full 1-250 space'} -- "
-                        f"pass overwrite=True to reuse an already-occupied, non-synced id."
-                    )
-                _id = available[0]
-            else:
-                unsynced = [
-                    i for i in candidate_space if not self._synced_presets.is_synced(i, own_keys)
-                ]
-                if not unsynced:
-                    raise ValueError(
-                        f"Every id in {id} is already Installation-synced -- nothing "
-                        f"left to claim. Use clear_synced_store({id}) first if you "
-                        f"want to redo some of them."
-                    )
-                _id = unsynced[0]
+            return available[0]
+        unsynced = [i for i in candidate_space if not self._synced_presets.is_synced(i, own_keys)]
+        if not unsynced:
+            raise ValueError(
+                f"Every id in {id} is already Installation-synced -- nothing "
+                f"left to claim. Use clear_synced_store({id}) first if you "
+                f"want to redo some of them."
+            )
+        return unsynced[0]
 
-        existing = self._synced_presets.devices_for(_id, own_keys)
+    def _warn_diverged_name(self, caller: str, _id: int, name: str, targets: list[str]) -> None:
+        """Warn if a save leaves an id under two names in this installation.
+
+        That's when the id is recorded under another name on this
+        installation's controllers that the save doesn't target.
+        """
+        identity_keys = {self.identity_by_ctrl[n].key for n in targets}
+        existing = self._synced_presets.devices_for(_id, self.ctrl_by_identity_key)
         stale = {
             k: e for k, e in existing.items()
-            if k not in identity_keys and e["name"] != full_name
+            if k not in identity_keys and e["name"] != name
         }
         if stale:
             stale_ctrls = sorted(self.ctrl_by_identity_key.get(k, k) for k in stale)
             warnings.warn(
-                f"sync_save(): preset id {_id} is recorded as "
+                f"{caller}(): preset id {_id} is recorded as "
                 f"{sorted({e['name'] for e in stale.values()})} on {stale_ctrls}, which "
-                f"this call doesn't target -- writing {full_name!r} here will leave "
+                f"this call doesn't target -- writing {name!r} here will leave "
                 f"those controllers with a diverged name for the same id.",
                 RuntimeWarning,
+                stacklevel=3,
             )
 
-        needs_presync = any(
+    async def _presync_preset_loads(self, targets: list[str]) -> None:
+        """Push a staged `ps`/`pl` on its own, before a save.
+
+        WLED applies a preset load asynchronously, so a save in the same
+        request would race it; and it handles a `ps` instead of a
+        `playlist` in the same request.
+        """
+        if any(
             "ps" in self._ctrl[n].state._updated or "pl" in self._ctrl[n].state._updated
             for n in targets
-        )
-        if needs_presync:
+        ):
             await self.sync()
 
-        for n in targets:
-            self._ctrl[n].set_state_kwargs(
-                psave=_id, n=full_name, sb=save_segment_bounds, ib=save_brightness
-            )
-        await self._sync(save={"id": _id, "name": full_name})
+    def _warn_unsaved(
+        self, caller: str, _id: int, name: str, targets: list[str], playlist: bool = False
+    ) -> None:
+        """Warn about targets whose presets don't show the save.
 
+        Args:
+            caller: The saving method's name, for the message.
+            _id: The preset id saved.
+            name: The name saved.
+            targets: The controllers saved to.
+            playlist: Whether the save was a playlist, which the preset
+                must then be.
+        """
         mismatched = [
             n for n in targets
             if self._ctrl[n].presets.get(_id) is None
-            or self._ctrl[n].presets[_id].n != full_name
+            or self._ctrl[n].presets[_id].n != name
+            or (playlist and not self._ctrl[n].presets[_id].is_playlist)
         ]
         if mismatched:
             warnings.warn(
-                f"sync_save(): preset {_id} didn't show up as {full_name!r} in "
-                f"presets.json on {mismatched} within a few seconds of saving -- "
-                f"the save may not have landed, or the controller renamed it. "
-                f"Check that controller's actual presets.json before saving "
+                f"{caller}(): preset {_id} didn't show up as "
+                + ("a playlist named " if playlist else "")
+                + f"{name!r} in presets.json on {mismatched} within a few seconds of "
+                f"saving -- the save may not have landed, or the controller renamed "
+                f"it. Check that controller's actual presets.json before saving "
                 f"again into this id range.",
                 RuntimeWarning,
+                stacklevel=3,
             )
-
-        layouts = {}
-        if save_segment_bounds:
-            for n in targets:
-                rec = self._preset_layout_record(self._ctrl[n])
-                if rec is not None:
-                    layouts[self.identity_by_ctrl[n].key] = rec
-        self._synced_presets.mark_synced(_id, full_name, identity_keys, layouts)
-
-        logger.info("Saved %r to preset id %s on %d controller(s): %s", full_name, _id, len(targets), targets)
 
     def sync_coverage(self) -> dict:
         """Report which controllers are missing each synced preset.
@@ -4323,8 +4590,10 @@ class Installation:
                 seconds is `5 * 10`). Defaults to unchanged.
             tt (optional): Crossfade time for this call only, in 100 ms
                 units (5 seconds is `5 * 10`). Defaults to unchanged.
-            ps (optional): Preset id to load. Defaults to unchanged.
-            pl (optional): Playlist id to start. Defaults to unchanged.
+            ps (optional): Preset id to load; a playlist preset starts
+                its playlist. Defaults to unchanged.
+            playlist (optional): A playlist to start now, unsaved (see
+                `State.playlist`). Defaults to none.
             psave (optional): Save the current state to this preset id.
                 Defaults to no save; prefer `sync_save()`.
             n (optional): Name for a `psave`. Defaults to none.

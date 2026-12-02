@@ -42,6 +42,31 @@ segment names and tags follow it straight away, with no `set_layout()`
 call. wled-conductor doesn't see a preset loaded from the
 WLED app or a playlist, so the layout isn't updated then.
 
+## Cycle presets with a playlist
+
+A WLED playlist steps through presets on a timer, on the controller
+itself, so it keeps going with no Python running. Save the looks first,
+then a playlist of their ids:
+
+```python
+--8<-- "docs/examples/sharing.py:playlist"
+```
+
+[`sync_save_playlist()`][wled_conductor.installation.Installation.sync_save_playlist]
+saves the playlist under one id on every controller, choosing the id the
+way `sync_save()` does. `dur` and `transition` are in 100 ms units, as
+one value for every preset or a list with one per preset. `repeat=0`
+loops forever; a count plays the list that many times and then loads the
+`end` preset. Each preset in the playlist must already exist on every
+controller, and should be a synced one: each controller plays its own
+preset under each id.
+
+Saving also starts the playlist, on every controller at once. Each
+controller then times it with its own clock, so over hours they drift
+apart a little. Loading the playlist's preset on every controller starts
+them in step again. To try a playlist without saving it, start it
+directly with `state(playlist={"ps": [4, 20], "dur": 600})`.
+
 ## Bring a new controller up to date
 
 When a controller joins later, it has none of the synced presets.
@@ -169,5 +194,6 @@ need no fix; a controller whose firmware lacks one just raises.
   firmware differences, and limits
 - [Your data on disk](../concepts/data.md#synced-presets-and-palettes)
 - API: [`sync_save()`][wled_conductor.installation.Installation.sync_save],
+  [`sync_save_playlist()`][wled_conductor.installation.Installation.sync_save_playlist],
   [`push_palette()`][wled_conductor.installation.Installation.push_palette],
   [`palette_sync`][wled_conductor.palette_sync]
