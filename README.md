@@ -57,14 +57,12 @@ pip install -e ".[docs]"   # + the docs site
 
 ## Documentation
 
-The full documentation is an MkDocs site in `docs/`:
+The full documentation is at **<https://kmix27.github.io/wled-conductor/>**. Start with
+[Getting started](https://kmix27.github.io/wled-conductor/getting-started/), which goes from controllers
+on the network to a whole-installation look.
 
-```bash
-mkdocs serve   # http://127.0.0.1:8000
-```
-
-Start with **Getting started** (`docs/getting-started.md`), which goes
-from controllers on the network to a whole-installation look.
+It's an MkDocs site built from `docs/`; preview it locally with
+`mkdocs serve`.
 
 ## Tests
 
@@ -78,11 +76,11 @@ That includes every example in the documentation, run from
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](https://github.com/kmix27/wled-conductor/blob/main/CONTRIBUTING.md).
 
 ## License
 
-MIT; see [LICENSE](LICENSE). The package includes data from other
+MIT; see [LICENSE](https://github.com/kmix27/wled-conductor/blob/main/LICENSE). The package includes data from other
 projects, credited where it is used:
 
 - The named colors (`xkcd_colors.py`) are the

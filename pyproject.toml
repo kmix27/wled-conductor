@@ -33,6 +33,12 @@ dependencies = [
     "aiohttp>=3.9",  # the live feed and serve_view()'s server
 ]
 
+[project.urls]
+Homepage = "https://github.com/kmix27/wled-conductor"
+Documentation = "https://kmix27.github.io/wled-conductor/"
+Source = "https://github.com/kmix27/wled-conductor"
+Issues = "https://github.com/kmix27/wled-conductor/issues"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0",

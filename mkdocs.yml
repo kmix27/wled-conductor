@@ -6,6 +6,9 @@ docs_dir: docs
 # Set by the Pages deploy workflow (.github/workflows/docs.yml); unset
 # locally, which leaves it empty.
 site_url: !ENV SITE_URL
+repo_url: https://github.com/kmix27/wled-conductor
+repo_name: kmix27/wled-conductor
+edit_uri: edit/main/docs/
 strict: true
 validation:
   omitted_files: warn
