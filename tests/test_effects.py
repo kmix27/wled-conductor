@@ -125,14 +125,17 @@ def test_generated_classes_record_release_ranges():
 
 def test_classes_carry_the_wled_docs_descriptions():
     assert "Displays rainbow colors along the whole strip." in effect_defs.Rainbow.__doc__
-    assert effect_defs.Rainbow.__doc__.startswith("Rainbow.\n\n    Displays")
-    assert effect_defs.RollingBalls.__doc__.startswith("Rolling Balls.\n\n    Flags: ⋮ 1D.")  # not on the page
+    # cleandoc(): Python 3.13+ strips docstring indentation, earlier versions keep it
+    assert inspect.cleandoc(effect_defs.Rainbow.__doc__).startswith("Rainbow.\n\nDisplays")
+    assert inspect.cleandoc(effect_defs.RollingBalls.__doc__).startswith(
+        "Rolling Balls.\n\nFlags: ⋮ 1D."  # not on the page
+    )
     assert "Like Chase but leaves trail of rainbow." in effect_defs.ChaseRainbow.__doc__
 
 
 def test_effect_docstrings_carry_flags():
-    assert "rocking to your tunes.\n\n    Flags: ▦ 2D, ♫ audio-reactive (frequency).\n\n    Args:" in (
-        effect_defs.Akemi.__doc__
+    assert "rocking to your tunes.\n\nFlags: ▦ 2D, ♫ audio-reactive (frequency).\n\nArgs:" in (
+        inspect.cleandoc(effect_defs.Akemi.__doc__)
     )
     assert "Flags: ⋮ 1D.\n" in effect_defs.Android.__doc__
     assert "Flags: ⋮ 1D, ▦ 2D." in effect_defs.Palette.__doc__
