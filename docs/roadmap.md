@@ -6,13 +6,15 @@ place.
 
 ## Before a public release
 
-- LICENSE, CI, CONTRIBUTING.
+- Create the public repository, then add its URLs: `[project.urls]` in
+  `pyproject.toml` (Homepage, Documentation, Issues) and `repo_url`,
+  `site_url` in `mkdocs.yml`.
 - Host the docs site (it builds locally with `mkdocs build`).
 - Publish to PyPI as `wled-conductor`. The name was unregistered when
-  last checked; recheck before publishing.
-- Sweep the tree for installation-specific references (real IPs, segment
-  and controller names). The test suite still uses the maintainer's
-  installation names (`t0`/`t1`, trunk/branch); the docs use the
+  last checked; recheck before publishing. The README's and Getting
+  started's `pip install wled-conductor` lines depend on it.
+- The test suite uses one real installation's names (`t0`/`t1`,
+  trunk/branch) as fixture data; the docs and docstrings use the
   generic pergola example.
 
 ## Design questions
@@ -358,19 +360,3 @@ place.
   and trips the unknown-field warning.
 - Pre-16 firmware paths: low priority while every controller moves to
   16+.
-
-## Maintainer's installation
-
-Specific to the maintainer's own hardware; not package work.
-
-- `lamp.json` is drafted but not copied into
-  `~/.wled_conductor/installations/`. Open: `columns` ends at 84 while
-  `single`/`split` end at 83 (a possible off-by-one), and `split`'s
-  `n=` values differ from its config names, so `set_layout("split")`
-  warns.
-- `scratch.ipynb`'s `TREE`/`TREE_UNNAMED` cells use the list form of
-  `named_segments` and raise; wrap each as `{"<layout_name>": [...]}`.
-- The house controllers (`h0`/`h1`/`h2`) wait on hardware work, then
-  need a `LayoutPlan`-based config built from real boundary data.
-- Confirm or fix the custom palette ids affected by the 16.0 renumbering.
-- Decide whether one installation should span the tree and the house.

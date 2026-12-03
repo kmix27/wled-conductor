@@ -4,48 +4,35 @@
 
 `wled_conductor` unifies multiple WLED controllers (ESP32/ESP8266) into one
 `Installation` addressable by name, tag, and boolean tag query. WLED's own
-UI/API is scoped to a single controller, but every real installation here
-spans more than one (a sycamore tree on two Dig-Octa Brainboard-32-8L
-controllers `t0`/`t1`; a house wired for two more, `h0`/`h1`, currently
-inactive). User docs: `docs/` (an MkDocs site: Getting started,
+UI/API is scoped to a single controller; an installation usually spans
+more than one. User docs: `docs/` (an MkDocs site: Getting started,
 Concepts, Guides, API). Internals: `docs/architecture.md`. Open work:
 `docs/roadmap.md`. Docstring and docs-site conventions:
-`docs/docstring-style.md`.
+`docs/docstring-style.md`. Contributor setup: `CONTRIBUTING.md`.
 
-## Environment — read before running anything
+Machine-specific notes (local paths, hardware, probe scripts) belong in
+a `CLAUDE.local.md` beside this file, which is gitignored.
 
-- Repo: `~/projects/wled/wled_conductor` (git, `main` branch, local commits
-  only, no remote configured). Commit author uses a GitHub noreply email
-  set via **local** (not global) `git config` — don't change it.
-- venv: `~/projects/wled/.venv` — **outside** this repo folder. VS Code's
-  `python.defaultInterpreterPath` is already pinned to it in
-  `.vscode/settings.json`. Requires Python 3.11+ (`pyproject.toml` pins
-  `wled>=0.17.0`, which needs 3.11+).
-- **Known gotcha:** Anaconda is also installed on this machine. A bare
-  `pytest` on `PATH` can resolve to Anaconda's copy (no `pytest-asyncio`)
-  even when `(.venv)` shows active in the prompt. Before trusting a test
-  run, confirm with `which python` / `which pytest` — both should resolve
-  inside `~/projects/wled/.venv`. If not: `pip install -e ".[dev]"` in
-  that venv.
-- **Run the real suite: `pytest`.** Baseline: 1123 passed, 0 failed,
-  0 skipped (the widget tests skip without `ipywidgets`/`matplotlib`
-  installed), in a few seconds -- `conftest.py` forces matplotlib's
-  headless Agg backend.
+## Environment
+
+- Python 3.11+ (`pyproject.toml` pins `wled>=0.17.0`, which needs 3.11+).
+  Work in a virtual environment with `pip install -e ".[dev]"`.
+- If another Python distribution (Anaconda, a system Python) is on
+  `PATH`, a bare `pytest` can resolve to a copy without
+  `pytest-asyncio`. Before trusting a test run, confirm `which python`
+  and `which pytest` both resolve inside the active venv.
+- **Run the real suite: `pytest`.** With the `[dev]` extras every test
+  runs (the widget tests skip without `ipywidgets`/`matplotlib`) and all
+  pass in seconds; `conftest.py` forces matplotlib's headless Agg
+  backend. Tests use simulated controllers and need no network.
 - **Docs site:** `pip install -e ".[docs]"`, then `mkdocs serve` (preview)
   or `mkdocs build` (strict — any warning, broken link or anchor fails
   it). Code shown on the site lives in `docs/examples/*.py` and is run by
   `tests/test_docs_examples.py`, printed output included; a behavior
   change that breaks an example fails the suite. Site rules:
   `docs/docstring-style.md`.
-- Hardware is directly reachable from this machine (`192.168.1.x`).
-  `wled_fleet_probe.py` (gitignored — read/modify it freely as a
-  live-hardware feedback loop, see `.gitignore` for the standing
-  exception) can be run straight against the real fleet when a change
-  needs real-hardware confirmation, not just the mocked test suite.
-  `wled_tree_probe.py` (also gitignored, same exception) is the venue
-  for live cause-and-effect experiments that write state: it only
-  touches the `tree` installation, restores what it changes, and
-  writes `wled_tree_report_<experiment>_<ts>.json`.
+- CI (`.github/workflows/ci.yml`) runs the suite on each supported
+  Python, the strict docs build, and a package build check.
 
 ## Working conventions
 
@@ -64,14 +51,13 @@ Concepts, Guides, API). Internals: `docs/architecture.md`. Open work:
   where…", dates, or roadmap labels — and no compatibility code for
   earlier development states.
 - **History lives in git.** Write descriptive commit messages — what
-  changed and why, not just what. Project history from before this repo
-  became the record (bug hunts, rejected designs, real-hardware findings)
-  is archived in the "LED installations" Claude project on claude.ai —
-  if you need a specific past finding, ask the user to pull it rather
-  than guessing or re-deriving it.
+  changed and why, not just what.
 - **Docstrings follow `docs/docstring-style.md` exactly.** A new or
   changed function/field/module ships docstrings in that style in the
-  same commit, not as a separate pass.
+  same commit, not as a separate pass. Examples in docs and docstrings
+  use the generic pergola installation (controllers `p0`/`p1`, parts
+  such as `post` and `beam`), never a real installation's names, and
+  documentation IP addresses (`192.0.2.x`).
 - **Verification bar for "I fixed a bug":** run the suite against the
   edited tree, and when the claim is "this was actually broken," also
   reproduce the failure against the pre-fix code (revert-and-confirm-fail)
@@ -90,16 +76,14 @@ Concepts, Guides, API). Internals: `docs/architecture.md`. Open work:
 - **Config is user data, not package code, and never goes in this repo:**
   installation configs live in `~/.wled_conductor/installations/<name>.json`;
   device-facts state lives in `~/.wled_conductor/device_state.json`.
-- **Open-sourcing is an eventual intent, not yet done.** Don't assume the
-  tree is clean of user-specific references (real IPs, install names);
-  see `docs/roadmap.md`'s open-sourcing section.
 
 ## Package layout
 
 ```
 wled_conductor/
 ├── pyproject.toml
-├── README.md
+├── README.md, CONTRIBUTING.md, LICENSE
+├── .github/workflows/ci.yml
 ├── src/wled_conductor/
 │   ├── __init__.py       # public API surface
 │   ├── colors.py         # Color (incl. hex), CVal, RGB, CTemp, LEDUtils, ColorUtils

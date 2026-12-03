@@ -1,14 +1,15 @@
 __pycache__/
+*.pyc
 *.egg-info/
 .pytest_cache/
-*.pyc
+/build/
+/dist/
+/site/
+.venv/
 .vscode/
 .ipynb_checkpoints
-/notebooks/
-wled_fleet_probe.py
-wled_fleet_report_*.json
-wled_tree_probe.py
-wled_tree_report_*.json
-.DS_store
-/docs/project_archive_ref/
-/site/
+.DS_Store
+
+# Personal, per-clone files
+CLAUDE.local.md
+.claude/settings.local.json

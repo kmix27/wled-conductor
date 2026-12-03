@@ -50,7 +50,7 @@ groups. wled-conductor creates those.
 Install the package (Python 3.11+):
 
 ```bash
-pip install -e ".[widgets]"   # from a clone; [widgets] adds the notebook tools
+pip install "wled-conductor[widgets]"   # [widgets] adds the notebook tools
 ```
 
 ## 2. Connect

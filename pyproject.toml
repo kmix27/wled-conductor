@@ -1,14 +1,32 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]  # 77: PEP 639 license fields
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "wled-conductor"
-version = "0.1.2"
+version = "0.1.0"
 description = "Turn every WLED controller in an LED installation into one instrument: named parts, tag queries, layouts, synced presets and palettes."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Kyle" }]
 keywords = ["wled", "led", "addressable-led", "ws2812", "lighting", "installation", "esp32", "esp8266"]
 requires-python = ">=3.11"  # wled>=0.17 needs 3.11
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Framework :: AsyncIO",
+    "Framework :: Jupyter",
+    "Topic :: Home Automation",
+    "Topic :: System :: Hardware",
+    "Typing :: Typed",
+]
 dependencies = [
     "wled>=0.17.0",
     "numpy>=1.24",
@@ -41,7 +59,7 @@ widgets = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-wled_conductor = ["static/*.html"]  # serve_view()'s page
+wled_conductor = ["static/*.html", "py.typed"]  # serve_view()'s page; PEP 561 marker
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -131,4 +131,4 @@ __all__ = [
     "APIRoutes"
 ]
 
-__version__ = "0.1.2"
+__version__ = "0.1.0"
