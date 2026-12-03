@@ -27,21 +27,21 @@ rebuilt from their sidecars if it goes missing, so a folder can be
 moved, shared or deleted whole.
 
 ```json
-{"schema": 1, "id": "20261027-203558-123", "installation": "tree",
+{"schema": 1, "id": "20261027-203558-123", "installation": "pergola",
  "label": "rain", "started_at": "2026-10-28T03:35:58.123+00:00",
  "seconds": 10.0, "fps": null, "layout": "string",
  "look_hash": "3f9c0a1b2d4e5f60", "repeat": 0,
  "view": {"name": "columns", "strokes": [...]},
- "runs": {"t0.pin0.trunk": {"ctrl": "t0", "start": 0, "stop": 40}},
- "controllers": {"t0": {"key": "mac:aabbccddeeff", "ver": "16.0.1",
-   "led_count": 1040, "pixels": 520, "stride": 2, "frames": 190,
-   "layout": "string", "segment_names": {"0": "trunk"},
+ "runs": {"p0.pin16.post": {"ctrl": "p0", "start": 0, "stop": 40}},
+ "controllers": {"p0": {"key": "mac:aabbccddeeff", "ver": "16.0.1",
+   "led_count": 400, "pixels": 400, "stride": 1, "frames": 190,
+   "layout": "string", "segment_names": {"0": "post"},
    "push": {"at": "...", "kind": "sync", "command": {...}},
    "output": {"gamma": {...}, "led": {...}, "buses": [...]},
    "effects": {"Rainbow": {"name": "Rainbow", "params": {"size":
      {"slot": "ix", "label": "Size", "kind": "slider", "max": 255,
       "default": 128}, ...}}}}},
- "states": [{"t": 0.0, "ctrl": "t0", "state": {...}, "hash": "...",
+ "states": [{"t": 0.0, "ctrl": "p0", "state": {...}, "hash": "...",
    "look": [{"id": 0, "fx": {...}, "pal": {"key": "Lava", ...,
      "stops": [[0, 0, 0, 0], ...]}, "col": [...],
      "canonical": {"fx": "Rainbow", "relevance": "declared",

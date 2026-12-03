@@ -125,7 +125,7 @@ class Installation:
 
     Build one with `Installation.create()` (from a config dict) or
     `Installation.load()` (from a config file). Each connected controller
-    is also an attribute named after its config key (`inst.h0`).
+    is also an attribute named after its config key (`inst.p0`).
 
     Methods that take segment selectors resolve them across every
     controller: `seg_kwd` (name substring, or a list of them),
@@ -352,7 +352,7 @@ class Installation:
         tests. For a saved installation, `load()` is the usual entry point.
 
         Args:
-            ctr_conf: A config dict, e.g. `{"h0": {"ip": ...,
+            ctr_conf: A config dict, e.g. `{"p0": {"ip": ...,
                 "named_segments": {"strings": [...]}}, ...}`, or an
                 `InstallationConfig`. `named_segments` must be a
                 `{layout_name: [entries]}` dict; other per-controller keys
@@ -708,7 +708,7 @@ class Installation:
         """Record the same boundary label at the same index on every bus.
 
         For controllers whose strings share one physical pattern (e.g. every
-        string of a tree runs trunk then branch). `index` is local to each
+        string of a pergola runs up a post, then along a beam). `index` is local to each
         bus (its first pixel is 0) and resolved from bus geometry
         (`Device.buses`), not through segments, so the result doesn't
         depend on which layout is applied. Fetches `device.buses` first if
@@ -839,7 +839,7 @@ class Installation:
         Every marker belongs to one side of the cut it makes: a
         `<stem>_start` pixel to the region after it, a `<stem>_end` pixel
         to the region before it. So the regions never overlap, and
-        `trunk_end` at 49 on a 100-LED bus gives `trunk` 0-49 and
+        `post_end` at 49 on a 100-LED bus gives `post` 0-49 and
         `unnamed` 50-99. A region is named by its own markers, the
         `_start` that opens it and the `_end` that closes it; the bus's
         own first and last pixel bound it where no marker does (so this
@@ -938,7 +938,7 @@ class Installation:
         `"<ctr_name>_s<i>_<region>"`, where `<i>` is the bus's position in
         ascending `start` order (the order strings are configured in
         WLED), not its GPIO pin. Names are unique but share the region
-        word, so `seg(seg_kwd="trunk")` works across controllers.
+        word, so `seg(seg_kwd="post")` works across controllers.
         Produces one non-overlapping partition per bus and never touches a
         live device (beyond fetching buses if needed).
 
@@ -998,7 +998,7 @@ class Installation:
         Primaries are tagged `{"primary"}` with `bm=0` (so a switch never
         inherits a previous overlay's blend mode); overlays are tagged
         `{"overlay"}` with `overlay_bm`. Substring matching means
-        `seg_kwd="trunk"` also matches `"..._trunk_overlay"`; add
+        `seg_kwd="post"` also matches `"..._post_overlay"`; add
         `seg_tags=["overlay"]` (or exclude it) to disambiguate. Ids restart
         at 0 per pattern, and each overlay gets the id right after what it
         covers, since ascending id is WLED's bottom-to-top compositing
@@ -1431,7 +1431,7 @@ class Installation:
             ```python
             await inst.set_layout("boundary_string_overlay") \\
                 .seg(seg_kwd="overlay", fx=glitter_id) \\
-                .seg(seg_kwd="trunk", fx=rainbow_id) \\
+                .seg(seg_kwd="post", fx=rainbow_id) \\
                 .sync()
 
             await inst.set_layout("layout_a", "device_1") \\
@@ -1677,7 +1677,7 @@ class Installation:
         """List the physical runs recorded boundaries cut each bus into.
 
         A run is one boundary-to-boundary stretch of one bus, named after
-        the labels' stem (see `runs`), e.g. `"t0.pin0.trunk"`. The same
+        the labels' stem (see `runs`), e.g. `"p0.pin16.post"`. The same
         partition `generate_layouts()` builds its `"boundary"` layout
         from, but independent of any layout. A bus with no interior
         boundaries is one `"unnamed"` run. Fetches buses first if
@@ -1865,7 +1865,7 @@ class Installation:
             ```python
             from wled_conductor import Drawing
 
-            await inst.bind_view("house", Drawing.from_svg("house.svg"))
+            await inst.bind_view("street", Drawing.from_svg("pergola.svg"))
             ```
 
         See Also:
@@ -1942,7 +1942,7 @@ class Installation:
         Example:
             ```python
             await inst.edit_view("street")        # fix a view's strokes
-            await inst.edit_view("house", new=True)  # draw one from nothing
+            await inst.edit_view("garden", new=True)  # draw one from nothing
             ```
 
         See Also:
@@ -2234,7 +2234,7 @@ class Installation:
         Example:
             ```python
             server = await inst.serve_view()  # opens a browser tab
-            server.url  # 'http://127.0.0.1:53817/view/tree'
+            server.url  # 'http://127.0.0.1:53817/view/pergola'
             await server.stop()
             ```
 
@@ -2570,9 +2570,9 @@ class Installation:
 
         Example:
             ```python
-            await inst.ruler_sweep("t0", seg_id=0, step=15, dwell=1.5)
-            # note where the lit pixel crosses the branch fork, then:
-            await inst.mark_boundary("t0", "branch_fork", 47, seg_id=0)
+            await inst.ruler_sweep("p0", seg_id=0, step=15, dwell=1.5)
+            # note where the lit pixel reaches the top of the post, then:
+            await inst.mark_boundary("p0", "post_end", 47, seg_id=0)
             ```
 
         See Also:
@@ -2640,7 +2640,7 @@ class Installation:
 
         Example:
             ```python
-            idx = await inst.bisect_boundary("t0", "branch_fork", seg_id=0)
+            idx = await inst.bisect_boundary("p0", "post_end", seg_id=0)
             ```
 
         See Also:
@@ -2724,7 +2724,7 @@ class Installation:
 
         Example:
             ```python
-            display(inst.boundary_slider("t0", seg_id=0))
+            display(inst.boundary_slider("p0", seg_id=0))
             ```
 
         See Also:
@@ -4041,8 +4041,8 @@ class Installation:
         """Resolve segment selectors to segment ids, grouped by controller.
 
         Every filter narrows the same set of named segments (`seg_idx`),
-        combined with AND: `seg_kwd="trunk", seg_tags=["overlay"]` matches
-        names containing "trunk" that also carry the "overlay" tag.
+        combined with AND: `seg_kwd="post", seg_tags=["overlay"]` matches
+        names containing "post" that also carry the "overlay" tag.
 
         Args:
             seg_kwd: A name substring, or a list matching names containing
@@ -4050,7 +4050,7 @@ class Installation:
             seg_tags: Tags to match, per `tag_mode`.
             tag_mode: `"any"` (at least one of `seg_tags`) or `"all"`.
             where_tags: A boolean tag expression, e.g.
-                `"(trunk | branch) & even & !overlay"` (see `tag_query`).
+                `"(post | beam) & even & !overlay"` (see `tag_query`).
                 A superset of what `seg_tags`/`tag_mode` can express.
             exclude_kwd: Drop names containing this substring (the name
                 analog of `!tag`, which `where_tags` can't express).
@@ -4219,7 +4219,7 @@ class Installation:
 
         Example:
             ```python
-            inst.add_tag_where("canopy", where_tags="branch & (upper | mid)",
+            inst.add_tag_where("street", where_tags="p0 & (s0 | s1)",
                                persist=True)
             ```
 
@@ -4411,7 +4411,7 @@ class Installation:
             seg_tags: Tags to match, per `tag_mode`.
             tag_mode: `"any"` (at least one of `seg_tags`) or `"all"`.
             where_tags: A boolean tag expression, e.g.
-                `"(trunk | branch) & !overlay"` (see `tag_query`).
+                `"(post | beam) & !overlay"` (see `tag_query`).
             exclude_kwd: Drop names containing this substring.
 
         Returns:
@@ -4477,7 +4477,7 @@ class Installation:
             seg_tags: Tags to match, per `tag_mode`.
             tag_mode: `"any"` (at least one of `seg_tags`) or `"all"`.
             where_tags: A boolean tag expression, e.g.
-                `"(trunk | branch) & !overlay"` (see `tag_query`).
+                `"(post | beam) & !overlay"` (see `tag_query`).
             exclude_kwd: Drop names containing this substring.
             on (optional): Turn the segment on or off. Defaults to
                 unchanged.

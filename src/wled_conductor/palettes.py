@@ -653,7 +653,7 @@ def _row_fix(group: Mapping[str, PaletteGradient], catalogs: Mapping[str, "Palet
 def _merge(values: Mapping[str, object]) -> list[str]:
     """Return one value if every controller agrees, else a line per value.
 
-    Controllers that agree share a line: `["t0, t2: 200", "t1: 255"]`.
+    Controllers that agree share a line: `["p0, p2: 200", "p1: 255"]`.
     """
     by_value: dict[object, list[str]] = {}
     for c, v in values.items():

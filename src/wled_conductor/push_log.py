@@ -18,7 +18,7 @@ so old files are safe to delete.
 {"schema": 1, "at": "2026-10-22T18:53:06.569894+00:00", "kind": "sync_save",
  "layout": "string", "save": {"id": 63, "name": "ps_rain_01"},
  "summary": "fx=PSSpray1D(speed=100, ...), pal=Icefire",
- "controllers": {"t0": {"key": "mac:aabbccddeeff", "ver": "16.0.1",
+ "controllers": {"p0": {"key": "mac:aabbccddeeff", "ver": "16.0.1",
    "layout": "string", "command": {...}, "state": {...}}}}
 ```
 

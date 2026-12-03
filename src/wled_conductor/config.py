@@ -17,16 +17,16 @@ as authored, and `tags` (sorted; omitted when empty).
 {
   "schema": 1,
   "controllers": {
-    "t0": {
+    "p0": {
       "ip": "192.0.2.10",
       "named_segments": {
         "split": [
-          {"name": "t0_trunk", "id": 0, "start": 0, "stop": 150, "rev": true},
-          {"name": "t0_top", "id": 1, "start": 150, "stop": 260, "tags": ["x"]}
+          {"name": "p0_post", "id": 0, "start": 0, "stop": 150, "rev": true},
+          {"name": "p0_beam", "id": 1, "start": 150, "stop": 260, "tags": ["x"]}
         ]
       }
     },
-    "h0": {"ip": "192.0.2.20", "enabled": false, "named_segments": {}}
+    "p2": {"ip": "192.0.2.12", "enabled": false, "named_segments": {}}
   }
 }
 ```
@@ -51,7 +51,7 @@ Example:
     Import a config dict without contacting any controller:
 
     ```python
-    InstallationConfig.from_dict(CFG).save("tree")
+    InstallationConfig.from_dict(CFG).save("pergola")
     ```
 """
 
@@ -141,7 +141,7 @@ def list_names(directory: Optional[Path] = None) -> list[str]:
 
 
 # The string-index stem, e.g. "s2": literal "s" followed by a digit run.
-# Controller/house stems ("t0", "h1", ...) look the same shape but must
+# Controller stems ("p0", "p1", ...) look the same shape but must
 # not contribute parity -- see stem_tags().
 _STEM_INDEX_RE = re.compile(r"^s(\d+)$")
 
@@ -149,10 +149,10 @@ _STEM_INDEX_RE = re.compile(r"^s(\d+)$")
 def stem_tags(name: str) -> set[str]:
     """Derive auto-tags from a segment name's underscore-separated stems.
 
-    Every stem becomes a tag (`"t0_s2_upper_branch"` gives `{"t0", "s2",
-    "upper", "branch"}`), and the `"s<N>"` string-index stem also adds
+    Every stem becomes a tag (`"p0_s2_street_beam"` gives `{"p0", "s2",
+    "street", "beam"}`), and the `"s<N>"` string-index stem also adds
     `"even"` or `"odd"` from its digits. Other `<letters><digits>` stems
-    (controller names like `"t0"`/`"h1"`) become plain tags only: a
+    (controller names like `"p0"`/`"p1"`) become plain tags only: a
     controller's own trailing digit says nothing about a segment's string
     index. Every layout entry the package authors carries these tags
     (`Installation.generate_layouts()`, `LayoutPlan`), and
@@ -464,7 +464,7 @@ class InstallationConfig:
 
         Example:
             ```python
-            cfg = InstallationConfig.load("tree")
+            cfg = InstallationConfig.load("pergola")
             cfg.rebuild_stem_tags()
             cfg.save()
             ```

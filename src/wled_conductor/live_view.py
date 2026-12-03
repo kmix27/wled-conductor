@@ -12,8 +12,8 @@ Views are user data, kept in the installation config under `"views"`:
 "views": {
   "columns": {
     "strokes": [
-      {"run": "t0.pin0.trunk", "start": [0, 0], "end": [0, 40]},
-      {"run": "t0.pin0.mid_branch", "start": [0, 40], "end": [0, 80]}
+      {"run": "p0.pin16.post", "start": [0, 0], "end": [0, 40]},
+      {"run": "p0.pin16.beam", "start": [0, 40], "end": [0, 80]}
     ]
   }
 }
@@ -69,7 +69,7 @@ class Stroke:
     """A straight line in drawing coordinates bound to one run."""
 
     run: str
-    """The run's id (`Run.id`), e.g. `"t0.pin0.trunk"`."""
+    """The run's id (`Run.id`), e.g. `"p0.pin16.post"`."""
     start: tuple[float, float]
     """Where the run's first (lowest-index) LED end of the line is."""
     end: tuple[float, float]

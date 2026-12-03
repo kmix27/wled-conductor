@@ -29,16 +29,16 @@ A tab opens the page at `/view/<installation>` and a WebSocket at
   `moved_to`, the newer server's page, when one replaced it).
 
 ```json
-{"type": "view", "installation": "tree", "view": "columns",
+{"type": "view", "installation": "pergola", "view": "columns",
  "bounds": [[-4.8, -4.8], [84.8, 84.8]],
- "controllers": [{"name": "t0", "led_count": 1040, "stride": 2,
+ "controllers": [{"name": "p0", "led_count": 400, "stride": 1,
    "frame": true, "state": true, "layout": "string",
    "applied": "string"}],
- "runs": {"t0.pin0.trunk": {"ctrl": 0, "start": 0, "stop": 40}},
- "strokes": [{"run": "t0.pin0.trunk", "start": [0, 0], "end": [0, 40]}],
- "segments": [{"ctrl": 0, "id": 0, "name": "trunk", "start": 0,
+ "runs": {"p0.pin16.post": {"ctrl": 0, "start": 0, "stop": 40}},
+ "strokes": [{"run": "p0.pin16.post", "start": [0, 0], "end": [0, 40]}],
+ "segments": [{"ctrl": 0, "id": 0, "name": "post", "start": 0,
    "stop": 40, "on": true, "fx": "Rainbow", "pal": "Lava"}],
- "labels": [{"ctrl": 0, "name": "trunk", "at": [0, 20], "angle": 90}],
+ "labels": [{"ctrl": 0, "name": "post", "at": [0, 20], "angle": 90}],
  "edges": [[[-1.5, 0], [1.5, 0]]]}
 ```
 
@@ -76,11 +76,11 @@ message carries the strokes bound so far, the bounds of the whole
 drawing, and the binding's controllers.
 
 ```json
-{"type": "binding", "active": true, "name": "house", "session": 3, "step": 1,
+{"type": "binding", "active": true, "name": "street", "session": 3, "step": 1,
  "lines": [[[0, 0], [0, 40]], [[60, 40], [0, 40]]],
- "bound": [{"line": 0, "run": "h0.pin0.post", "start_end": 0}],
+ "bound": [{"line": 0, "run": "p0.pin16.post", "start_end": 0}],
  "skipped": [],
- "current": {"run": "h0.pin0.beam", "ctrl": 0, "start": 40,
+ "current": {"run": "p0.pin16.beam", "ctrl": 0, "start": 40,
    "stop": 100, "len": 60, "number": 2, "stem": "beam"},
  "cut": null, "runs": 4, "done": 1, "lit": true, "paused": false, "saved": false,
  "message": "", "problems": ["not bound yet: [...]"]}
@@ -105,10 +105,10 @@ binding a drawing and recording; `bind_view()` from a notebook drops
 a draft, logging it.
 
 ```json
-{"type": "edit", "active": true, "name": "house", "session": 2, "step": 4,
- "lines": [{"run": "h0.pin0.post", "start": [0, 0], "end": [0, 40]},
+{"type": "edit", "active": true, "name": "street", "session": 2, "step": 4,
+ "lines": [{"run": "p0.pin16.post", "start": [0, 0], "end": [0, 40]},
            {"run": null, "start": [0, 40], "end": [60, 40]}],
- "free": ["h0.pin0.beam"], "saved": false, "undo": true, "redo": false,
+ "free": ["p0.pin16.beam"], "saved": false, "undo": true, "redo": false,
  "message": "", "problems": ["lines with no run, so not in the view: [1]", "..."]}
 ```
 

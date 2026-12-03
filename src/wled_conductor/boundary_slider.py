@@ -29,7 +29,7 @@ class BoundarySlider:
 
     Example:
         ```python
-        display(inst.boundary_slider("t0", seg_id=0))
+        display(inst.boundary_slider("p0", seg_id=0))
         ```
     """
 

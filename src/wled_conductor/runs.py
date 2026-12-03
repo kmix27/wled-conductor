@@ -2,8 +2,8 @@
 
 A run is the stretch of LEDs between two recorded boundaries on one
 physical bus (see `BoundaryIndexStore`), named after the boundary labels'
-stem: a bus marked `trunk_end` at 39 and `mid_branch_start`/`_end` at
-40/79 has the runs `trunk`, `mid_branch` and the unnamed rest. Runs are
+stem: a bus marked `post_end` at 39 and `beam_start`/`_end` at
+40/79 has the runs `post`, `beam` and the unnamed rest. Runs are
 derived from the boundary records, never stored, and they don't depend
 on segments, so they stay put across every layout switch. That makes
 them the anchor for anything physical: a live view binds its strokes to
@@ -42,9 +42,9 @@ class Run:
 
     @property
     def id(self) -> str:
-        """The run's id, `"<ctrl>.<pin>.<stem>"`, e.g. `"t0.pin0.trunk"`.
+        """The run's id, `"<ctrl>.<pin>.<stem>"`, e.g. `"p0.pin16.post"`.
 
-        Multi-pin buses join their pins with `-` (`"t0.pin12-13.trunk"`).
+        Multi-pin buses join their pins with `-` (`"p0.pin16-17.post"`).
         """
         return f"{self.ctrl}.{bus_label(self.bus)}.{self.stem}"
 

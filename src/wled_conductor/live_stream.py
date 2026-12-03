@@ -418,7 +418,7 @@ class ViewStream:
         Example:
             ```python
             rec = await stream.record(10, label="rain")
-            rec.frames("t0").shape  # (190, 520, 3)
+            rec.frames("p0").shape  # (190, 400, 3)
             ```
 
         See Also:

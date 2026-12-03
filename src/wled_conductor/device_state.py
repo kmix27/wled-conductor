@@ -25,13 +25,13 @@ each other with a stale copy.
   "devices": {
     "mac:aabbccddeeff": {
       "ip": "192.0.2.10",
-      "name": "t0",
+      "name": "p0",
       "applied": {
         "layout": "split",
         "at": "2026-09-11T02:14:05.123456+00:00",
         "fingerprint": "3f2a9c...",
         "entries": [
-          {"id": 0, "start": 0, "stop": 150, "n": "t0_trunk",
+          {"id": 0, "start": 0, "stop": 150, "n": "p0_post",
            "rev": false, "mi": false, "grp": 1, "spc": 0, "of": 0, "bm": 0}
         ]
       },

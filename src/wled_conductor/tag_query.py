@@ -17,8 +17,8 @@ error; it just never matches, like `seg_tags`.
 
 Example:
     ```python
-    query = parse_tag_query("(trunk | branch) & even & !overlay")
-    query.matches({"trunk", "even"})  # True
+    query = parse_tag_query("(post | beam) & even & !overlay")
+    query.matches({"post", "even"})  # True
     ```
 """
 
@@ -232,7 +232,7 @@ class _Parser:
 
 
 def _parse_not_trailing(expr: str, tokens: list[Token]) -> None:
-    """Raise a clearer error for a dangling trailing operator (`"trunk &"`)."""
+    """Raise a clearer error for a dangling trailing operator (`"post &"`)."""
     if len(tokens) >= 2 and tokens[-2].kind in ("AND", "OR", "NOT"):
         op_tok = tokens[-2]
         raise TagQuerySyntaxError(
@@ -295,7 +295,7 @@ def parse_tag_query(expr: str) -> TagQuery:
     """Parse a `where_tags` expression.
 
     Args:
-        expr: The expression, e.g. `"(trunk | branch) & !overlay"`.
+        expr: The expression, e.g. `"(post | beam) & !overlay"`.
 
     Returns:
         The parsed query.

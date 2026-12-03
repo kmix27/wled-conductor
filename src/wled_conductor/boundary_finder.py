@@ -9,7 +9,7 @@ these records.
 Boundaries are keyed by hardware identity (which controller,
 `DeviceIdentity`) and physical bus (which GPIO output, `BusIdentity`),
 never by segment: segments are rewritten by every `set_layout()`, while
-physical strings don't move. So the same label (e.g. `"trunk_end"`) on
+physical strings don't move. So the same label (e.g. `"post_end"`) on
 different strings never collides.
 """
 
@@ -111,14 +111,14 @@ class BoundaryIndexStore:
     {
       "mac:aabbccddeeff": {
         "ip": "192.0.2.10",
-        "name": "t0",
+        "name": "p0",
         "device_id": "...",
         "buses": {
           "pin:16": {
-            "boundaries": {"trunk_end": {"local": 41, "global": 41}}
+            "boundaries": {"post_end": {"local": 41, "global": 41}}
           },
           "pin:17": {
-            "boundaries": {"trunk_end": {"local": 12, "global": 141}}
+            "boundaries": {"post_end": {"local": 12, "global": 141}}
           }
         }
       }

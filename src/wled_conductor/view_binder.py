@@ -662,8 +662,8 @@ class BinderWidget:
     Example:
         ```python
         %matplotlib widget
-        drawing = Drawing.from_svg("house.svg")
-        await inst.bind_view("house", drawing, widget=True)
+        drawing = Drawing.from_svg("pergola.svg")
+        await inst.bind_view("street", drawing, widget=True)
         ```
     """
 
