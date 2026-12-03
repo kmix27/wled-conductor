@@ -33,6 +33,9 @@ a `CLAUDE.local.md` beside this file, which is gitignored.
   `docs/docstring-style.md`.
 - CI (`.github/workflows/ci.yml`) runs the suite on each supported
   Python, the strict docs build, and a package build check.
+  `.github/workflows/docs.yml` deploys the site to GitHub Pages on each
+  push to `main`, setting `site_url` (`!ENV SITE_URL` in `mkdocs.yml`;
+  unset locally) from the Pages base URL.
 
 ## Working conventions
 
@@ -83,7 +86,7 @@ a `CLAUDE.local.md` beside this file, which is gitignored.
 wled_conductor/
 ├── pyproject.toml
 ├── README.md, CONTRIBUTING.md, LICENSE
-├── .github/workflows/ci.yml
+├── .github/workflows/   # ci.yml (tests, docs build, package check), docs.yml (Pages deploy)
 ├── src/wled_conductor/
 │   ├── __init__.py       # public API surface
 │   ├── colors.py         # Color (incl. hex), CVal, RGB, CTemp, LEDUtils, ColorUtils

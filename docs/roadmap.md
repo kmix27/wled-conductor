@@ -7,15 +7,15 @@ place.
 ## Before a public release
 
 - Create the public repository, then add its URLs: `[project.urls]` in
-  `pyproject.toml` (Homepage, Documentation, Issues) and `repo_url`,
-  `site_url` in `mkdocs.yml`.
-- Host the docs site (it builds locally with `mkdocs build`).
+  `pyproject.toml` (Homepage, Documentation, Issues), `repo_url` in
+  `mkdocs.yml`, and absolute links in the README (PyPI doesn't resolve
+  its relative ones).
+- Turn on GitHub Pages (Settings > Pages > Source: GitHub Actions);
+  `.github/workflows/docs.yml` then deploys the site on each push to
+  `main`. Link the hosted site from the README and `[project.urls]`.
 - Publish to PyPI as `wled-conductor`. The name was unregistered when
   last checked; recheck before publishing. The README's and Getting
   started's `pip install wled-conductor` lines depend on it.
-- The test suite uses one real installation's names (`t0`/`t1`,
-  trunk/branch) as fixture data; the docs and docstrings use the
-  generic pergola example.
 
 ## Design questions
 

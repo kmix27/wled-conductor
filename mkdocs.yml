@@ -3,6 +3,9 @@ site_description: >-
   Turn several WLED controllers into one instrument: name every part of an
   LED installation, select it by name or tag, and drive it as a whole.
 docs_dir: docs
+# Set by the Pages deploy workflow (.github/workflows/docs.yml); unset
+# locally, which leaves it empty.
+site_url: !ENV SITE_URL
 strict: true
 validation:
   omitted_files: warn
