@@ -9,7 +9,7 @@ description = "Turn every WLED controller in an LED installation into one instru
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "Kyle" }]
+authors = [{ name = "Kyle Mix" }]
 keywords = ["wled", "led", "addressable-led", "ws2812", "lighting", "installation", "esp32", "esp8266"]
 requires-python = ">=3.11"  # wled>=0.17 needs 3.11
 classifiers = [
