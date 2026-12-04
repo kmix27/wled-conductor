@@ -6,11 +6,9 @@ place.
 
 ## Before a public release
 
-- Turn on GitHub Pages (Settings > Pages > Source: GitHub Actions);
-  `.github/workflows/docs.yml` then deploys the site on each push to
-  `main`.
-- Publish to PyPI as `wled-conductor`. The name was unregistered when
-  last checked; recheck before publishing. The README's and Getting
+- Publish 0.1.0 to PyPI: register `release.yml` as a pending trusted
+  publisher for `wled-conductor` on pypi.org (environment `pypi`), then
+  publish a GitHub Release tagged `v0.1.0`. The README's and Getting
   started's `pip install wled-conductor` lines depend on it.
 
 ## Design questions

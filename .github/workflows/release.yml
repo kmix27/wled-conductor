@@ -1,0 +1,55 @@
+name: Release
+
+# Publishes to PyPI when a GitHub Release is published. Uses PyPI trusted
+# publishing (no token): pypi.org has this repository, this workflow file
+# and the "pypi" environment registered as wled-conductor's publisher.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Check the release tag matches the package version
+        run: |
+          python - <<'PY'
+          import os, re, sys, tomllib
+          tag = os.environ["GITHUB_REF_NAME"]
+          version = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]
+          init = open("src/wled_conductor/__init__.py").read()
+          dunder = re.search(r'^__version__ = "([^"]+)"', init, re.M).group(1)
+          if tag != f"v{version}" or dunder != version:
+              sys.exit(f"tag {tag!r}, pyproject {version!r}, __version__ {dunder!r}: "
+                       "the tag must be v<version> and both versions must agree")
+          print(f"releasing {version}")
+          PY
+      - run: pip install build twine
+      - run: python -m build
+      - run: twine check --strict dist/*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/wled-conductor/
+    permissions:
+      id-token: write  # trusted publishing
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

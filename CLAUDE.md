@@ -86,7 +86,7 @@ a `CLAUDE.local.md` beside this file, which is gitignored.
 wled_conductor/
 ├── pyproject.toml
 ├── README.md, CONTRIBUTING.md, LICENSE
-├── .github/workflows/   # ci.yml (tests, docs build, package check), docs.yml (Pages deploy)
+├── .github/workflows/   # ci.yml (tests, docs build, package check), docs.yml (Pages deploy), release.yml (PyPI on a GitHub Release)
 ├── src/wled_conductor/
 │   ├── __init__.py       # public API surface
 │   ├── colors.py         # Color (incl. hex), CVal, RGB, CTemp, LEDUtils, ColorUtils

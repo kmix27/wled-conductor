@@ -57,6 +57,15 @@ from WLED's source by `scripts/gen_effect_defs.py` and
 generator and rerun it. `--refresh` re-fetches WLED's sources after a
 new WLED release.
 
+## Releasing
+
+For maintainers. Set the new version in both `pyproject.toml` and
+`src/wled_conductor/__init__.py`, commit, then publish a GitHub Release
+tagged `v<version>` (for example `v0.2.0`). The Release workflow checks
+that the tag and both versions agree, builds the package and publishes
+it to PyPI. A version on PyPI can't be replaced, so check the tag before
+publishing the release.
+
 ## License
 
 By contributing you agree that your contributions are licensed under the
